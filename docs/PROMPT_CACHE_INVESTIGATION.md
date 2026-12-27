@@ -1,0 +1,153 @@
+# Prompt Cache Investigation (`gemini-helium` via ModelGo)
+
+**Last updated:** 2026-12-27  
+**Branch / HEAD before this doc:** `main` at `d576931` (`TADV-0.3.0-debug.apk`, SHA-256 `b27ca6270681dcfecd7c37056bbf170b205039b167658de74c0674b0c648b776`)  
+**Provider / model under test:** `custom_oai` → `https://api.modelgo.ai` with model `gemini-helium` (and comparison test on DeepSeek)  
+**Control:** User reports the same provider (`api.modelgo.ai`) and model (`gemini-helium`) **does** hit cache in SillyTavern when using **OpenAI Responses (`/v1/responses`)**.
+
+---
+
+## 1. Problem Statement
+
+1. **Original symptom (pre-`e359ee5`):** Consistent prompt cache misses and flat/non-growing input token counts on the provider dashboard despite long prior outputs.
+2. **Current symptom (on `d576931`):** Input token counts now grow properly and Maverick's prefix hashes stay byte-identical across turns, DeepSeek caches (`50–60%`), **but `gemini-helium` on ModelGo still returns `cached_tokens: 0` on both `/v1/chat/completions` and `/v1/responses`**.
+
+---
+
+## 2. What Has Already Been Fixed & Pushed
+
+### Commit `e359ee5` — Prompt caching, history accumulation & mobile UI
+- Replaced sliding-window-by-1 `state.feed.slice(-24)` in `src/engine/promptBuilder.ts` with greedy forward-filled frozen chunks (`HISTORY_CHUNK_TARGET_TOKENS = 600`) plus an ongoing uncached `{{history_recent}}` tail (keeps compatibility with legacy saved `0.3.0` templates).
+- Enforced `MAX_EXPLICIT_CACHE_BREAKPOINTS = 4` with rollover-pair breakpoints for Anthropic, skipped empty `CHAPTER SUMMARIES:` / `FROZEN TIMELINE:` breakpoints, and scoped `ttl: '1h'` to Claude models (`isAnthropicModel`).
+- Wired OpenRouter `auto` mode to top-level `cache_control` on Claude and omitted markers for implicit caching on Gemini 2.5+, OpenAI, DeepSeek, Grok, Z.AI, Moonshot, and Groq.
+- Sorted pinned and relevant Codex entries deterministically by creation ID (`compareCodexCreationOrder` in `src/engine/codex.ts`).
+- Switched `appendFeed` trim in `src/engine/combat.ts` from sliding-by-1 at 250 to chunked trimming (`> 400` → drop oldest 100).
+- Guarded `stream_options` to `stream === true`, clamped `session_id` to 256 chars, added DeepSeek `prompt_cache_hit_tokens` + Anthropic-direct `input_tokens` parsing, scoped `prevMainBlocks` to the active campaign (excluding `Test Connection` and `strictIsolated`), and measured `cacheFloorWarning` against `cacheableEstTokens`.
+- Fixed mobile UI spacing/overlaps and enlarged portraits to `4:5` cards.
+
+### Commit `d576931` — Seamless rollover, Inspector diagnostics & OpenAI Responses API
+- Removed the moving `RECENT TIMELINE:` seam in `src/data/llmDefaults.ts` and `src/engine/promptBuilder.ts`; merged bare `{{history_recent}}` tails into the preceding non-cacheable `user` message when explicit breakpoints are off so chunk rollovers don't shift message boundaries.
+- Added `chunkHashes` on `BlockTelemetry` and `appended` status in `computePrefixDiffs` so chunk rollovers report `appended new chunk — earlier prefix matched ✓` instead of amber `changed!`.
+- Captured `x-request-id` / `request-id` headers (case-insensitive) and `rawUsage` JSON in `src/engine/llmClient.ts`, and rendered both in `src/components/RequestInspectorModal.tsx`.
+- Added **OpenAI Responses API (`/v1/responses`)** support for `custom_oai` profiles (`Endpoint Protocol` dropdown in `src/components/LlmSettingsPanels.tsx`, `apiProtocol` migrated in `src/store/llmSettings.ts`):
+  - Resolves URL to `${normalizedBase}/responses` (and strips `/responses` when calling `/models`).
+  - Merges leading `system` messages into `instructions` and maps remaining messages into `input`.
+  - Sends `max_output_tokens`, `text.format` (`json_object` / `json_schema`), and `prompt_cache_key` (when enabled).
+  - Maps `extraBody.reasoning_effort` → `reasoning: { effort }` and omits `frequency_penalty`, `presence_penalty`, and `stream_options`.
+  - Parses `output_text` / `output[]` (including reasoning-only and `incomplete_details.reason === 'max_output_tokens'`).
+  - Fixed `extractUsageTelemetry` so Responses `input_tokens` (which already includes `input_tokens_details.cached_tokens`) is not double-counted.
+- All **46/46 tests**, `tsc -b --noEmit`, `vite build`, `npm run cap:sync`, and APK checks passed.
+
+---
+
+## 3. Observed Empirical Results
+
+| Build | Endpoint | Model | Request ID (`x-request-id`) | Input | Output | Cache Usage Reported | Notes |
+| --- | --- | --- | --- | ---: | ---: | --- | --- |
+| `e359ee5` | `/v1/chat/completions` | `gemini-helium` | _(pre-header capture)_ | `4,187 → 5,212` | `2,056` | `0.0%` (ModelGo Console) | Flat-token bug confirmed fixed; settled `$0.0232`, `12.6s`, `0` fallbacks. |
+| `e359ee5` | `/v1/chat/completions` | DeepSeek | _(not captured)_ | — | — | `50–60%` hit | Confirms Maverick can hit implicit cache on non-Helium models; `d576931` rollover fix not yet re-tested on DeepSeek. |
+| `e359ee5` | `/v1/chat/completions` | `gemini-helium` | _(pre-header capture)_ | `6.8k`, `7.2k` | — | `0` hits | Two turns past Gemini Helium's `4,096 + 2,050` threshold. |
+| `d576931` | `/v1/chat/completions` | `gemini-helium` | `gw_ac95bbb6-fd76-4a65-8ba4-643df06fbb71` | `10,562` | `1,146` (`719` reasoning / `427` text) | **No `cached_tokens` key** | `prompt_tokens_details` was only `{"text_tokens": 10562}`. |
+| `d576931` | `/v1/responses` (Turn 1) | `gemini-helium` | `gw_6ecfaa92-057b-4fda-a5fb-883226a7c3c6` | `8,108` | `2,087` | `cached_tokens: 0`, `cached_creation_tokens: 0` | Endpoint **now returns** `input_tokens_details`. |
+| `d576931` | `/v1/responses` (Turn 2) | `gemini-helium` | `gw_300176b1-30e7-40f8-a712-540a09859f9c` | `8,471` (`+363`) | `1,782` | `cached_tokens: 0`, `cached_creation_tokens: 0` | Still zero cache read on the next turn. |
+
+### Raw Usage JSON Comparison
+
+**`/v1/chat/completions`** (`gw_ac95bbb6-fd76-4a65-8ba4-643df06fbb71`):
+```json
+{
+  "prompt_tokens": 10562,
+  "completion_tokens": 1146,
+  "total_tokens": 11708,
+  "prompt_tokens_details": {
+    "text_tokens": 10562
+  },
+  "completion_tokens_details": {
+    "reasoning_tokens": 719,
+    "text_tokens": 427
+  }
+}
+```
+
+**`/v1/responses`** — Turn 1 (`gw_6ecfaa92-057b-4fda-a5fb-883226a7c3c6`) and Turn 2 (`gw_300176b1-30e7-40f8-a712-540a09859f9c`):
+```json
+{
+  "input_tokens": 8108,
+  "input_tokens_details": {
+    "cached_creation_tokens": 0,
+    "cached_tokens": 0
+  },
+  "output_tokens": 2087,
+  "total_tokens": 10195
+}
+```
+```json
+{
+  "input_tokens": 8471,
+  "input_tokens_details": {
+    "cached_creation_tokens": 0,
+    "cached_tokens": 0
+  },
+  "output_tokens": 1782,
+  "total_tokens": 10253
+}
+```
+
+### Confirmed Prefix Integrity (Inspector Screenshot of `gw_6ecfaa92-057b-4fda-a5fb-883226a7c3c6`)
+- `STATIC` **System Rules & JSON Contract** — `~1957 tok` — `hash: 902c5eda (cache prefix matched ✓)`
+- `SEMI STATIC` **Active Cast XML Envelopes** — `~432 tok` — `hash: 79a40957 (cache prefix matched ✓)`
+- `APPEND ONLY` **Summaries & Frozen History** — `~4639 tok` — `hash: cfb442bc (appended new chunk — earlier prefix matched ✓)`
+- `APPEND ONLY` **Recent Timeline (Ongoing Tail)** — `~306 tok` — `hash: b4817346 (was 547f29ca — changed!)`
+- `VOLATILE` **Live State, Codex & Input** — `~1050 tok` — `hash: cf80feb9 (was cd6b36de — changed!)`
+
+So the matched, static/append-only prefix is already **`~6,400–7,028` tokens** — well above `gemini-helium`'s documented `4,096`-token minimum and `2,050`-token trailing snap-back window (`6,146` tokens).
+
+*(Note: Turn 2's own Prefix-Hash screenshot has not been captured yet — the uploaded screenshot was for `gw_6ecfaa92-...` — so verifying Turn 2's `hash:` rows is still a quick sanity check.)*
+
+---
+
+## 4. Confirmed Facts vs. Open Hypotheses
+
+### Confirmed from Docs & Data
+- **Gemini 4 / `gemini-helium` rules** (official Google docs, Dec 2026):
+  - Implicit caching only (explicit caching removed; 95% read discount; published price `$1.50` input / `$0.075` cache read / `$7.50` output per 1M).
+  - Minimum prefix `4,096` tokens, with a `2,050`-token trailing snap-back window on short follow-ups.
+  - Implicit caching is best-effort across the serving pool — routing consecutive turns to different backend nodes produces `cached_tokens: 0` even when the prefix matches byte-for-byte.
+- **ModelGo gateway behavior:**
+  - `/v1/chat/completions` omitted `cached_tokens` in `prompt_tokens_details` entirely at `10,562` tokens.
+  - `/v1/responses` returns `input_tokens_details.cached_tokens` and `cached_creation_tokens` (both `0` so far).
+  - Every response includes `x-request-id: gw_...`, searchable in ModelGo Console → **Logs** → *Request ID exact search*.
+  - ModelGo also exposes native Gemini endpoints (`POST /v1beta/models/{model}:generateContent` and `:streamGenerateContent`), which bill directly from `usageMetadata.cachedContentTokenCount`. On that native route, `cachedContent`, `serviceTier`, and `store` return `400`.
+- **Profile defaults caveat:** Editing the original `OpenRouter (Main)` slot (slot 0) to `custom_oai` leaves its display name as `OPENROUTER (MAIN)`, leaves `customOai.promptCacheKey` as `false` by default, and leaves price rates at `0` (so Inspector shows `$0.0000`).
+
+### Unverified Hypotheses to Test Next (Priority Order)
+1. **Missing trailing fields from the pasted payload:** The user's paste of `gw_6ecfaa92-...` was truncated inside `input[0]`, so we have **not** seen whether `prompt_cache_key`, `text.format`, `temperature`, `top_p`, `max_output_tokens`, or `reasoning` were sent.
+2. **Sticky routing / `prompt_cache_key`:** Check whether `prompt_cache_key` is enabled in Settings → Narrator (and whether ModelGo honors it on `/v1/responses` for `gemini-helium` vs needing a session header).
+3. **Structured output (`text.format`) & non-streaming:** Maverick sends `text.format` (`json_object` or `json_schema`) and non-streaming requests (`stream` omitted). SillyTavern typically sends plain-text streaming requests. Test if disabling `structuredOutputMode` (or enabling streaming) changes cache hits on ModelGo.
+4. **Flattened single-`user` input vs multi-turn `input` array:** Maverick packs frozen history + ongoing tail into one `input[0]` (`role: "user"`) and live state into `input[1]` (`role: "user"`). SillyTavern sends alternating `user` / `assistant` items. Compare how ModelGo's `/v1/responses` → Gemini translator handles both.
+5. **Turn 2 prefix diff check:** Confirm Turn 2 (`gw_300176b1-...`) also shows `cache prefix matched ✓` / `appended new chunk` on `System Rules`, `Active Cast`, and `Summaries & Frozen History` (e.g., verify no `pinned: true` Codex op mutated `instructions` between Turn 1 and Turn 2).
+6. **Direct native Gemini endpoint fallback:** If `/v1/responses` still misses after matching SillyTavern's payload fields, add a `gemini_native` protocol option targeting `POST /v1beta/models/{model}:generateContent` on ModelGo (and read `usageMetadata.cachedContentTokenCount` directly).
+7. **Timing / TTL:** Verify Turn 1 and Turn 2 hit within the ~3–5 minute implicit cache window (the user's messages were ~3 minutes apart, close to the edge).
+
+---
+
+## 5. Next-Session Checklist
+
+1. **Inspect ModelGo Console Logs** using exact Request ID search for:
+   - `gw_ac95bbb6-fd76-4a65-8ba4-643df06fbb71` (`/v1/chat/completions`)
+   - `gw_6ecfaa92-057b-4fda-a5fb-883226a7c3c6` (`/v1/responses` Turn 1)
+   - `gw_300176b1-30e7-40f8-a712-540a09859f9c` (`/v1/responses` Turn 2)
+   Check whether the two `/v1/responses` calls hit the same route/tier and whether cache reads were actually billed as `0`.
+2. **Capture the bottom of `Sent Request Payload`** (after `input`) and Turn 2's **Prefix-Hash** breakdown from the Inspector.
+3. **Compare side-by-side with a working SillyTavern `/v1/responses` request** to `api.modelgo.ai` (`gemini-helium`):
+   - `prompt_cache_key` (present/absent/format)
+   - `text.format` (`json_object` / `json_schema` / omitted)
+   - `stream` (`true` / `false` / omitted)
+   - `temperature` / `top_p` / `reasoning`
+   - `input` shape (single merged `user` vs alternating `user`/`assistant`)
+   - Any extra HTTP headers
+4. **Re-test DeepSeek on `d576931`** to verify whether the seamless rollover fix raised hit rates above `50–60%`.
+5. **Minor UX/cost polish (optional):**
+   - Fill in `custom_oai` price rates (`$1.50` / `$0.075` / `$7.50` per 1M for `gemini-helium`) so Inspector stops showing `$0.0000`.
+   - Test `{"reasoning_effort":"low"}` in Extra Body JSON to cut Helium's high thinking token usage (`719`–`2,087` tokens/turn).
+   - Add a **Copy** button on `RequestInspectorModal` sections (`Prefix Diffs`, `Raw Usage`, `Payload`) so mobile debugging doesn't risk clipboard truncation or duplicate pastes.
