@@ -1,0 +1,354 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import {
+  ApiProfile,
+  BlockTelemetry,
+  LlmTaskKind,
+  PrefixHashDiff,
+  RequestInspectorRecord,
+  TurnUsageRecord,
+} from '../types/llm';
+import { BuiltChatMessage } from './promptBuilder';
+
+export interface LlmCallResult {
+  ok: boolean;
+  rawText: string;
+  error?: string;
+  usage: TurnUsageRecord;
+  inspector: RequestInspectorRecord;
+}
+
+function safeParseJsonObject(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function formatUsagePill(usage: TurnUsageRecord): string {
+  const totalIn = usage.freshInputTokens + usage.cachedReadTokens + usage.cacheWriteTokens;
+  const inLabel = totalIn >= 1000 ? `${(totalIn / 1000).toFixed(1)}k` : `${totalIn}`;
+  const costLabel = usage.costUsd > 0 ? ` · $${usage.costUsd.toFixed(4)}` : '';
+  return `${inLabel} in (${usage.hitRatePct}% cached) · ${usage.outputTokens} out${costLabel}`;
+}
+
+function extractUsageTelemetry(
+  json: Record<string, unknown>,
+  profile: ApiProfile,
+  task: LlmTaskKind,
+  estInputTokens: number,
+  hasExplicitCache: boolean,
+): TurnUsageRecord {
+  const u = (json.usage ?? {}) as Record<string, unknown>;
+  const promptDetails = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
+  const completionDetails = (u.completion_tokens_details ?? {}) as Record<string, unknown>;
+
+  const promptTokens = Number(u.prompt_tokens ?? u.input_tokens ?? estInputTokens) || 0;
+  const cachedReadTokens =
+    Number(
+      promptDetails.cached_tokens ??
+        u.cache_read_input_tokens ??
+        u.cached_tokens ??
+        0,
+    ) || 0;
+  const cacheWriteTokens =
+    Number(
+      promptDetails.cache_write_tokens ??
+        u.cache_creation_input_tokens ??
+        0,
+    ) || 0;
+  const freshInputTokens = Math.max(0, promptTokens - cachedReadTokens - cacheWriteTokens);
+  const outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
+  const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0) || 0;
+  const totalTokens = Number(u.total_tokens ?? promptTokens + outputTokens) || 0;
+
+  let costUsd = Number(u.cost ?? 0) || 0;
+  const cacheDiscountUsd = Number(u.cache_discount ?? 0) || 0;
+
+  // Estimate cost for Custom OAI-Compat profiles if user entered $/1M rates
+  if (costUsd === 0 && profile.provider === 'custom_oai') {
+    const r = profile.customOai;
+    costUsd =
+      (freshInputTokens / 1_000_000) * r.inputRatePer1M +
+      (cachedReadTokens / 1_000_000) * r.cachedRatePer1M +
+      (outputTokens / 1_000_000) * r.outputRatePer1M;
+  }
+
+  const denom = Math.max(1, freshInputTokens + cachedReadTokens + cacheWriteTokens);
+  const hitRatePct = Math.round((cachedReadTokens / denom) * 100);
+
+  let cacheFloorWarning: string | undefined;
+  if (hasExplicitCache && cachedReadTokens === 0 && promptTokens < 1024) {
+    cacheFloorWarning = `Prompt (${promptTokens} tok) is under provider cache floor (~1,024–4,096 tok) — 0 cached tokens expected.`;
+  }
+
+  return {
+    id: `use_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: Date.now(),
+    task,
+    profileName: profile.name,
+    model: profile.model,
+    freshInputTokens,
+    cachedReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    costUsd: Number(costUsd.toFixed(6)),
+    cacheDiscountUsd: Number(cacheDiscountUsd.toFixed(6)),
+    hitRatePct,
+    cacheFloorWarning,
+  };
+}
+
+function redactHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === 'authorization') {
+      out[k] = v ? 'Bearer ••••' : '';
+    } else if (k.toLowerCase().includes('key') || k.toLowerCase().includes('token')) {
+      out[k] = '••••';
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export async function callLlmChatCompletion(options: {
+  profile: ApiProfile;
+  task: LlmTaskKind;
+  campaignId: string;
+  messages: BuiltChatMessage[];
+  blockBreakdown: BlockTelemetry[];
+  prefixDiffs: PrefixHashDiff[];
+  totalEstTokens: number;
+  hasExplicitCacheBreakpoints: boolean;
+}): Promise<LlmCallResult> {
+  const {
+    profile,
+    task,
+    campaignId,
+    messages,
+    blockBreakdown,
+    prefixDiffs,
+    totalEstTokens,
+    hasExplicitCacheBreakpoints,
+  } = options;
+
+  const base = profile.baseUrl.replace(/\/+$/, '');
+  const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+
+  const customHeaders = safeParseJsonObject(profile.customHeadersJson);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
+  };
+
+  if (profile.apiKey.trim()) {
+    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+  }
+  if (profile.provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://tadv.local';
+    headers['X-Title'] = 'TADV World Sim';
+    if (profile.openrouter.xOpenRouterCache) {
+      headers['X-OpenRouter-Cache'] = 'true';
+    }
+  }
+
+  const extraBody = safeParseJsonObject(profile.extraBodyJson);
+  const payload: Record<string, unknown> = {
+    model: profile.model,
+    messages,
+    temperature: profile.temperature,
+    top_p: profile.topP,
+    max_tokens: profile.maxTokens,
+    ...extraBody,
+  };
+
+  if (profile.frequencyPenalty !== 0) payload.frequency_penalty = profile.frequencyPenalty;
+  if (profile.presencePenalty !== 0) payload.presence_penalty = profile.presencePenalty;
+
+  if (profile.structuredOutputMode === 'json_object') {
+    payload.response_format = { type: 'json_object' };
+  } else if (profile.structuredOutputMode === 'json_schema') {
+    payload.response_format = {
+      type: 'json_schema',
+      json_schema: {
+        name: 'tadv_turn_envelope',
+        strict: false,
+        schema: {
+          type: 'object',
+          properties: {
+            segments: { type: 'array' },
+            engine_ops: { type: 'array' },
+            codex_ops: { type: 'array' },
+            roll_request: { type: ['object', 'null'] },
+            turn_cost: { type: 'string', enum: ['free', 'action'] },
+          },
+          required: ['segments', 'turn_cost'],
+        },
+      },
+    };
+  }
+
+  if (profile.provider === 'openrouter') {
+    if (profile.openrouter.stickySessionId) {
+      payload.session_id = campaignId;
+    }
+    const orderList = profile.openrouter.providerOrder
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (orderList.length > 0) {
+      payload.provider = { order: orderList };
+    }
+  } else {
+    if (profile.customOai.promptCacheKey) {
+      payload.prompt_cache_key = `${campaignId}:${task}`;
+    }
+    if (profile.customOai.includeUsage) {
+      payload.stream_options = { include_usage: true };
+    }
+    const cacheOpts = safeParseJsonObject(profile.customOai.cacheOptionsJson);
+    if (Object.keys(cacheOpts).length > 0) {
+      Object.assign(payload, cacheOpts);
+    }
+  }
+
+  const inspectorId = `insp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const redactedHeaders = redactHeaders(headers);
+
+  let status = 0;
+  let responseJson: Record<string, unknown> = {};
+  let rawBodyText = '';
+
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const nativeRes = await CapacitorHttp.request({
+        url,
+        method: 'POST',
+        headers,
+        data: payload,
+      });
+      status = nativeRes.status;
+      if (typeof nativeRes.data === 'string') {
+        rawBodyText = nativeRes.data;
+        responseJson = safeParseJsonObject(nativeRes.data);
+      } else if (nativeRes.data && typeof nativeRes.data === 'object') {
+        responseJson = nativeRes.data as Record<string, unknown>;
+        rawBodyText = JSON.stringify(nativeRes.data);
+      }
+    } else {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      status = res.status;
+      rawBodyText = await res.text();
+      responseJson = safeParseJsonObject(rawBodyText);
+    }
+  } catch (err) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : 'Network error (check URL or CORS; Android APK uses Capacitor native HTTP).';
+    const emptyUsage = extractUsageTelemetry({}, profile, task, totalEstTokens, hasExplicitCacheBreakpoints);
+    return {
+      ok: false,
+      rawText: rawBodyText,
+      error: errMsg,
+      usage: emptyUsage,
+      inspector: {
+        id: inspectorId,
+        timestamp: Date.now(),
+        task,
+        profileName: profile.name,
+        model: profile.model,
+        url,
+        headers: redactedHeaders,
+        payload,
+        blockBreakdown,
+        prefixDiffs,
+        rawResponse: rawBodyText || errMsg,
+        parseError: errMsg,
+        usage: emptyUsage,
+      },
+    };
+  }
+
+  if (status < 200 || status >= 300) {
+    const errObj = responseJson.error as { message?: string } | string | undefined;
+    const msg =
+      typeof errObj === 'string'
+        ? errObj
+        : errObj?.message ?? `HTTP ${status}: ${rawBodyText.slice(0, 200)}`;
+    const usage = extractUsageTelemetry(responseJson, profile, task, totalEstTokens, hasExplicitCacheBreakpoints);
+    return {
+      ok: false,
+      rawText: rawBodyText,
+      error: msg,
+      usage,
+      inspector: {
+        id: inspectorId,
+        timestamp: Date.now(),
+        task,
+        profileName: profile.name,
+        model: profile.model,
+        url,
+        headers: redactedHeaders,
+        payload,
+        blockBreakdown,
+        prefixDiffs,
+        rawResponse: rawBodyText,
+        parseError: msg,
+        usage,
+      },
+    };
+  }
+
+  const choices = Array.isArray(responseJson.choices) ? responseJson.choices : [];
+  const firstChoice = (choices[0] ?? {}) as { message?: { content?: string | unknown[] } };
+  const rawContent = firstChoice.message?.content;
+  const textContent =
+    typeof rawContent === 'string'
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : ''))
+            .join('\n')
+        : '';
+
+  const usage = extractUsageTelemetry(
+    responseJson,
+    profile,
+    task,
+    totalEstTokens,
+    hasExplicitCacheBreakpoints,
+  );
+
+  return {
+    ok: true,
+    rawText: textContent,
+    usage,
+    inspector: {
+      id: inspectorId,
+      timestamp: Date.now(),
+      task,
+      profileName: profile.name,
+      model: profile.model,
+      url,
+      headers: redactedHeaders,
+      payload,
+      blockBreakdown,
+      prefixDiffs,
+      rawResponse: textContent,
+      usage,
+    },
+  };
+}

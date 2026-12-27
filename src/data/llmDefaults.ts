@@ -1,0 +1,337 @@
+import {
+  ApiProfile,
+  EMPTY_USAGE_TOTALS,
+  LlmGlobalSettings,
+  LlmTaskKind,
+  NpcSheetFieldDef,
+  PromptBlock,
+} from '../types/llm';
+
+export const AVAILABLE_TEMPLATE_VARS: { token: string; label: string }[] = [
+  { token: '{{ruleset_summary}}', label: 'Ruleset' },
+  { token: '{{world_bible}}', label: 'World Bible' },
+  { token: '{{pinned_codex}}', label: 'Pinned Codex' },
+  { token: '{{cast_xml}}', label: 'Cast XML (BP2)' },
+  { token: '{{chapter_summaries}}', label: 'Summaries' },
+  { token: '{{history_log}}', label: 'History Log' },
+  { token: '{{live_state_xml}}', label: 'Live State XML' },
+  { token: '{{scene_snapshot}}', label: 'Scene / Gear / Quests' },
+  { token: '{{relevant_codex}}', label: 'Relevant Codex' },
+  { token: '{{voice_lock}}', label: 'Voice Lock' },
+  { token: '{{target_hint}}', label: 'Target Hint' },
+  { token: '{{player_input}}', label: 'Player Input' },
+  { token: '{{roll_result}}', label: 'Resolved Roll' },
+  { token: '{{parsed_ops_summary}}', label: 'Parser Ops' },
+];
+
+export const DEFAULT_NPC_SHEET_SCHEMA: NpcSheetFieldDef[] = [
+  {
+    key: 'voice',
+    label: 'Voice & Speech Cadence',
+    type: 'textarea',
+    defaultValue: '',
+    required: true,
+    uiPlacement: 'anti_bleed',
+    cacheTier: 'static',
+    genInstruction: '1 short sentence describing rhythm, vocabulary, and tone.',
+  },
+  {
+    key: 'never',
+    label: 'Never (Anti-Patterns)',
+    type: 'textarea',
+    defaultValue: '',
+    required: true,
+    uiPlacement: 'anti_bleed',
+    cacheTier: 'static',
+    genInstruction: 'Hard speech/behavior guardrails so this character never blurs into others.',
+  },
+  {
+    key: 'samples',
+    label: 'Sample Quotes (2-3 crisp lines)',
+    type: 'list',
+    defaultValue: '',
+    required: false,
+    uiPlacement: 'anti_bleed',
+    cacheTier: 'static',
+    genInstruction: '2 to 3 short spoken lines showcasing voice.',
+  },
+  {
+    key: 'goal',
+    label: 'Personal Goal',
+    type: 'text',
+    defaultValue: '',
+    required: false,
+    uiPlacement: 'body',
+    cacheTier: 'static',
+    genInstruction: 'Concise motivation driving decisions.',
+  },
+  {
+    key: 'mood',
+    label: 'Current Mood',
+    type: 'text',
+    defaultValue: 'Steady',
+    required: false,
+    uiPlacement: 'header',
+    cacheTier: 'volatile',
+    genInstruction: '1-2 words for live emotional state.',
+  },
+];
+
+export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
+  {
+    id: 'blk_static_rules',
+    label: 'System Rules & JSON Contract',
+    role: 'system',
+    cacheTier: 'static',
+    cacheable: true,
+    enabled: true,
+    content: [
+      'You are the Game Master and narrator for a deterministic hybrid tabletop/MMORPG world simulation.',
+      'Code owns hard math, dice, HP/MP, inventory, quests, and combat state. Never invent impossible loot or ignore rules.',
+      'Return STRICT JSON ONLY matching this contract (no markdown prose outside JSON):',
+      '{',
+      '  "segments": [',
+      '    { "type": "narration", "text": "..." },',
+      '    { "type": "speech", "speaker": "Garrick", "speakerId": "npc_garrick", "role": "Tank", "emotion": "dry", "text": "..." }',
+      '  ],',
+      '  "engine_ops": [',
+      '    // Optional allowed ops: travel, start_encounter, attack, skill, guard, move, flee, use_item, talk_ambient, accept_bounty, ad_hoc_action, grant_affinity, add_npc_memory, adjust_hp, adjust_mp',
+      '  ],',
+      '  "codex_ops": [',
+      '    // Optional: { "op": "record_fact", "title": "...", "category": "lore|location|npc|faction|item|rumor|event", "summary": "...", "keywords": ["..."], "visibility": "player|hidden_gm", "pinned": false }',
+      '  ],',
+      '  "roll_request": null, // OR { "label": "Climb arch", "formula": "1d20+2", "dc": 12, "advantageMode": "normal", "contextNote": "..." } — if set, DO NOT narrate the outcome yet!',
+      '  "turn_cost": "free" // "free" for chat/RP, "action" for combat moves or meaningful actions',
+      '}',
+      'Keep narration vivid, grounded, and concise (2-5 sentences). Keep each NPC strictly inside their <voice> and obey <never>.',
+      '',
+      'RULESET SUMMARY:',
+      '{{ruleset_summary}}',
+      '',
+      'WORLD BIBLE:',
+      '{{world_bible}}',
+      '',
+      'PINNED CODEX:',
+      '{{pinned_codex}}',
+    ].join('\n'),
+  },
+  {
+    id: 'blk_cast_xml',
+    label: 'Active Cast XML Envelopes',
+    role: 'system',
+    cacheTier: 'semi_static',
+    cacheable: true,
+    enabled: true,
+    content: ['ACTIVE CAST (strictly isolated static identity envelopes):', '{{cast_xml}}'].join('\n'),
+  },
+  {
+    id: 'blk_history',
+    label: 'Summaries & Append-Only Log',
+    role: 'user',
+    cacheTier: 'append_only',
+    cacheable: true,
+    enabled: true,
+    content: ['CHAPTER SUMMARIES:', '{{chapter_summaries}}', '', 'RECENT TIMELINE:', '{{history_log}}'].join('\n'),
+  },
+  {
+    id: 'blk_volatile_tail',
+    label: 'Live State, Codex & Input',
+    role: 'user',
+    cacheTier: 'volatile',
+    cacheable: false,
+    enabled: true,
+    content: [
+      'LIVE STATE:',
+      '{{live_state_xml}}',
+      '',
+      'SCENE SNAPSHOT:',
+      '{{scene_snapshot}}',
+      '',
+      '<relevant_codex>',
+      '{{relevant_codex}}',
+      '</relevant_codex>',
+      '',
+      '{{voice_lock}}',
+      '{{target_hint}}',
+      '{{roll_result}}',
+      '{{parsed_ops_summary}}',
+      '',
+      'PLAYER INPUT:',
+      '{{player_input}}',
+    ].join('\n'),
+  },
+];
+
+export const DEFAULT_INTENT_PARSER_BLOCKS: PromptBlock[] = [
+  {
+    id: 'blk_parser_rules',
+    label: 'Fast Intent Parser Rules',
+    role: 'system',
+    cacheTier: 'static',
+    cacheable: true,
+    enabled: true,
+    content: [
+      'You are a fast deterministic intent parser. Do NOT write prose or dialogue.',
+      'Translate the player input into strict JSON ONLY:',
+      '{ "segments": [], "engine_ops": [...], "codex_ops": [], "roll_request": null, "turn_cost": "free" | "action" }',
+      'Only emit safe engine_ops matching real IDs in the scene snapshot, or request a skill check with roll_request.',
+    ].join('\n'),
+  },
+  {
+    id: 'blk_parser_tail',
+    label: 'Parser Scene & Input',
+    role: 'user',
+    cacheTier: 'volatile',
+    cacheable: false,
+    enabled: true,
+    content: ['SCENE SNAPSHOT:', '{{scene_snapshot}}', '', 'PLAYER INPUT:', '{{player_input}}'].join('\n'),
+  },
+];
+
+function createStubTaskBlocks(taskLabel: string): PromptBlock[] {
+  return [
+    {
+      id: `blk_${taskLabel}_sys`,
+      label: `${taskLabel} Instructions`,
+      role: 'system',
+      cacheTier: 'static',
+      cacheable: false, // Rare one-shot calls should NOT trigger cache writes by default
+      enabled: true,
+      content: `Task: ${taskLabel}. Return strict JSON only matching the requested schema.`,
+    },
+    {
+      id: `blk_${taskLabel}_input`,
+      label: `${taskLabel} Input`,
+      role: 'user',
+      cacheTier: 'volatile',
+      cacheable: false,
+      enabled: true,
+      content: '{{scene_snapshot}}\n\n{{player_input}}',
+    },
+  ];
+}
+
+export function createDefaultPromptBlocksByTask(): Record<LlmTaskKind, PromptBlock[]> {
+  return {
+    main_rp: DEFAULT_MAIN_RP_BLOCKS.map((b) => ({ ...b })),
+    intent_parser: DEFAULT_INTENT_PARSER_BLOCKS.map((b) => ({ ...b })),
+    director_beat: createStubTaskBlocks('Director Beat'),
+    npc_sheet_gen: createStubTaskBlocks('NPC Sheet Gen'),
+    world_expansion: createStubTaskBlocks('World Expansion'),
+    compaction: createStubTaskBlocks('Compaction'),
+  };
+}
+
+export function createDefaultProfiles(): ApiProfile[] {
+  return [
+    {
+      id: 'prof_openrouter_main',
+      name: 'OpenRouter (Main)',
+      provider: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: '',
+      model: 'google/gemini-2.5-flash',
+      temperature: 0.75,
+      topP: 0.95,
+      maxTokens: 900,
+      frequencyPenalty: 0,
+      presencePenalty: 0,
+      customHeadersJson: '{}',
+      extraBodyJson: '{}',
+      structuredOutputMode: 'json_object',
+      openrouter: {
+        cachingMode: 'explicit',
+        ttl: '5m',
+        stickySessionId: true,
+        providerOrder: '',
+        xOpenRouterCache: false,
+      },
+      customOai: {
+        promptCacheKey: false,
+        forwardCacheControl: false,
+        includeUsage: true,
+        cacheOptionsJson: '{}',
+        inputRatePer1M: 0,
+        cachedRatePer1M: 0,
+        outputRatePer1M: 0,
+      },
+    },
+    {
+      id: 'prof_custom_local',
+      name: 'Custom OAI-Compat / Local',
+      provider: 'custom_oai',
+      baseUrl: 'http://localhost:11434/v1',
+      apiKey: '',
+      model: 'qwen2.5:14b-instruct',
+      temperature: 0.7,
+      topP: 0.95,
+      maxTokens: 900,
+      frequencyPenalty: 0,
+      presencePenalty: 0,
+      customHeadersJson: '{}',
+      extraBodyJson: '{}',
+      structuredOutputMode: 'prompt_only_repair',
+      openrouter: {
+        cachingMode: 'off',
+        ttl: '5m',
+        stickySessionId: false,
+        providerOrder: '',
+        xOpenRouterCache: false,
+      },
+      customOai: {
+        promptCacheKey: true,
+        forwardCacheControl: false, // OFF by default to prevent 400 errors on strict servers
+        includeUsage: true,
+        cacheOptionsJson: '{}',
+        inputRatePer1M: 0,
+        cachedRatePer1M: 0,
+        outputRatePer1M: 0,
+      },
+    },
+  ];
+}
+
+export function createDefaultNpcSchemaCopy(): NpcSheetFieldDef[] {
+  return DEFAULT_NPC_SHEET_SCHEMA.map((f) => ({ ...f }));
+}
+
+export function createDefaultLlmSettings(): LlmGlobalSettings {
+  const profiles = createDefaultProfiles();
+  const mainId = profiles[0].id;
+  return {
+    version: 1,
+    profiles,
+    mainProfileId: mainId,
+    useMainProfileForAll: true,
+    taskRoutes: {
+      main_rp: mainId,
+      intent_parser: mainId,
+      director_beat: mainId,
+      npc_sheet_gen: mainId,
+      world_expansion: mainId,
+      compaction: mainId,
+    },
+    dedicatedFastParserFirst: false,
+    strictVoiceIsolation: false,
+    autoCompactEnabled: false, // Manual Compaction is the default per design.md
+    autoCompactThresholdPct: 80,
+    rollingAutoBackupEnabled: true,
+    promptBlocksByTask: createDefaultPromptBlocksByTask(),
+    npcSheetSchema: DEFAULT_NPC_SHEET_SCHEMA.map((f) => ({ ...f })),
+    allTimeUsage: { ...EMPTY_USAGE_TOTALS },
+  };
+}
+
+export function resolveProfileForTask(
+  settings: LlmGlobalSettings,
+  task: LlmTaskKind,
+): ApiProfile {
+  const targetId = settings.useMainProfileForAll
+    ? settings.mainProfileId
+    : settings.taskRoutes[task] ?? settings.mainProfileId;
+  return (
+    settings.profiles.find((p) => p.id === targetId) ??
+    settings.profiles.find((p) => p.id === settings.mainProfileId) ??
+    settings.profiles[0]
+  );
+}

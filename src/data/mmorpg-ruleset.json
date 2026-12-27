@@ -1,0 +1,256 @@
+{
+  "id": "mmorpg_v1",
+  "name": "Aetherfang MMORPG Core",
+  "genre": "Fantasy MMORPG",
+  "version": "1.0.0",
+  "attributes": [
+    {
+      "key": "str",
+      "label": "Strength",
+      "shortLabel": "STR",
+      "defaultValue": 10,
+      "description": "Physical power, melee damage, and heavy gear."
+    },
+    {
+      "key": "dex",
+      "label": "Dexterity",
+      "shortLabel": "DEX",
+      "defaultValue": 10,
+      "description": "Agility, ranged precision, dodge, and turn order."
+    },
+    {
+      "key": "int",
+      "label": "Intellect",
+      "shortLabel": "INT",
+      "defaultValue": 8,
+      "description": "Arcane potency and maximum mana."
+    },
+    {
+      "key": "vit",
+      "label": "Vitality",
+      "shortLabel": "VIT",
+      "defaultValue": 10,
+      "description": "Maximum health and physical resilience."
+    },
+    {
+      "key": "wis",
+      "label": "Wisdom",
+      "shortLabel": "WIS",
+      "defaultValue": 8,
+      "description": "Healing power, spirit defense, and mana flow."
+    }
+  ],
+  "derivedStats": [
+    {
+      "key": "max_hp",
+      "label": "Max HP",
+      "formula": "35 + vit * 9 + (level - 1) * 14",
+      "round": "floor",
+      "min": 1
+    },
+    {
+      "key": "max_mp",
+      "label": "Max MP",
+      "formula": "15 + int * 4 + wis * 4 + (level - 1) * 6",
+      "round": "floor",
+      "min": 0
+    },
+    {
+      "key": "atk",
+      "label": "Attack",
+      "formula": "floor(str * 1.6 + dex * 0.6)",
+      "round": "floor",
+      "min": 1
+    },
+    {
+      "key": "mag",
+      "label": "Magic",
+      "formula": "floor(int * 1.5 + wis * 1.0)",
+      "round": "floor",
+      "min": 1
+    },
+    {
+      "key": "def",
+      "label": "Defense",
+      "formula": "floor(vit * 0.9 + dex * 0.3)",
+      "round": "floor",
+      "min": 0
+    },
+    {
+      "key": "mdef",
+      "label": "Magic Def",
+      "formula": "floor(wis * 0.9 + int * 0.3)",
+      "round": "floor",
+      "min": 0
+    },
+    {
+      "key": "evasion",
+      "label": "Target DC",
+      "formula": "10 + floor(dex / 3)",
+      "round": "floor",
+      "min": 8,
+      "max": 24
+    },
+    {
+      "key": "init_mod",
+      "label": "Initiative",
+      "formula": "floor((dex - 8) / 2)",
+      "round": "floor"
+    },
+    {
+      "key": "hit_bonus",
+      "label": "Hit Bonus",
+      "formula": "floor((max(str, dex, int) - 6) / 2) + floor((level - 1) / 2)",
+      "round": "floor"
+    },
+    {
+      "key": "crit_threshold",
+      "label": "Crit On",
+      "formula": "20",
+      "round": "floor",
+      "min": 15,
+      "max": 20
+    }
+  ],
+  "resourcePools": [
+    {
+      "key": "hp",
+      "label": "HP",
+      "maxStatKey": "max_hp",
+      "color": "#ef4444"
+    },
+    {
+      "key": "mp",
+      "label": "MP",
+      "maxStatKey": "max_mp",
+      "color": "#3b82f6"
+    }
+  ],
+  "currencies": [
+    {
+      "key": "gold",
+      "label": "Gold",
+      "shortLabel": "g"
+    }
+  ],
+  "equipmentSlots": [
+    { "key": "weapon", "label": "Weapon" },
+    { "key": "offhand", "label": "Offhand" },
+    { "key": "armor", "label": "Armor" },
+    { "key": "trinket", "label": "Trinket" }
+  ],
+  "rarityTiers": [
+    { "key": "common", "label": "Common", "color": "#cbd5e1", "priceMult": 1.0 },
+    { "key": "uncommon", "label": "Uncommon", "color": "#4ade80", "priceMult": 1.6 },
+    { "key": "rare", "label": "Rare", "color": "#38bdf8", "priceMult": 2.5 },
+    { "key": "epic", "label": "Epic", "color": "#c084fc", "priceMult": 4.0 },
+    { "key": "legendary", "label": "Legendary", "color": "#fbbf24", "priceMult": 6.5 }
+  ],
+  "statusEffects": [
+    {
+      "key": "guarding",
+      "label": "Guarding",
+      "kind": "buff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#60a5fa",
+      "description": "Raised defenses: +4 DEF and 35% less damage taken.",
+      "statModifiers": { "def": 4 },
+      "damageTakenMult": 0.65
+    },
+    {
+      "key": "taunted",
+      "label": "Taunted",
+      "kind": "control",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#f97316",
+      "description": "Provoked to focus attacks on the taunter.",
+      "statModifiers": {},
+      "forcesTargetSource": true
+    },
+    {
+      "key": "poisoned",
+      "label": "Poisoned",
+      "kind": "dot",
+      "defaultDuration": 3,
+      "tickType": "round",
+      "color": "#84cc16",
+      "description": "Takes 5 acid/poison damage at the start of each turn.",
+      "statModifiers": { "atk": -2 },
+      "damagePerTickFormula": "4 + floor(level * 0.8)"
+    },
+    {
+      "key": "regen",
+      "label": "Renew",
+      "kind": "hot",
+      "defaultDuration": 3,
+      "tickType": "round",
+      "color": "#34d399",
+      "description": "Restores HP at the start of each turn.",
+      "statModifiers": {},
+      "healPerTickFormula": "6 + floor(level * 1.5)"
+    },
+    {
+      "key": "blessed",
+      "label": "Blessed",
+      "kind": "buff",
+      "defaultDuration": 3,
+      "tickType": "round",
+      "color": "#fde047",
+      "description": "+2 on attack rolls, +3 ATK, and +3 MAG.",
+      "statModifiers": { "atk": 3, "mag": 3 },
+      "attackRollBonus": 2
+    },
+    {
+      "key": "weakened",
+      "label": "Weakened",
+      "kind": "debuff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#a78bfa",
+      "description": "Lowered strength: -4 ATK and -2 DEF.",
+      "statModifiers": { "atk": -4, "def": -2 }
+    },
+    {
+      "key": "stunned",
+      "label": "Stunned",
+      "kind": "control",
+      "defaultDuration": 1,
+      "tickType": "round",
+      "color": "#f43f5e",
+      "description": "Loses next action.",
+      "statModifiers": {},
+      "skipsTurn": true
+    },
+    {
+      "key": "downed",
+      "label": "Downed",
+      "kind": "downed",
+      "defaultDuration": 99,
+      "tickType": "round",
+      "color": "#ef4444",
+      "description": "Incapacitated at 0 HP; rolls death saves each turn until healed or lost.",
+      "statModifiers": {},
+      "skipsTurn": true
+    }
+  ],
+  "rangeBands": ["Melee", "Close", "Far"],
+  "xpCurve": {
+    "base": 100,
+    "growthPerLevel": 60
+  },
+  "diceRules": {
+    "attackDie": "1d20",
+    "baseCritThreshold": 20,
+    "fumbleThreshold": 1,
+    "critDamageMult": 1.75,
+    "deathSaveDc": 10,
+    "deathSaveSuccessesNeeded": 3,
+    "deathSaveFailuresNeeded": 3
+  },
+  "safetyBounds": {
+    "maxAdHocDamagePerLevel": 15,
+    "maxAdHocStatusDuration": 5
+  }
+}

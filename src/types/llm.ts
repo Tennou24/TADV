@@ -1,0 +1,288 @@
+export type ApiProviderKind = 'openrouter' | 'custom_oai';
+
+export type StructuredOutputMode = 'json_schema' | 'json_object' | 'prompt_only_repair';
+
+export type OpenRouterCacheMode = 'off' | 'auto' | 'explicit';
+
+export type CacheTtl = '5m' | '1h';
+
+export type LlmTaskKind =
+  | 'main_rp'
+  | 'intent_parser'
+  | 'director_beat'
+  | 'npc_sheet_gen'
+  | 'world_expansion'
+  | 'compaction';
+
+export const LLM_TASK_LABELS: Record<LlmTaskKind, string> = {
+  main_rp: 'Main RP / Narrator',
+  intent_parser: 'Intent Parser',
+  director_beat: 'Director Beat',
+  npc_sheet_gen: 'NPC Sheet Gen',
+  world_expansion: 'World Expansion',
+  compaction: 'Compaction / Summary',
+};
+
+export interface OpenRouterCacheSettings {
+  cachingMode: OpenRouterCacheMode;
+  ttl: CacheTtl;
+  stickySessionId: boolean;
+  providerOrder: string; // comma-separated optional provider slugs
+  xOpenRouterCache: boolean;
+}
+
+export interface CustomOaiCacheSettings {
+  promptCacheKey: boolean;
+  forwardCacheControl: boolean; // OFF by default to prevent 400s on strict servers
+  includeUsage: boolean;
+  cacheOptionsJson: string;
+  inputRatePer1M: number;
+  cachedRatePer1M: number;
+  outputRatePer1M: number;
+}
+
+export interface ApiProfile {
+  id: string;
+  name: string;
+  provider: ApiProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  topP: number;
+  maxTokens: number;
+  frequencyPenalty: number;
+  presencePenalty: number;
+  customHeadersJson: string;
+  extraBodyJson: string;
+  structuredOutputMode: StructuredOutputMode;
+  openrouter: OpenRouterCacheSettings;
+  customOai: CustomOaiCacheSettings;
+}
+
+export type PromptCacheTier = 'static' | 'semi_static' | 'append_only' | 'volatile';
+
+export interface PromptBlock {
+  id: string;
+  label: string;
+  role: 'system' | 'user';
+  cacheTier: PromptCacheTier;
+  cacheable: boolean;
+  enabled: boolean;
+  content: string;
+}
+
+export type NpcFieldType = 'text' | 'textarea' | 'number' | 'list';
+export type NpcUiPlacement = 'header' | 'body' | 'anti_bleed';
+
+export interface NpcSheetFieldDef {
+  key: string;
+  label: string;
+  type: NpcFieldType;
+  defaultValue: string;
+  required: boolean;
+  uiPlacement: NpcUiPlacement;
+  cacheTier: 'static' | 'volatile';
+  genInstruction: string;
+}
+
+export interface UsageTotals {
+  calls: number;
+  freshInputTokens: number;
+  cachedReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  cacheDiscountUsd: number;
+}
+
+export interface TurnUsageRecord {
+  id: string;
+  timestamp: number;
+  task: LlmTaskKind;
+  profileName: string;
+  model: string;
+  freshInputTokens: number;
+  cachedReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  cacheDiscountUsd: number;
+  hitRatePct: number;
+  cacheFloorWarning?: string;
+}
+
+export interface BlockTelemetry {
+  id: string;
+  label: string;
+  tier: PromptCacheTier;
+  cacheable: boolean;
+  estTokens: number;
+  hash: string;
+}
+
+export interface PrefixHashDiff {
+  blockId: string;
+  label: string;
+  tier: PromptCacheTier;
+  changed: boolean;
+  prevHash?: string;
+  nextHash: string;
+  estTokens: number;
+}
+
+export interface RequestInspectorRecord {
+  id: string;
+  timestamp: number;
+  task: LlmTaskKind;
+  profileName: string;
+  model: string;
+  url: string;
+  headers: Record<string, string>;
+  payload: unknown;
+  blockBreakdown: BlockTelemetry[];
+  prefixDiffs: PrefixHashDiff[];
+  rawResponse: string;
+  parseError?: string;
+  warningPills?: string[];
+  usage?: TurnUsageRecord;
+}
+
+export interface PendingLlmFailure {
+  id: string;
+  userMessage: string;
+  targetId: string;
+  rawOutput: string;
+  errorMessage: string;
+  inspectorId?: string;
+}
+
+export interface LlmGlobalSettings {
+  version: number;
+  profiles: ApiProfile[];
+  mainProfileId: string;
+  useMainProfileForAll: boolean;
+  taskRoutes: Record<LlmTaskKind, string>;
+  dedicatedFastParserFirst: boolean;
+  strictVoiceIsolation: boolean;
+  autoCompactEnabled: boolean;
+  autoCompactThresholdPct: number;
+  rollingAutoBackupEnabled: boolean;
+  promptBlocksByTask: Record<LlmTaskKind, PromptBlock[]>;
+  npcSheetSchema: NpcSheetFieldDef[];
+  allTimeUsage: UsageTotals;
+}
+
+export interface LlmSegment {
+  type: 'narration' | 'speech';
+  text: string;
+  speaker?: string;
+  speakerId?: string;
+  role?: string;
+  emotion?: string;
+}
+
+export interface LlmRollRequest {
+  label: string;
+  formula: string;
+  dc?: number;
+  advantageMode?: 'normal' | 'advantage' | 'disadvantage';
+  actorId?: string;
+  contextNote?: string;
+}
+
+export interface LlmCodexOp {
+  op: 'record_fact';
+  title: string;
+  category: 'lore' | 'location' | 'npc' | 'faction' | 'item' | 'rumor' | 'event';
+  summary: string;
+  keywords: string[];
+  linkedEntityIds?: string[];
+  visibility?: 'player' | 'hidden_gm';
+  pinned?: boolean;
+}
+
+export interface ProposedMemoryNote {
+  entityId: string;
+  entityName: string;
+  note: string;
+  accepted: boolean;
+}
+
+export interface ProposedCodexFact {
+  title: string;
+  category: 'lore' | 'location' | 'npc' | 'faction' | 'item' | 'rumor' | 'event';
+  summary: string;
+  keywords: string[];
+  linkedEntityIds: string[];
+  visibility: 'player' | 'hidden_gm';
+  pinned: boolean;
+  accepted: boolean;
+}
+
+export interface CompactionDraft {
+  removeCount: number;
+  keepCount: number;
+  chapterSummary: string;
+  proposedCodex: ProposedCodexFact[];
+  proposedMemories: ProposedMemoryNote[];
+  usedOfflineFallback: boolean;
+}
+
+export interface PendingExpansionState {
+  fromNodeId: string;
+  toNodeId: string;
+  label: string;
+  rumorHook?: string;
+  travelMinutes: number;
+}
+
+export type LlmEngineOp =
+  | { op: 'travel'; toNodeId: string }
+  | { op: 'start_encounter'; mobIds?: string[] }
+  | { op: 'attack'; targetId: string }
+  | { op: 'skill'; skillId: string; targetId: string }
+  | { op: 'guard' }
+  | { op: 'move'; direction: 'advance' | 'retreat' }
+  | { op: 'flee' }
+  | { op: 'use_item'; itemId: string; targetId?: string }
+  | { op: 'talk_ambient'; npcId: string }
+  | { op: 'accept_bounty'; questId: string }
+  | {
+      op: 'ad_hoc_action';
+      actorId?: string;
+      targetId: string;
+      damage: number;
+      description: string;
+      statusKey?: string;
+      statusDuration?: number;
+    }
+  | { op: 'grant_affinity'; entityId: string; delta: number }
+  | { op: 'add_npc_memory'; entityId: string; note: string }
+  | { op: 'adjust_hp'; entityId: string; delta: number }
+  | { op: 'adjust_mp'; entityId: string; delta: number };
+
+export interface ParsedTurnEnvelope {
+  segments: LlmSegment[];
+  engine_ops: LlmEngineOp[];
+  codex_ops: LlmCodexOp[];
+  roll_request?: LlmRollRequest;
+  turn_cost: 'free' | 'action';
+  warnings: string[];
+}
+
+export const EMPTY_USAGE_TOTALS: UsageTotals = {
+  calls: 0,
+  freshInputTokens: 0,
+  cachedReadTokens: 0,
+  cacheWriteTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  totalTokens: 0,
+  costUsd: 0,
+  cacheDiscountUsd: 0,
+};

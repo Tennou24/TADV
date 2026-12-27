@@ -1,0 +1,963 @@
+{
+  "id": "oakhaven_slice_v1",
+  "name": "Oakhaven Frontier",
+  "description": "Starter MMORPG vertical slice: hub town, guild hall, smithy, sunlit meadows, and mossy cavern.",
+  "startNodeId": "node_town_square",
+  "startClock": {
+    "day": 1,
+    "hour": 8,
+    "minute": 0
+  },
+  "startCurrencies": {
+    "gold": 75
+  },
+  "startPartyIds": ["pc_rowan", "npc_garrick", "npc_mira"],
+  "startInventory": [
+    { "itemId": "item_health_potion", "qty": 4 },
+    { "itemId": "item_mana_tonic", "qty": 2 },
+    { "itemId": "item_antidote", "qty": 2 },
+    { "itemId": "item_smoke_bomb", "qty": 1 },
+    { "itemId": "item_camp_rations", "qty": 2 },
+    { "itemId": "item_herb_sprig", "qty": 1 }
+  ],
+  "nodes": [
+    {
+      "id": "node_town_square",
+      "name": "Oakhaven Square",
+      "region": "Oakhaven Hub",
+      "description": "A cobblestone plaza warmed by lantern-vines and the clatter of merchants. The Wayfarer Inn offers beds for 15g, restoring full HP/MP and advancing to rest.",
+      "safeZone": true,
+      "nodeType": "town",
+      "innCost": 15,
+      "exits": [
+        { "toNodeId": "node_guild_hall", "label": "Guild Hall", "travelMinutes": 5 },
+        { "toNodeId": "node_shop", "label": "Ironworks & Apothecary", "travelMinutes": 5 },
+        { "toNodeId": "node_field", "label": "Sunlit Meadows", "travelMinutes": 20 }
+      ],
+      "ambientNpcs": [
+        {
+          "id": "amb_innkeeper",
+          "name": "Innkeeper Bera",
+          "blurb": "Wipes down mugs beside the inn archway.",
+          "dialogueFlag": "spoke_bera",
+          "dialogueLine": "Beds are 15 gold if the cavern chews you up. Fresh stew at sunrise!"
+        },
+        {
+          "id": "amb_cory",
+          "name": "Watchman Cory",
+          "blurb": "Watches the east gate leading to the meadows.",
+          "dialogueFlag": "spoke_cory",
+          "dialogueLine": "Slimes keep creeping near the herb patch. Guild's paying coin for clears."
+        }
+      ],
+      "encounterTable": []
+    },
+    {
+      "id": "node_guild_hall",
+      "name": "Adventurers' Guild Hall",
+      "region": "Oakhaven Hub",
+      "description": "Banner-hung timber hall centered on a cork Bounty Board pinned thick with wax-sealed contracts. Refreshes daily at 06:00.",
+      "safeZone": true,
+      "nodeType": "guild",
+      "hasBountyBoard": true,
+      "exits": [
+        { "toNodeId": "node_town_square", "label": "Oakhaven Square", "travelMinutes": 5 }
+      ],
+      "ambientNpcs": [
+        {
+          "id": "amb_bram",
+          "name": "Guildmaster Bram",
+          "blurb": "Logs completed contracts behind the scarred oak desk.",
+          "dialogueFlag": "guild_checkin",
+          "dialogueLine": "Take a bounty from the board, keep your tank standing, and report back for coin."
+        }
+      ],
+      "encounterTable": []
+    },
+    {
+      "id": "node_shop",
+      "name": "Ironworks & Apothecary",
+      "region": "Oakhaven Hub",
+      "description": "Anvil sparks mingle with dried sage bundles. Stock rotates and refills every morning at 06:00, and the side anvil is open for crafting.",
+      "safeZone": true,
+      "nodeType": "shop",
+      "hasShop": true,
+      "hasCrafting": true,
+      "exits": [
+        { "toNodeId": "node_town_square", "label": "Oakhaven Square", "travelMinutes": 5 }
+      ],
+      "ambientNpcs": [
+        {
+          "id": "amb_toma",
+          "name": "Smith Toma",
+          "blurb": "Sells blades, shields, tonics, and buys monster drops.",
+          "dialogueFlag": "spoke_toma",
+          "dialogueLine": "Bring me slime gel or goblin ears and I'll forge something sharper than that starter iron."
+        }
+      ],
+      "encounterTable": []
+    },
+    {
+      "id": "node_field",
+      "name": "Sunlit Meadows",
+      "region": "Outer Reach",
+      "description": "Rolling golden grass dotted with wild herbs and overturned cartwheels. Low-tier monsters prowl near the cavern mouth.",
+      "safeZone": false,
+      "nodeType": "field",
+      "gatherTableId": "loot_meadow_herbs",
+      "exits": [
+        { "toNodeId": "node_town_square", "label": "Oakhaven Square", "travelMinutes": 20 },
+        { "toNodeId": "node_dungeon", "label": "Mossy Cavern", "travelMinutes": 25 }
+      ],
+      "ambientNpcs": [],
+      "encounterTable": [
+        { "mobIds": ["mob_moss_slime", "mob_moss_slime"], "weight": 45, "label": "Slime Pair" },
+        { "mobIds": ["mob_moss_slime", "mob_goblin_scout"], "weight": 35, "label": "Slime & Scout" },
+        { "mobIds": ["mob_goblin_scout", "mob_goblin_scout"], "weight": 20, "label": "Goblin Patrol" }
+      ]
+    },
+    {
+      "id": "node_dungeon",
+      "name": "Mossy Cavern",
+      "region": "Under-Roots",
+      "description": "Damp limestone tunnel lit by glowing lichen. Goblin traps line the ledges, and heavier footsteps echo deeper inside.",
+      "safeZone": false,
+      "nodeType": "dungeon",
+      "chestLootTableId": "loot_dungeon_chest",
+      "exits": [
+        { "toNodeId": "node_field", "label": "Sunlit Meadows", "travelMinutes": 25 },
+        {
+          "toNodeId": "node_rumor_crypt",
+          "label": "Collapsed Archway (Uncharted)",
+          "travelMinutes": 15,
+          "uncharted": true,
+          "rumorHook": "Draft of cold incense leaks through cracked masonry — tap to expand this uncharted path."
+        }
+      ],
+      "ambientNpcs": [],
+      "encounterTable": [
+        { "mobIds": ["mob_goblin_scout", "mob_moss_slime"], "weight": 40, "label": "Cavern Skirmishers" },
+        { "mobIds": ["mob_cavern_brute"], "weight": 30, "label": "Brute Guardian" },
+        { "mobIds": ["mob_cavern_brute", "mob_goblin_scout"], "weight": 30, "label": "Brute & Lookout" }
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "id": "pc_rowan",
+      "name": "Rowan",
+      "tier": 2,
+      "role": "DPS",
+      "isPlayer": true,
+      "blurb": "Frontline skirmisher balancing blade bursts and ranged shots.",
+      "monogram": "R",
+      "accentColor": "#f59e0b",
+      "level": 1,
+      "xp": 0,
+      "baseAttributes": { "str": 13, "dex": 12, "int": 8, "vit": 10, "wis": 8 },
+      "equipment": {
+        "weapon": "item_iron_blade",
+        "offhand": null,
+        "armor": "item_padded_leather",
+        "trinket": null
+      },
+      "skillIds": ["skill_power_strike", "skill_aimed_shot", "skill_battle_focus"],
+      "gambits": [],
+      "defaultBand": "Melee",
+      "voice": "Direct, practical, sharp under pressure.",
+      "never": "Never whines or monologues mid-swing."
+    },
+    {
+      "id": "npc_garrick",
+      "name": "Garrick",
+      "tier": 2,
+      "role": "Tank",
+      "blurb": "Veteran shield-bearer who holds aggro and walls off heavy hits.",
+      "monogram": "G",
+      "accentColor": "#3b82f6",
+      "level": 1,
+      "xp": 0,
+      "baseAttributes": { "str": 12, "dex": 8, "int": 7, "vit": 14, "wis": 9 },
+      "equipment": {
+        "weapon": "item_iron_blade",
+        "offhand": "item_tower_shield",
+        "armor": "item_chainmail",
+        "trinket": null
+      },
+      "skillIds": ["skill_shield_taunt", "skill_shield_wall", "skill_shield_bash"],
+      "gambits": [
+        {
+          "id": "g_gar_wall",
+          "label": "Guard when HP < 45%",
+          "enabled": true,
+          "condition": { "type": "self_hp_below_pct", "pct": 45, "unlessStatus": "guarding" },
+          "action": { "type": "skill", "skillId": "skill_shield_wall", "target": "self" }
+        },
+        {
+          "id": "g_gar_taunt",
+          "label": "Taunt unfocused enemy",
+          "enabled": true,
+          "condition": { "type": "enemy_not_targeting_self" },
+          "action": { "type": "skill", "skillId": "skill_shield_taunt", "target": "unfocused_enemy" }
+        },
+        {
+          "id": "g_gar_bash",
+          "label": "Shield Bash primary target",
+          "enabled": true,
+          "condition": { "type": "always" },
+          "action": { "type": "skill", "skillId": "skill_shield_bash", "target": "highest_threat_enemy" }
+        }
+      ],
+      "defaultBand": "Melee",
+      "affinity": 20,
+      "voice": "Clipped, deadpan, zero slang.",
+      "never": "Never jokes during combat.",
+      "samples": ["Behind me.", "Hold the line. Let them break on steel."]
+    },
+    {
+      "id": "npc_mira",
+      "name": "Mira",
+      "tier": 2,
+      "role": "Healer",
+      "blurb": "Sun-chapel acolyte who keeps the party upright from the backline.",
+      "monogram": "M",
+      "accentColor": "#10b981",
+      "level": 1,
+      "xp": 0,
+      "baseAttributes": { "str": 7, "dex": 10, "int": 11, "vit": 9, "wis": 14 },
+      "equipment": {
+        "weapon": "item_oak_staff",
+        "offhand": null,
+        "armor": "item_padded_leather",
+        "trinket": "item_healer_chalice"
+      },
+      "skillIds": ["skill_mend", "skill_sanctuary_pulse", "skill_radiant_bolt", "skill_bless"],
+      "gambits": [
+        {
+          "id": "g_mira_revive",
+          "label": "Revive any Downed ally",
+          "enabled": true,
+          "condition": { "type": "any_ally_downed" },
+          "action": { "type": "skill", "skillId": "skill_mend", "target": "downed_ally" }
+        },
+        {
+          "id": "g_mira_heal",
+          "label": "Mend ally below 60% HP",
+          "enabled": true,
+          "condition": { "type": "ally_hp_below_pct", "pct": 60 },
+          "action": { "type": "skill", "skillId": "skill_mend", "target": "lowest_ally" }
+        },
+        {
+          "id": "g_mira_pulse",
+          "label": "Sanctuary Pulse if 2+ allies < 80%",
+          "enabled": true,
+          "condition": { "type": "allies_below_pct_count", "pct": 80, "count": 2 },
+          "action": { "type": "skill", "skillId": "skill_sanctuary_pulse", "target": "all_allies" }
+        },
+        {
+          "id": "g_mira_bolt",
+          "label": "Radiant Bolt fallback",
+          "enabled": true,
+          "condition": { "type": "always" },
+          "action": { "type": "skill", "skillId": "skill_radiant_bolt", "target": "highest_threat_enemy" }
+        }
+      ],
+      "defaultBand": "Far",
+      "affinity": 25,
+      "voice": "Warm, observant, lightly teasing outside danger.",
+      "never": "Never abandons an injured ally.",
+      "samples": ["Stay still — bleeding on my cloak costs extra.", "Light holds. Push forward!"]
+    }
+  ],
+  "mobs": [
+    {
+      "id": "mob_moss_slime",
+      "name": "Moss Slime",
+      "tier": 0,
+      "role": "Mob",
+      "isEnemy": true,
+      "blurb": "Acidic green ooze clinging to damp stone and meadow roots.",
+      "monogram": "S",
+      "accentColor": "#84cc16",
+      "level": 1,
+      "xp": 0,
+      "xpReward": 35,
+      "lootTableId": "loot_slime",
+      "baseAttributes": { "str": 8, "dex": 6, "int": 4, "vit": 6, "wis": 5 },
+      "equipment": {},
+      "skillIds": ["skill_acid_splash"],
+      "gambits": [],
+      "defaultBand": "Melee"
+    },
+    {
+      "id": "mob_goblin_scout",
+      "name": "Goblin Scout",
+      "tier": 0,
+      "role": "Mob",
+      "isEnemy": true,
+      "blurb": "Wiry raider who throws rusted knives from mid-range.",
+      "monogram": "GS",
+      "accentColor": "#f97316",
+      "level": 1,
+      "xp": 0,
+      "xpReward": 45,
+      "lootTableId": "loot_goblin",
+      "baseAttributes": { "str": 8, "dex": 12, "int": 6, "vit": 6, "wis": 6 },
+      "equipment": {},
+      "skillIds": ["skill_knife_throw"],
+      "gambits": [],
+      "defaultBand": "Close"
+    },
+    {
+      "id": "mob_cavern_brute",
+      "name": "Cavern Brute",
+      "tier": 0,
+      "role": "Mob",
+      "isEnemy": true,
+      "blurb": "Broad-shouldered cave troll swinging a jagged stone maul.",
+      "monogram": "CB",
+      "accentColor": "#dc2626",
+      "level": 2,
+      "xp": 0,
+      "xpReward": 95,
+      "lootTableId": "loot_brute",
+      "baseAttributes": { "str": 13, "dex": 7, "int": 4, "vit": 11, "wis": 5 },
+      "equipment": {},
+      "skillIds": ["skill_heavy_cleave"],
+      "gambits": [],
+      "defaultBand": "Melee"
+    }
+  ],
+  "skills": [
+    {
+      "id": "skill_power_strike",
+      "name": "Power Strike",
+      "description": "Heavy melee blow dealing bonus ATK damage with extra crit punch.",
+      "mpCost": 8,
+      "cooldown": 2,
+      "range": "Melee",
+      "targetType": "single_enemy",
+      "powerStat": "atk",
+      "damageMult": 1.4,
+      "damageDice": "1d8",
+      "threatMult": 1.1,
+      "attackBonus": 1,
+      "tag": "attack"
+    },
+    {
+      "id": "skill_aimed_shot",
+      "name": "Aimed Shot",
+      "description": "Ranged bolt/knife attack that reaches any band cleanly.",
+      "mpCost": 6,
+      "cooldown": 1,
+      "range": "Far",
+      "targetType": "single_enemy",
+      "powerStat": "atk",
+      "damageMult": 1.0,
+      "damageDice": "1d6+2",
+      "threatMult": 0.9,
+      "attackBonus": 2,
+      "tag": "attack"
+    },
+    {
+      "id": "skill_battle_focus",
+      "name": "Battle Focus",
+      "description": "Steadies breathing for Blessed (+2 hit, +3 ATK/MAG) for 3 rounds.",
+      "mpCost": 6,
+      "cooldown": 3,
+      "range": "Self",
+      "targetType": "self",
+      "powerStat": "none",
+      "autoHit": true,
+      "applyStatus": { "key": "blessed", "duration": 3, "target": "self" },
+      "tag": "buff"
+    },
+    {
+      "id": "skill_shield_taunt",
+      "name": "Shield Taunt",
+      "description": "Clang shield to spike massive threat and Taunt an enemy for 2 rounds.",
+      "mpCost": 5,
+      "cooldown": 2,
+      "range": "Far",
+      "targetType": "single_enemy",
+      "powerStat": "def",
+      "damageMult": 0.5,
+      "damageDice": "1d4",
+      "threatFlat": 60,
+      "threatMult": 2.5,
+      "autoHit": true,
+      "applyStatus": { "key": "taunted", "duration": 2, "target": "target" },
+      "tag": "taunt"
+    },
+    {
+      "id": "skill_shield_wall",
+      "name": "Shield Wall",
+      "description": "Fortifies stance: Guarding (+4 DEF, -35% damage taken) for 2 rounds.",
+      "mpCost": 6,
+      "cooldown": 3,
+      "range": "Self",
+      "targetType": "self",
+      "powerStat": "none",
+      "threatFlat": 20,
+      "autoHit": true,
+      "applyStatus": { "key": "guarding", "duration": 2, "target": "self" },
+      "tag": "buff"
+    },
+    {
+      "id": "skill_shield_bash",
+      "name": "Shield Bash",
+      "description": "Solid melee smash generating extra tank threat.",
+      "mpCost": 4,
+      "cooldown": 0,
+      "range": "Melee",
+      "targetType": "single_enemy",
+      "powerStat": "atk",
+      "damageMult": 0.9,
+      "damageDice": "1d6",
+      "threatFlat": 18,
+      "threatMult": 1.8,
+      "tag": "attack"
+    },
+    {
+      "id": "skill_mend",
+      "name": "Mend",
+      "description": "Heals one ally (and revives Downed allies at positive HP).",
+      "mpCost": 10,
+      "cooldown": 0,
+      "range": "AnyAlly",
+      "targetType": "single_ally",
+      "powerStat": "mag",
+      "healBase": 16,
+      "healMult": 0.9,
+      "healDice": "1d8",
+      "revivesDowned": true,
+      "autoHit": true,
+      "canUseOutOfCombat": true,
+      "tag": "heal"
+    },
+    {
+      "id": "skill_sanctuary_pulse",
+      "name": "Sanctuary Pulse",
+      "description": "Bathes the whole party in soft healing light and applies Renew.",
+      "mpCost": 16,
+      "cooldown": 3,
+      "range": "AnyAlly",
+      "targetType": "all_allies",
+      "powerStat": "mag",
+      "healBase": 10,
+      "healMult": 0.55,
+      "healDice": "1d6",
+      "applyStatus": { "key": "regen", "duration": 3, "target": "target" },
+      "autoHit": true,
+      "canUseOutOfCombat": true,
+      "tag": "heal"
+    },
+    {
+      "id": "skill_radiant_bolt",
+      "name": "Radiant Bolt",
+      "description": "Long-range lance of chapel light.",
+      "mpCost": 6,
+      "cooldown": 0,
+      "range": "Far",
+      "targetType": "single_enemy",
+      "powerStat": "mag",
+      "damageMult": 0.85,
+      "damageDice": "1d6",
+      "threatMult": 0.6,
+      "tag": "attack"
+    },
+    {
+      "id": "skill_bless",
+      "name": "Bless",
+      "description": "Grants Blessed (+2 attack roll, +3 ATK/MAG) to one ally.",
+      "mpCost": 8,
+      "cooldown": 2,
+      "range": "AnyAlly",
+      "targetType": "single_ally",
+      "powerStat": "none",
+      "applyStatus": { "key": "blessed", "duration": 3, "target": "target" },
+      "autoHit": true,
+      "tag": "buff"
+    },
+    {
+      "id": "skill_acid_splash",
+      "name": "Acid Splash",
+      "description": "Splatters corrosive slime that can poison.",
+      "mpCost": 0,
+      "cooldown": 2,
+      "range": "Close",
+      "targetType": "single_enemy",
+      "powerStat": "atk",
+      "damageMult": 0.75,
+      "damageDice": "1d4",
+      "applyStatus": { "key": "poisoned", "duration": 3, "target": "target", "chance": 0.55 },
+      "tag": "debuff"
+    },
+    {
+      "id": "skill_knife_throw",
+      "name": "Rusty Knife",
+      "description": "Quick mid-range throw.",
+      "mpCost": 0,
+      "cooldown": 1,
+      "range": "Far",
+      "targetType": "single_enemy",
+      "powerStat": "atk",
+      "damageMult": 0.85,
+      "damageDice": "1d6",
+      "tag": "attack"
+    },
+    {
+      "id": "skill_heavy_cleave",
+      "name": "Stone Cleave",
+      "description": "Sweeping maul strike that rattles the whole frontline.",
+      "mpCost": 0,
+      "cooldown": 2,
+      "range": "Melee",
+      "targetType": "all_enemies",
+      "powerStat": "atk",
+      "damageMult": 0.7,
+      "damageDice": "1d6",
+      "applyStatus": { "key": "weakened", "duration": 2, "target": "target", "chance": 0.35 },
+      "tag": "attack"
+    }
+  ],
+  "items": [
+    {
+      "id": "item_health_potion",
+      "name": "Health Potion",
+      "type": "consumable",
+      "rarity": "common",
+      "description": "Restores 35 HP and revives a Downed ally.",
+      "stackable": true,
+      "maxStack": 20,
+      "baseValue": 18,
+      "consumableEffect": {
+        "healHp": 35,
+        "revivesDowned": true,
+        "usableInCombat": true,
+        "usableOutOfCombat": true
+      }
+    },
+    {
+      "id": "item_mana_tonic",
+      "name": "Mana Tonic",
+      "type": "consumable",
+      "rarity": "common",
+      "description": "Restores 28 MP.",
+      "stackable": true,
+      "maxStack": 20,
+      "baseValue": 20,
+      "consumableEffect": {
+        "healMp": 28,
+        "usableInCombat": true,
+        "usableOutOfCombat": true
+      }
+    },
+    {
+      "id": "item_antidote",
+      "name": "Antidote",
+      "type": "consumable",
+      "rarity": "common",
+      "description": "Cures Poisoned and Weakened.",
+      "stackable": true,
+      "maxStack": 20,
+      "baseValue": 14,
+      "consumableEffect": {
+        "cleanseStatuses": ["poisoned", "weakened"],
+        "usableInCombat": true,
+        "usableOutOfCombat": true
+      }
+    },
+    {
+      "id": "item_smoke_bomb",
+      "name": "Smoke Bomb",
+      "type": "consumable",
+      "rarity": "uncommon",
+      "description": "Drops your threat by 60% and enables a clean escape from combat.",
+      "stackable": true,
+      "maxStack": 10,
+      "baseValue": 25,
+      "consumableEffect": {
+        "dropThreatPct": 60,
+        "guaranteedFlee": true,
+        "usableInCombat": true,
+        "usableOutOfCombat": false
+      }
+    },
+    {
+      "id": "item_camp_rations",
+      "name": "Camp Rations",
+      "type": "consumable",
+      "rarity": "common",
+      "description": "Warm meal out of combat: heals entire party for 25 HP.",
+      "stackable": true,
+      "maxStack": 10,
+      "baseValue": 16,
+      "consumableEffect": {
+        "partyHealHp": 25,
+        "usableInCombat": false,
+        "usableOutOfCombat": true
+      }
+    },
+    {
+      "id": "item_iron_blade",
+      "name": "Iron Shortblade",
+      "type": "weapon",
+      "rarity": "common",
+      "slot": "weapon",
+      "description": "Reliable starter sword forged in Oakhaven.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 28,
+      "statModifiers": { "atk": 4 },
+      "weaponDice": "1d6",
+      "weaponRange": "Melee"
+    },
+    {
+      "id": "item_oak_longbow",
+      "name": "Oak Longbow",
+      "type": "weapon",
+      "rarity": "common",
+      "slot": "weapon",
+      "description": "Balanced bow for firing cleanly from the Far band.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 34,
+      "statModifiers": { "atk": 3, "dex": 2 },
+      "weaponDice": "1d6+1",
+      "weaponRange": "Far"
+    },
+    {
+      "id": "item_hunters_fang",
+      "name": "Hunter's Fang",
+      "type": "weapon",
+      "rarity": "uncommon",
+      "slot": "weapon",
+      "description": "Curved dagger tempered with goblin steel. Expands crit range.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 65,
+      "statModifiers": { "atk": 7, "dex": 2, "crit_threshold": -1 },
+      "weaponDice": "1d8",
+      "weaponRange": "Melee"
+    },
+    {
+      "id": "item_brute_maul",
+      "name": "Cavern Brute's Maul",
+      "type": "weapon",
+      "rarity": "rare",
+      "slot": "weapon",
+      "description": "Massive stone-bound hammer pried from a Cavern Brute.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 120,
+      "statModifiers": { "atk": 12, "str": 3, "init_mod": -1 },
+      "weaponDice": "1d10+2",
+      "weaponRange": "Melee"
+    },
+    {
+      "id": "item_oak_staff",
+      "name": "Oak Staff",
+      "type": "weapon",
+      "rarity": "common",
+      "slot": "weapon",
+      "description": "Simple chapel staff that channels radiant light.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 26,
+      "statModifiers": { "mag": 4, "wis": 1 },
+      "weaponDice": "1d4",
+      "weaponRange": "Far"
+    },
+    {
+      "id": "item_tower_shield",
+      "name": "Tower Shield",
+      "type": "offhand",
+      "rarity": "common",
+      "slot": "offhand",
+      "description": "Broad banded shield built to eat heavy swings.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 35,
+      "statModifiers": { "def": 4, "max_hp": 12 }
+    },
+    {
+      "id": "item_padded_leather",
+      "name": "Padded Leather",
+      "type": "armor",
+      "rarity": "common",
+      "slot": "armor",
+      "description": "Stitched travel jerkin offering light protection.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 24,
+      "statModifiers": { "def": 2, "max_hp": 6 }
+    },
+    {
+      "id": "item_chainmail",
+      "name": "Chainmail Hauberk",
+      "type": "armor",
+      "rarity": "uncommon",
+      "slot": "armor",
+      "description": "Riveted iron rings for frontline tanking.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 60,
+      "statModifiers": { "def": 5, "max_hp": 18 }
+    },
+    {
+      "id": "item_healer_chalice",
+      "name": "Healer's Chalice",
+      "type": "trinket",
+      "rarity": "uncommon",
+      "slot": "trinket",
+      "description": "Warm pewter charm amplifying restorative magic.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 48,
+      "statModifiers": { "mag": 4, "max_mp": 14 }
+    },
+    {
+      "id": "item_slime_charm",
+      "name": "Slime Ward Charm",
+      "type": "trinket",
+      "rarity": "uncommon",
+      "slot": "trinket",
+      "description": "Resilient gel-sealed talisman boosting defense and health.",
+      "stackable": false,
+      "maxStack": 1,
+      "baseValue": 55,
+      "statModifiers": { "def": 3, "mdef": 3, "max_hp": 20 }
+    },
+    {
+      "id": "item_slime_gel",
+      "name": "Slime Gel",
+      "type": "material",
+      "rarity": "common",
+      "description": "Elastic translucent goo used in potions and wards.",
+      "stackable": true,
+      "maxStack": 99,
+      "baseValue": 7
+    },
+    {
+      "id": "item_goblin_ear",
+      "name": "Goblin Ear",
+      "type": "material",
+      "rarity": "common",
+      "description": "Bounty proof and rough leather reagent.",
+      "stackable": true,
+      "maxStack": 99,
+      "baseValue": 10
+    },
+    {
+      "id": "item_herb_sprig",
+      "name": "Herb Sprig",
+      "type": "material",
+      "rarity": "common",
+      "description": "Bitter golden leaf gathered in Sunlit Meadows.",
+      "stackable": true,
+      "maxStack": 99,
+      "baseValue": 6
+    },
+    {
+      "id": "item_iron_ingot",
+      "name": "Iron Ingot",
+      "type": "material",
+      "rarity": "common",
+      "description": "Clean bar of Oakhaven iron.",
+      "stackable": true,
+      "maxStack": 99,
+      "baseValue": 15
+    },
+    {
+      "id": "item_brute_core",
+      "name": "Brute Core",
+      "type": "material",
+      "rarity": "rare",
+      "description": "Dense mineral heart from a Cavern Brute.",
+      "stackable": true,
+      "maxStack": 99,
+      "baseValue": 40
+    }
+  ],
+  "lootTables": [
+    {
+      "id": "loot_slime",
+      "label": "Moss Slime Drops",
+      "goldMin": 6,
+      "goldMax": 14,
+      "entries": [
+        { "itemId": "item_slime_gel", "weight": 80, "minQty": 1, "maxQty": 2, "dropChance": 0.85 },
+        { "itemId": "item_herb_sprig", "weight": 20, "minQty": 1, "maxQty": 1, "dropChance": 0.35 }
+      ]
+    },
+    {
+      "id": "loot_goblin",
+      "label": "Goblin Scout Drops",
+      "goldMin": 12,
+      "goldMax": 24,
+      "entries": [
+        { "itemId": "item_goblin_ear", "weight": 60, "minQty": 1, "maxQty": 2, "dropChance": 0.8 },
+        { "itemId": "item_health_potion", "weight": 25, "minQty": 1, "maxQty": 1, "dropChance": 0.3 },
+        { "itemId": "item_hunters_fang", "weight": 15, "minQty": 1, "maxQty": 1, "dropChance": 0.12 }
+      ]
+    },
+    {
+      "id": "loot_brute",
+      "label": "Cavern Brute Drops",
+      "goldMin": 30,
+      "goldMax": 55,
+      "entries": [
+        { "itemId": "item_brute_core", "weight": 55, "minQty": 1, "maxQty": 1, "dropChance": 0.75 },
+        { "itemId": "item_iron_ingot", "weight": 25, "minQty": 1, "maxQty": 2, "dropChance": 0.5 },
+        { "itemId": "item_brute_maul", "weight": 20, "minQty": 1, "maxQty": 1, "dropChance": 0.25 }
+      ]
+    },
+    {
+      "id": "loot_meadow_herbs",
+      "label": "Meadow Forage",
+      "goldMin": 0,
+      "goldMax": 5,
+      "entries": [
+        { "itemId": "item_herb_sprig", "weight": 75, "minQty": 1, "maxQty": 2, "dropChance": 1.0 },
+        { "itemId": "item_health_potion", "weight": 25, "minQty": 1, "maxQty": 1, "dropChance": 0.25 }
+      ]
+    },
+    {
+      "id": "loot_dungeon_chest",
+      "label": "Cavern Supply Chest",
+      "goldMin": 45,
+      "goldMax": 70,
+      "entries": [
+        { "itemId": "item_hunters_fang", "weight": 40, "minQty": 1, "maxQty": 1, "dropChance": 1.0 },
+        { "itemId": "item_slime_charm", "weight": 35, "minQty": 1, "maxQty": 1, "dropChance": 1.0 },
+        { "itemId": "item_health_potion", "weight": 25, "minQty": 2, "maxQty": 2, "dropChance": 1.0 }
+      ]
+    }
+  ],
+  "shops": {
+    "node_shop": [
+      { "itemId": "item_health_potion", "baseQty": 6, "currentQty": 6 },
+      { "itemId": "item_mana_tonic", "baseQty": 5, "currentQty": 5 },
+      { "itemId": "item_antidote", "baseQty": 4, "currentQty": 4 },
+      { "itemId": "item_smoke_bomb", "baseQty": 3, "currentQty": 3 },
+      { "itemId": "item_camp_rations", "baseQty": 4, "currentQty": 4 },
+      { "itemId": "item_iron_ingot", "baseQty": 4, "currentQty": 4 },
+      { "itemId": "item_oak_longbow", "baseQty": 1, "currentQty": 1 },
+      { "itemId": "item_chainmail", "baseQty": 1, "currentQty": 1 },
+      { "itemId": "item_healer_chalice", "baseQty": 1, "currentQty": 1 }
+    ]
+  },
+  "craftingRecipes": [
+    {
+      "id": "recipe_health_potion",
+      "outputItemId": "item_health_potion",
+      "outputQty": 2,
+      "goldCost": 5,
+      "ingredients": [
+        { "itemId": "item_herb_sprig", "qty": 2 },
+        { "itemId": "item_slime_gel", "qty": 1 }
+      ]
+    },
+    {
+      "id": "recipe_hunters_fang",
+      "outputItemId": "item_hunters_fang",
+      "outputQty": 1,
+      "goldCost": 20,
+      "ingredients": [
+        { "itemId": "item_goblin_ear", "qty": 2 },
+        { "itemId": "item_iron_ingot", "qty": 1 }
+      ]
+    },
+    {
+      "id": "recipe_slime_charm",
+      "outputItemId": "item_slime_charm",
+      "outputQty": 1,
+      "goldCost": 25,
+      "ingredients": [
+        { "itemId": "item_slime_gel", "qty": 2 },
+        { "itemId": "item_brute_core", "qty": 1 }
+      ]
+    }
+  ],
+  "bountyTemplates": [
+    {
+      "id": "bt_slime_cull",
+      "title": "Slime Cull",
+      "description": "Clear 2 Moss Slimes harassing the meadow edges.",
+      "objectiveType": "onMobKilled",
+      "targetId": "mob_moss_slime",
+      "targetLabel": "Moss Slime",
+      "requiredCount": 2,
+      "rewardGold": 45,
+      "rewardXp": 60,
+      "rewardItemId": "item_health_potion",
+      "rewardItemQty": 1,
+      "repeatable": true
+    },
+    {
+      "id": "bt_goblin_menace",
+      "title": "Goblin Menace",
+      "description": "Drive off 2 Goblin Scouts roaming the outer reach.",
+      "objectiveType": "onMobKilled",
+      "targetId": "mob_goblin_scout",
+      "targetLabel": "Goblin Scout",
+      "requiredCount": 2,
+      "rewardGold": 65,
+      "rewardXp": 80,
+      "rewardItemId": "item_iron_ingot",
+      "rewardItemQty": 1,
+      "repeatable": true
+    },
+    {
+      "id": "bt_cavern_clear",
+      "title": "Brute of the Cavern",
+      "description": "Defeat 1 Cavern Brute lurking inside Mossy Cavern.",
+      "objectiveType": "onMobKilled",
+      "targetId": "mob_cavern_brute",
+      "targetLabel": "Cavern Brute",
+      "requiredCount": 1,
+      "rewardGold": 110,
+      "rewardXp": 120,
+      "repeatable": true
+    },
+    {
+      "id": "bt_herb_gather",
+      "title": "Apothecary Gathering",
+      "description": "Collect 2 Herb Sprigs for Toma's tonic cauldron.",
+      "objectiveType": "onItemLooted",
+      "targetId": "item_herb_sprig",
+      "targetLabel": "Herb Sprig",
+      "requiredCount": 2,
+      "rewardGold": 35,
+      "rewardXp": 40,
+      "rewardItemId": "item_mana_tonic",
+      "rewardItemQty": 1,
+      "repeatable": true
+    },
+    {
+      "id": "bt_scout_cavern",
+      "title": "Scout Mossy Cavern",
+      "description": "Enter Mossy Cavern and verify the trail status.",
+      "objectiveType": "onNodeEntered",
+      "targetId": "node_dungeon",
+      "targetLabel": "Mossy Cavern",
+      "requiredCount": 1,
+      "rewardGold": 40,
+      "rewardXp": 50,
+      "repeatable": true
+    },
+    {
+      "id": "bt_guild_checkin",
+      "title": "Speak with Smith Toma",
+      "description": "Check in with Smith Toma at the Ironworks & Apothecary.",
+      "objectiveType": "onDialogueFlag",
+      "targetId": "spoke_toma",
+      "targetLabel": "Smith Toma",
+      "requiredCount": 1,
+      "rewardGold": 20,
+      "rewardXp": 25,
+      "repeatable": false
+    }
+  ]
+}

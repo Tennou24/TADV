@@ -1,0 +1,193 @@
+import { CombatState, Entity, GambitRule, RangeBandOrder, SkillDef, WorldPack } from '../types/game';
+
+export type GambitDecision =
+  | { kind: 'skill'; skill: SkillDef; targetId: string; ruleLabel: string }
+  | { kind: 'basic_attack'; targetId: string; ruleLabel: string }
+  | { kind: 'guard'; ruleLabel: string }
+  | { kind: 'advance'; ruleLabel: string };
+
+function getSkill(pack: WorldPack, skillId: string): SkillDef | undefined {
+  return pack.skills.find((s) => s.id === skillId);
+}
+
+function hpPct(entity: Entity): number {
+  const max = Math.max(1, entity.derived.max_hp ?? 1);
+  return (entity.pools.hp / max) * 100;
+}
+
+function getEffectiveRange(
+  actorBand: 'Melee' | 'Close' | 'Far',
+  targetBand: 'Melee' | 'Close' | 'Far',
+): 'Melee' | 'Close' | 'Far' {
+  const maxRank = Math.max(RangeBandOrder[actorBand], RangeBandOrder[targetBand]);
+  return maxRank === 0 ? 'Melee' : maxRank === 1 ? 'Close' : 'Far';
+}
+
+function canRangeReach(
+  skillOrWeaponRange: 'Melee' | 'Close' | 'Far' | 'Self' | 'AnyAlly',
+  actorBand: 'Melee' | 'Close' | 'Far',
+  targetBand: 'Melee' | 'Close' | 'Far',
+): boolean {
+  if (skillOrWeaponRange === 'Self' || skillOrWeaponRange === 'AnyAlly' || skillOrWeaponRange === 'Far') {
+    return true;
+  }
+  const dist = RangeBandOrder[getEffectiveRange(actorBand, targetBand)];
+  return dist <= RangeBandOrder[skillOrWeaponRange];
+}
+
+function pickHighestThreatEnemy(combat: CombatState, actorId: string): Entity | undefined {
+  const living = Object.values(combat.enemies).filter((e) => !e.dead);
+  if (living.length === 0) return undefined;
+  living.sort((a, b) => {
+    const ta = combat.threat[a.id]?.[actorId] ?? 0;
+    const tb = combat.threat[b.id]?.[actorId] ?? 0;
+    if (tb !== ta) return tb - ta;
+    return a.id.localeCompare(b.id);
+  });
+  return living[0];
+}
+
+function pickUnfocusedEnemy(combat: CombatState, actorId: string): Entity | undefined {
+  const living = Object.values(combat.enemies).filter((e) => !e.dead);
+  const unfocused = living.filter((enemy) => {
+    const alreadyTauntedBySelf = enemy.statuses.some((s) => s.key === 'taunted' && s.sourceId === actorId);
+    if (alreadyTauntedBySelf) return false;
+    const table = combat.threat[enemy.id] ?? {};
+    const myThreat = table[actorId] ?? 0;
+    const maxOther = Math.max(
+      0,
+      ...Object.entries(table)
+        .filter(([id]) => id !== actorId)
+        .map(([, v]) => v),
+    );
+    return myThreat <= maxOther;
+  });
+  if (unfocused.length > 0) {
+    unfocused.sort((a, b) => b.pools.hp - a.pools.hp);
+    return unfocused[0];
+  }
+  return undefined;
+}
+
+function matchesCondition(
+  rule: GambitRule,
+  actor: Entity,
+  allies: Entity[],
+  combat: CombatState,
+): boolean {
+  const c = rule.condition;
+  switch (c.type) {
+    case 'self_hp_below_pct':
+      if (c.unlessStatus && actor.statuses.some((s) => s.key === c.unlessStatus)) return false;
+      return hpPct(actor) < c.pct;
+    case 'any_ally_downed':
+      return allies.some((a) => a.downed && !a.dead);
+    case 'ally_hp_below_pct':
+      return allies.some((a) => !a.dead && !a.downed && hpPct(a) < c.pct);
+    case 'allies_below_pct_count':
+      return allies.filter((a) => !a.dead && !a.downed && hpPct(a) < c.pct).length >= c.count;
+    case 'enemy_not_targeting_self':
+      return pickUnfocusedEnemy(combat, actor.id) !== undefined;
+    case 'enemy_missing_status':
+      return Object.values(combat.enemies).some(
+        (e) => !e.dead && !e.statuses.some((s) => s.key === c.statusKey),
+      );
+    case 'always':
+      return true;
+  }
+}
+
+export function evaluateCompanionGambit(
+  actor: Entity,
+  allies: Entity[],
+  combat: CombatState,
+  pack: WorldPack,
+): GambitDecision {
+  const actorSlot = combat.turnOrder.find((s) => s.entityId === actor.id);
+  const actorBand = actorSlot?.band ?? actor.defaultBand;
+  const livingEnemies = Object.values(combat.enemies).filter((e) => !e.dead);
+  if (livingEnemies.length === 0) return { kind: 'guard', ruleLabel: 'No enemies' };
+
+  const sortedAllies = allies
+    .filter((a) => !a.dead && !a.downed)
+    .sort((a, b) => hpPct(a) - hpPct(b));
+
+  for (const rule of actor.gambits) {
+    if (!rule.enabled) continue;
+    if (!matchesCondition(rule, actor, allies, combat)) continue;
+
+    if (rule.action.type === 'guard') {
+      return { kind: 'guard', ruleLabel: rule.label };
+    }
+    if (rule.action.type === 'advance') {
+      if (actorBand !== 'Melee') return { kind: 'advance', ruleLabel: rule.label };
+      continue;
+    }
+
+    if (rule.action.type === 'basic_attack') {
+      const target =
+        rule.action.target === 'lowest_hp_enemy'
+          ? [...livingEnemies].sort((a, b) => a.pools.hp - b.pools.hp)[0]
+          : pickHighestThreatEnemy(combat, actor.id);
+      if (!target) continue;
+      return { kind: 'basic_attack', targetId: target.id, ruleLabel: rule.label };
+    }
+
+    if (rule.action.type === 'skill') {
+      const skill = getSkill(pack, rule.action.skillId);
+      if (!skill) continue;
+      if ((actor.cooldowns[skill.id] ?? 0) > 0) continue;
+      if (actor.pools.mp < skill.mpCost) continue;
+
+      let targetId: string | undefined;
+      switch (rule.action.target) {
+        case 'self':
+          targetId = actor.id;
+          break;
+        case 'downed_ally': {
+          const downed = allies.find((a) => a.downed && !a.dead);
+          targetId = downed?.id;
+          break;
+        }
+        case 'lowest_ally':
+          targetId = sortedAllies[0]?.id;
+          break;
+        case 'all_allies':
+          targetId = actor.id;
+          break;
+        case 'all_enemies':
+          targetId = livingEnemies[0]?.id;
+          break;
+        case 'unfocused_enemy':
+          targetId = pickUnfocusedEnemy(combat, actor.id)?.id;
+          break;
+        case 'highest_threat_enemy':
+          targetId = pickHighestThreatEnemy(combat, actor.id)?.id;
+          break;
+      }
+
+      if (!targetId) continue;
+
+      // Range check for offensive single-target skills; advance if out of reach
+      if (skill.targetType === 'single_enemy') {
+        const targetSlot = combat.turnOrder.find((s) => s.entityId === targetId);
+        const targetBand = targetSlot?.band ?? 'Melee';
+        if (!canRangeReach(skill.range, actorBand, targetBand)) {
+          return { kind: 'advance', ruleLabel: `${rule.label} (closing range)` };
+        }
+      }
+
+      return { kind: 'skill', skill, targetId, ruleLabel: rule.label };
+    }
+  }
+
+  // Fallback: basic attack primary target (or advance if melee weapon is out of reach)
+  const fallbackTarget = pickHighestThreatEnemy(combat, actor.id) ?? livingEnemies[0];
+  const weapon = pack.items.find((i) => i.id === actor.equipment.weapon);
+  const weaponRange = weapon?.weaponRange ?? 'Melee';
+  const targetSlot = combat.turnOrder.find((s) => s.entityId === fallbackTarget.id);
+  if (!canRangeReach(weaponRange, actorBand, targetSlot?.band ?? 'Melee')) {
+    return { kind: 'advance', ruleLabel: 'Closing to melee range' };
+  }
+  return { kind: 'basic_attack', targetId: fallbackTarget.id, ruleLabel: 'Fallback attack' };
+}
