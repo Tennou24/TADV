@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CodexDraftInput, GameAction, getAllWorldNodes } from '../engine';
-import { CodexCategory, CodexEntry, CodexVisibility, GameState, WorldPack } from '../types/game';
+import {
+  CodexDraftInput,
+  findWorldNode,
+  GameAction,
+  getAllWorldNodes,
+  normalizeLocationName,
+} from '../engine';
+import { CodexCategory, CodexEntry, CodexVisibility, GameState, NodeExit, WorldPack } from '../types/game';
 import { ConfirmDialog } from './ui/AppUI';
 
 interface CodexPanelProps {
@@ -9,6 +15,8 @@ interface CodexPanelProps {
   dispatch: (action: GameAction) => void;
   prefill?: CodexDraftInput | null;
   onClearPrefill?: () => void;
+  onTravelExit?: (exit: NodeExit) => void;
+  onFastTravel?: (nodeId: string) => void;
 }
 
 const CATEGORIES: { value: CodexCategory; label: string }[] = [
@@ -21,7 +29,7 @@ const CATEGORIES: { value: CodexCategory; label: string }[] = [
   { value: 'event', label: 'Event' },
 ];
 
-export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: CodexPanelProps) {
+export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill, onTravelExit, onFastTravel }: CodexPanelProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'pinned' | 'hidden_gm'>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -52,18 +60,25 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
     onClearPrefill?.();
   }, [prefill, onClearPrefill]);
 
+  const allNodes = useMemo(() => getAllWorldNodes(pack, state), [pack, state.dynamicNodes, state.resolvedExitTargets]);
+  const currentNode = useMemo(
+    () => findWorldNode(pack, state, state.currentNodeId),
+    [pack, state.dynamicNodes, state.resolvedExitTargets, state.currentNodeId],
+  );
+  const inCombat = Boolean(state.combat?.active);
+
   const entityChoices = useMemo(() => {
     const party = Object.values(state.entities)
       .filter((e) => !e.isEnemy)
       .map((e) => ({ id: e.id, label: e.name }));
-    const ambients = getAllWorldNodes(pack, state).flatMap((n) => n.ambientNpcs.map((a) => ({ id: a.id, label: a.name })));
+    const ambients = allNodes.flatMap((n) => n.ambientNpcs.map((a) => ({ id: a.id, label: a.name })));
     const seen = new Set<string>();
     return [...party, ...ambients].filter((item) => {
       if (seen.has(item.id)) return false;
       seen.add(item.id);
       return true;
     });
-  }, [state.entities, state.dynamicNodes, pack]);
+  }, [state.entities, allNodes]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -307,7 +322,21 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
             )}
           </div>
         )}
-        {filtered.map((entry) => (
+        {filtered.map((entry) => {
+          const normTitle = normalizeLocationName(entry.title);
+          const isLocation = entry.category === 'location' && normTitle.length > 0;
+          const matchingNode = isLocation
+            ? allNodes.find((n) => normalizeLocationName(n.name) === normTitle)
+            : undefined;
+          const matchingExit = isLocation
+            ? currentNode?.exits.find((ex) => normalizeLocationName(ex.label) === normTitle)
+            : undefined;
+          const isHere = Boolean(matchingNode && matchingNode.id === state.currentNodeId);
+          const canFastTravelNode = Boolean(
+            matchingNode && !isHere && state.visitedNodeIds.includes(matchingNode.id),
+          );
+
+          return (
           <div
             key={entry.id}
             className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 space-y-1.5"
@@ -329,10 +358,55 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
                       GM Only
                     </span>
                   )}
+                  {isHere && (
+                    <span className="rounded bg-emerald-500/20 px-1.5 py-px text-[9px] font-semibold text-emerald-200">
+                      Here
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                {isLocation && !isHere && (
+                  canFastTravelNode && onFastTravel ? (
+                    <button
+                      type="button"
+                      disabled={inCombat}
+                      onClick={() => onFastTravel(matchingNode!.id)}
+                      className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
+                    >
+                      Travel
+                    </button>
+                  ) : matchingExit && onTravelExit ? (
+                    <button
+                      type="button"
+                      disabled={inCombat}
+                      onClick={() => onTravelExit(matchingExit)}
+                      className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/30 disabled:opacity-40"
+                    >
+                      {matchingExit.uncharted ? 'Explore' : 'Go'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch({
+                          type: 'DISCOVER_LOCATION',
+                          input: {
+                            name: entry.title,
+                            mode: 'rumor',
+                            rumorHook: entry.summary.slice(0, 180),
+                            description: entry.summary,
+                          },
+                        })
+                      }
+                      className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/25"
+                      title="Add this Codex location as a tappable uncharted path on the current scene"
+                    >
+                      Chart Path
+                    </button>
+                  )
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -390,7 +464,8 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
     {deleteCandidate && <ConfirmDialog title={`Delete “${deleteCandidate.title}”?`} description="This Codex entry will no longer be available to you or included in future narrator context. Campaign progress is not affected." confirmLabel="Delete entry" danger onClose={() => setDeleteCandidate(null)} onConfirm={() => dispatch({ type: 'DELETE_CODEX_ENTRY', id: deleteCandidate.id })} />}

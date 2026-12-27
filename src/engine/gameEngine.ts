@@ -24,7 +24,8 @@ import {
 } from './codex';
 import { formatD20Formula } from './dice';
 import { applyValidatedEnvelopeExtras } from './llmValidator';
-import { findWorldNode } from './worldNodes';
+import { applyDiscoverLocation, findWorldNode } from './worldNodes';
+import type { DiscoverLocationInput } from './worldNodes';
 import {
   appendFeed,
   applyGuardAction,
@@ -56,7 +57,8 @@ import { acceptBounty, applyQuestEventHook, refreshBountyBoard } from './quests'
 import { getItemDef, grantXp, recalculateEntityDerived } from './stats';
 
 export type GameAction =
-  | { type: 'TRAVEL'; toNodeId: string }
+  | { type: 'TRAVEL'; toNodeId: string; allowFastTravel?: boolean }
+  | { type: 'DISCOVER_LOCATION'; input: DiscoverLocationInput }
   | { type: 'TALK_AMBIENT'; npcId: string }
   | { type: 'REST_INN' }
   | { type: 'WAIT_MINUTES'; minutes: number }
@@ -470,31 +472,79 @@ export function dispatchGameAction(
     };
   }
 
+  if (action.type === 'DISCOVER_LOCATION') {
+    const base = stripPrevious(state);
+    const res = applyDiscoverLocation(base, pack, action.input);
+    let next = res.state;
+    if (res.entered && res.nodeId) {
+      const minutes = Math.max(5, Math.min(1440, Math.round(action.input.travelMinutes ?? 10)));
+      const clockRes = advanceClockMinutes(next, minutes, ruleset, pack);
+      next = clockRes.state;
+      const hook = applyQuestEventHook(next.bounties, 'onNodeEntered', res.nodeId, 1);
+      next = { ...next, bounties: hook.bounties };
+      const node = findWorldNode(pack, next, res.nodeId);
+      next = appendFeed(
+        next,
+        'narration',
+        `Discovered ${res.nodeName}. ${node?.description ?? ''}`.trim(),
+        { pills: ['Discovered', node?.safeZone ? 'Safe Zone' : 'Danger Zone'] },
+      );
+      for (const qm of hook.updates) next = appendFeed(next, 'quest', qm, { pills: ['Quest Updated'] });
+      return withSnapshot(state, next, true);
+    }
+    if (res.exitAdded) {
+      next = appendFeed(
+        next,
+        'system',
+        `Charted path to ${res.nodeName}. Tap it in Travel or World to explore.`,
+        { pills: ['Path Charted'] },
+      );
+      return withSnapshot(state, next, false);
+    }
+    if (res.warning) {
+      next = appendFeed(next, 'warning', res.warning);
+      return withSnapshot(state, next, false);
+    }
+    return state;
+  }
+
   if (action.type === 'COMMIT_EXPANDED_NODE') {
     const base = stripPrevious(state);
-    const exists = (base.dynamicNodes ?? []).some((n) => n.id === action.node.id);
+    const fromNodeRaw = findWorldNode(pack, base, action.fromNodeId);
+    const hasBackExit = action.node.exits.some((e) => e.toNodeId === action.fromNodeId);
+    const committedNode: WorldNode =
+      fromNodeRaw && !hasBackExit
+        ? {
+            ...action.node,
+            exits: [
+              { toNodeId: fromNodeRaw.id, label: fromNodeRaw.name, travelMinutes: Math.max(5, action.travelMinutes) },
+              ...action.node.exits,
+            ],
+          }
+        : action.node;
+    const exists = (base.dynamicNodes ?? []).some((n) => n.id === committedNode.id);
     const dynamicNodes = exists
-      ? base.dynamicNodes.map((n) => (n.id === action.node.id ? action.node : n))
-      : [...(base.dynamicNodes ?? []), action.node];
-    const resolvedExitTargets = (base.resolvedExitTargets ?? []).includes(action.node.id)
+      ? base.dynamicNodes.map((n) => (n.id === committedNode.id ? committedNode : n))
+      : [...(base.dynamicNodes ?? []), committedNode];
+    const resolvedExitTargets = (base.resolvedExitTargets ?? []).includes(committedNode.id)
       ? base.resolvedExitTargets
-      : [...(base.resolvedExitTargets ?? []), action.node.id];
-    const visited = base.visitedNodeIds.includes(action.node.id)
+      : [...(base.resolvedExitTargets ?? []), committedNode.id];
+    const visited = base.visitedNodeIds.includes(committedNode.id)
       ? base.visitedNodeIds
-      : [...base.visitedNodeIds, action.node.id];
+      : [...base.visitedNodeIds, committedNode.id];
     const clockRes = advanceClockMinutes(base, action.travelMinutes, ruleset, pack);
     let next: GameStateSnapshot = {
       ...clockRes.state,
       dynamicNodes,
       resolvedExitTargets,
-      currentNodeId: action.node.id,
+      currentNodeId: committedNode.id,
       visitedNodeIds: visited,
     };
     next = appendFeed(
       next,
       'narration',
-      `Discovered uncharted location: ${action.node.name}! ${action.node.description}`,
-      { pills: ['Fog-of-War Expanded', action.node.safeZone ? 'Safe Zone' : 'Danger Zone'] },
+      `Discovered uncharted location: ${committedNode.name}! ${committedNode.description}`,
+      { pills: ['Fog-of-War Expanded', committedNode.safeZone ? 'Safe Zone' : 'Danger Zone'] },
     );
     return withSnapshot(state, next, true);
   }
@@ -689,6 +739,7 @@ export function dispatchGameAction(
     // Execute standard deterministic engine ops via the same action pipeline
     for (const op of action.envelope.engine_ops) {
       if (
+        op.op === 'discover_location' ||
         op.op === 'ad_hoc_action' ||
         op.op === 'grant_affinity' ||
         op.op === 'add_npc_memory' ||
@@ -846,10 +897,12 @@ export function dispatchGameAction(
       if (base.combat?.active) {
         return withSnapshot(state, appendFeed(base, 'warning', 'Cannot travel during combat! Flee or defeat enemies first.'), false);
       }
+      if (action.toNodeId === base.currentNodeId) return state;
       const currentNode = findWorldNode(pack, base, base.currentNodeId);
       const exit = currentNode?.exits.find((e) => e.toNodeId === action.toNodeId);
-      if (!exit) return state;
-      if (exit.uncharted) {
+      const isFastTravel = !exit && Boolean(action.allowFastTravel && base.visitedNodeIds.includes(action.toNodeId));
+      if (!exit && !isFastTravel) return state;
+      if (exit?.uncharted) {
         return withSnapshot(
           state,
           appendFeed(
@@ -864,8 +917,9 @@ export function dispatchGameAction(
       const targetNode = findWorldNode(pack, base, action.toNodeId);
       if (!targetNode) return state;
 
+      const travelMinutes = exit?.travelMinutes ?? 15;
       let next = base;
-      const clockRes = advanceClockMinutes(next, exit.travelMinutes, ruleset, pack);
+      const clockRes = advanceClockMinutes(next, travelMinutes, ruleset, pack);
       next = clockRes.state;
       const visited = next.visitedNodeIds.includes(targetNode.id)
         ? next.visitedNodeIds
@@ -881,7 +935,7 @@ export function dispatchGameAction(
       next = appendFeed(
         next,
         'narration',
-        `Traveled to ${targetNode.name} (${exit.travelMinutes}m). ${targetNode.description}`,
+        `${isFastTravel ? 'Returned' : 'Traveled'} to ${targetNode.name} (${travelMinutes}m). ${targetNode.description}`,
         { pills: [targetNode.safeZone ? 'Safe Zone' : 'Danger Zone'] },
       );
       for (const m of clockRes.messages) next = appendFeed(next, 'system', m, { pills: ['Clock Reset'] });

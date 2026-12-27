@@ -1,6 +1,7 @@
 import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import {
   buildPortraitPromptFromCharacter,
+  formatNovelAiModelBadge,
   generateNovelAiAsset,
   isNovelAiConfigured,
 } from '../engine';
@@ -304,7 +305,11 @@ export function PortraitUploader({
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-violet-100">
                 <Sparkles size={13} className="text-violet-300" />Generate with NovelAI
               </span>
-              {!naiReady && onOpenImageSettings && (
+              {naiReady ? (
+                <span className="rounded-full border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-violet-200">
+                  {formatNovelAiModelBadge(novelAi)}
+                </span>
+              ) : onOpenImageSettings ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -315,7 +320,7 @@ export function PortraitUploader({
                 >
                   Configure Token
                 </button>
-              )}
+              ) : null}
             </div>
             <textarea
               rows={2}

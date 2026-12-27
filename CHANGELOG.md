@@ -30,17 +30,24 @@ This release transforms the app from the Oakhaven demo wrapper into **Maverick**
 ### Live Model Discovery & Optional NovelAI Art
 
 - Added **Fetch Models (`GET /models`)** in Narrator API settings with a searchable model list (showing context length and OpenRouter pricing hints) while keeping manual model ID entry as a fallback.
-- Added optional **NovelAI Image Generation** (`Settings → Image Gen`) supporting V4.5, V4, and V3 models, editable default style/negative tags, steps/guidance/sampler controls, and direct Capacitor native HTTP on Android (with editable Base URL for browser proxies).
+- Added optional **NovelAI Image Generation** (`Settings → Image Gen`) supporting **NAI V5 Full** (`nai-diffusion-5-full`) with **High / Medium Effort** selection (routing Medium to distilled `nai-diffusion-5-full-medium` and enforcing its 14-step / `k_euler_ancestral` / Rescale 0 / Heavy UC constraints), **NAI V5 Curated** (`nai-diffusion-5-curated`), V4.5, V4, and V3 models, `params_version: 4` structured prompts, CFG rescale & noise schedule controls, editable default style/negative tags, and direct Capacitor native HTTP on Android (with editable Base URL for browser proxies).
 - Extended the Global Asset Vault (`db.assets`) and `.zip` export/import to store both `portrait` (`512×512` WebP) and `background` (`832×512` WebP) assets.
 - Integrated **Generate with NovelAI** and Gallery upload into Stage 3 Protagonist Creation, `PortraitUploader`, Stage 2 Starting Scene, and live `SceneCard` backdrops.
 
 ### Engine Decoupling & Verification
 
 - Decoupled per-World `WorldPack` and `Ruleset` resolution (`resolveWorldPackForState` / `resolveRulesetForState`), fixed dynamic-node lookups in `codex.ts`, `llmValidator.ts`, and `CodexPanel.tsx`, and scrubbed hardcoded Oakhaven fallback strings.
+- Added configurable **Context Budget Ceiling** (`contextBudgetTokens` per API profile, default `16k`) with quick presets (`16k`–`1M`), custom token input, and a 1-tap `Use model max` button after fetching `/models`, wired into both the top HUD fill meter and **Settings → Usage**.
+- Added **World Builder JSON recovery** (4,096-token floor for world generation, non-RP `response_format` scoping, `<think>` tag stripping, unclosed code-fence repair, and tolerant field aliasing) so reasoning models and large lore dumps parse reliably.
+- Added **Live Location Discovery & Lore-Aware Map**:
+  - New `discover_location` AI narrator op (`mode: "rumor"` attaches a tappable Uncharted Path; `mode: "enter"` creates a persistent `WorldNode` with a return exit and moves the party there).
+  - Fixed `getAllWorldNodes` so `dynamicNodes` overrides seed nodes by ID when new exits are charted.
+  - Fed `World Bible` and matching/pinned Living Codex entries (e.g., noble houses, cities) into Fog-of-War path expansion (`buildWorldExpansionPrompt` & sandbox-safe offline fallback).
+  - Added **Chart Path / Explore / Travel** actions directly on `location` entries in the Living Codex, made visited nodes in **World → Known world** tappable for fast travel (while keeping AI `travel` strict to adjacent exits), and tuned **Organize Lore Dump** to preserve each distinct House/Faction and Location as its own Codex entry.
 - Updated [design.md](design.md) for Milestone 6 and bumped package version to `0.3.0`.
-- **39/39 automated tests pass** across 10 test files (including new `maverickStudio.test.ts` coverage for custom Cyberpunk sandbox creation, AI lore-organizer JSON parsing/merging, and NovelAI V4.5/V3 payloads).
+- **41/41 automated tests pass** across 10 test files (including new `maverickStudio.test.ts` coverage for custom Cyberpunk sandbox creation, AI lore-organizer JSON parsing/merging, live `discover_location` + lore-aware expansion + fast travel, and NovelAI V5 High/Medium Effort, V5 Curated, V4.5, and V3 payloads).
 - `npm run typecheck`, `npm run build`, and `npm run cap:sync` pass with zero chunk-size warnings.
-- A clean `gradlew clean assembleDebug` build passes with JDK 21 and Android SDK 35. The 4,691,933-byte `0.3.0` (`versionCode 3`) debug APK was checked with `aapt`, `apksigner`, and `zipalign`; package `com.tadv.worldsim`, display name Maverick, API 23 minimum, API 35 target, launcher activity, v1/v2 signatures, alignment, and bundled production web assets were verified. Its SHA-256 checksum is included beside the artifact. Physical-phone testing of this version remains pending.
+- A `gradlew assembleDebug` build passes with JDK 21 and Android SDK 35. The 4,745,888-byte `0.3.0` (`versionCode 3`) debug APK was checked with `aapt`, `apksigner`, and `zipalign`; package `com.tadv.worldsim`, display name Maverick, API 23 minimum, API 35 target, launcher activity, v1/v2 signatures, alignment, and bundled production web assets (`index--InGV5Zr.js`) were verified. Its SHA-256 checksum is included beside the artifact. Physical-phone testing of this version remains pending.
 
 ## 0.2.0 — Production RP Frontend
 

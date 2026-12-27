@@ -18,7 +18,7 @@ export function WorldPanel(props: DrawerProps) {
     <div>
       <PanelTabs value={section} onChange={setSection} options={[{ id: 'map', label: 'World & clock' }, { id: 'codex', label: 'Living Codex' }]} />
       {section === 'codex' ? (
-        <CodexPanel state={state} pack={pack} dispatch={props.dispatch} prefill={props.codexPrefill} onClearPrefill={props.onClearCodexPrefill} />
+        <CodexPanel state={state} pack={pack} dispatch={props.dispatch} prefill={props.codexPrefill} onClearPrefill={props.onClearCodexPrefill} onTravelExit={props.onTravelExit} onFastTravel={props.onFastTravel} />
       ) : (
         <div className="space-y-4">
           <PanelCard>
@@ -43,6 +43,24 @@ export function WorldPanel(props: DrawerProps) {
               const current = worldNode.id === state.currentNodeId;
               const visited = state.visitedNodeIds.includes(worldNode.id);
               const dynamic = state.dynamicNodes.some((candidate) => candidate.id === worldNode.id);
+              if (visited && !current && props.onFastTravel) {
+                return (
+                  <button
+                    type="button"
+                    key={worldNode.id}
+                    disabled={Boolean(state.combat?.active)}
+                    onClick={() => props.onFastTravel?.(worldNode.id)}
+                    className="pressable flex w-full items-center gap-3 rounded-xl border border-white/[0.07] bg-black/20 px-3 py-2.5 text-left transition hover:border-amber-200/25 disabled:opacity-40"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.05] text-amber-200/80"><MapPin size={14} /></span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-bold text-slate-200">{worldNode.name}</div>
+                      <div className="mt-0.5 truncate text-[9px] text-slate-500">{worldNode.region}{dynamic ? ' · Expanded' : ''}</div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-amber-200/80">Travel<ArrowRight size={13} /></span>
+                  </button>
+                );
+              }
               return <div key={worldNode.id} className={cn('flex items-center gap-3 rounded-xl border px-3 py-2.5', current ? 'border-amber-200/20 bg-amber-200/[0.05]' : 'border-white/[0.055] bg-black/15')}><span className={cn('flex h-8 w-8 items-center justify-center rounded-lg', visited ? 'bg-white/[0.05] text-slate-400' : 'bg-black/20 text-slate-700')}>{visited ? <MapPin size={14} /> : <LockKeyhole size={13} />}</span><div className="min-w-0 flex-1"><div className="truncate text-xs font-bold text-slate-300">{worldNode.name}</div><div className="mt-0.5 truncate text-[9px] text-slate-600">{worldNode.region}{dynamic ? ' · Expanded' : ''}</div></div>{current ? <Badge tone="gold">Here</Badge> : !visited ? <span className="text-[9px] text-slate-700">Unvisited</span> : null}</div>;
             })}</div>
           </PanelCard>

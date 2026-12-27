@@ -15,7 +15,7 @@ import {
 } from '../types/llm';
 import { Ruleset } from '../types/ruleset';
 import { createCodexEntry } from './codex';
-import { findWorldNode } from './worldNodes';
+import { applyDiscoverLocation, findWorldNode } from './worldNodes';
 import {
   appendFeed,
   executeBoundedAdHocAction,
@@ -53,6 +53,26 @@ const CodexOpSchema = z.object({
 
 const EngineOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('travel'), toNodeId: z.string().min(1) }),
+  z.object({
+    op: z.literal('discover_location'),
+    name: z.string().min(1),
+    region: z.string().optional(),
+    description: z.string().optional(),
+    mode: z.enum(['rumor', 'enter']).optional(),
+    safeZone: z.boolean().optional(),
+    nodeType: z.enum(['town', 'guild', 'shop', 'field', 'dungeon']).optional(),
+    travelMinutes: z.number().optional(),
+    rumorHook: z.string().optional(),
+    ambientNpcs: z
+      .array(
+        z.object({
+          name: z.string().min(1),
+          blurb: z.string().default('Local figure'),
+          dialogueLine: z.string().optional(),
+        }),
+      )
+      .optional(),
+  }),
   z.object({ op: z.literal('start_encounter'), mobIds: z.array(z.string()).optional() }),
   z.object({ op: z.literal('attack'), targetId: z.string().min(1) }),
   z.object({ op: z.literal('skill'), skillId: z.string().min(1), targetId: z.string().min(1) }),
@@ -78,15 +98,23 @@ const EngineOpSchema = z.discriminatedUnion('op', [
 ]);
 
 function extractJsonCandidate(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+    .trim();
+  const closedFence = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (closedFence?.[1]) return closedFence[1].trim();
+  const openFence = withoutThink.match(/```(?:json)?\s*([\s\S]*)$/i);
+  const working = openFence?.[1]?.trim() ?? withoutThink;
+  const firstBrace = working.indexOf('{');
+  const lastBrace = working.lastIndexOf('}');
   if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
+    return working.slice(firstBrace, lastBrace + 1);
   }
-  return trimmed;
+  if (firstBrace >= 0) {
+    return working.slice(firstBrace);
+  }
+  return working;
 }
 
 /**
@@ -271,9 +299,24 @@ export function applyValidatedEnvelopeExtras(
     ...(node?.ambientNpcs.map((a) => a.id) ?? []),
   ]);
 
-  // Apply non-dispatch entity/memory/affinity/ad-hoc ops directly here
+  // Apply non-dispatch entity/memory/affinity/ad-hoc/discovery ops directly here
   for (const op of envelope.engine_ops) {
-    if (op.op === 'ad_hoc_action') {
+    if (op.op === 'discover_location') {
+      const res = applyDiscoverLocation(next, pack, {
+        name: op.name,
+        region: op.region,
+        description: op.description,
+        mode: op.mode ?? 'rumor',
+        safeZone: op.safeZone,
+        nodeType: op.nodeType,
+        travelMinutes: op.travelMinutes,
+        rumorHook: op.rumorHook,
+        ambientNpcs: op.ambientNpcs,
+      });
+      next = res.state;
+      if (res.warning) warnings.push(res.warning);
+      if (res.entered || res.exitAdded) appliedNotes.push(res.note);
+    } else if (op.op === 'ad_hoc_action') {
       const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
       const actorId = op.actorId && getCombatant(next, op.actorId) ? op.actorId : player?.id;
       if (!actorId || !next.combat?.active) {

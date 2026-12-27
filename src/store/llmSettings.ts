@@ -42,6 +42,10 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
       return {
         ...fallback,
         ...p,
+        contextBudgetTokens:
+          typeof p.contextBudgetTokens === 'number' && Number.isFinite(p.contextBudgetTokens) && p.contextBudgetTokens >= 1024
+            ? Math.round(p.contextBudgetTokens)
+            : fallback.contextBudgetTokens,
         openrouter: { ...fallback.openrouter, ...(p.openrouter ?? {}) },
         customOai: { ...defaults.profiles[1].customOai, ...(p.customOai ?? {}) },
       };
@@ -52,7 +56,16 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
       Array.isArray(raw.npcSheetSchema) && raw.npcSheetSchema.length > 0
         ? raw.npcSheetSchema
         : defaults.npcSheetSchema,
-    novelAi: { ...defaults.novelAi, ...(raw.novelAi ?? {}) },
+    novelAi: {
+      ...defaults.novelAi,
+      ...(raw.novelAi ?? {}),
+      effort: raw.novelAi?.effort === 'medium' ? 'medium' : 'high',
+      cfgRescale:
+        typeof raw.novelAi?.cfgRescale === 'number' && Number.isFinite(raw.novelAi.cfgRescale)
+          ? raw.novelAi.cfgRescale
+          : defaults.novelAi.cfgRescale,
+      noiseSchedule: raw.novelAi?.noiseSchedule?.trim() || defaults.novelAi.noiseSchedule,
+    },
     allTimeUsage: { ...EMPTY_USAGE_TOTALS, ...(raw.allTimeUsage ?? {}) },
   };
 }

@@ -42,6 +42,7 @@ export interface DrawerProps {
   onReturnHome?: () => void;
   isLandingSettings?: boolean;
   onTravelExit: (exit: NodeExit) => void;
+  onFastTravel?: (nodeId: string) => void;
   textScale: 'small' | 'normal' | 'large';
   onTextScaleChange: (scale: 'small' | 'normal' | 'large') => void;
   reduceMotion: boolean;

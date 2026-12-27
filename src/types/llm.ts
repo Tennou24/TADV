@@ -32,16 +32,21 @@ export interface ModelOption {
   pricingHint?: string;
 }
 
+export type NovelAiEffort = 'high' | 'medium';
+
 export interface NovelAiSettings {
   enabled: boolean;
   apiKey: string;
   baseUrl: string;
   model: string;
+  effort: NovelAiEffort;
   defaultPositiveTags: string;
   defaultNegativePrompt: string;
   steps: number;
   scale: number;
+  cfgRescale: number;
   sampler: string;
+  noiseSchedule: string;
   portraitWidth: number;
   portraitHeight: number;
   backgroundWidth: number;
@@ -76,6 +81,8 @@ export interface ApiProfile {
   temperature: number;
   topP: number;
   maxTokens: number;
+  /** Soft context-window budget (tokens) used for HUD fill % and Usage meter (does not truncate requests). */
+  contextBudgetTokens: number;
   frequencyPenalty: number;
   presencePenalty: number;
   customHeadersJson: string;
@@ -269,6 +276,18 @@ export interface PendingExpansionState {
 
 export type LlmEngineOp =
   | { op: 'travel'; toNodeId: string }
+  | {
+      op: 'discover_location';
+      name: string;
+      region?: string;
+      description?: string;
+      mode?: 'rumor' | 'enter';
+      safeZone?: boolean;
+      nodeType?: 'town' | 'guild' | 'shop' | 'field' | 'dungeon';
+      travelMinutes?: number;
+      rumorHook?: string;
+      ambientNpcs?: { name: string; blurb: string; dialogueLine?: string }[];
+    }
   | { op: 'start_encounter'; mobIds?: string[] }
   | { op: 'attack'; targetId: string }
   | { op: 'skill'; skillId: string; targetId: string }

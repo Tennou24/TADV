@@ -12,7 +12,7 @@ import { Ruleset } from '../types/ruleset';
 import { matchRelevantCodex } from './codex';
 import { getSkillDef } from './combat';
 import { getItemDef } from './stats';
-import { findWorldNode } from './worldNodes';
+import { findWorldNode, getAllWorldNodes } from './worldNodes';
 
 export interface BuiltMessageContentPart {
   type: 'text';
@@ -228,18 +228,25 @@ function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?:
         .join(', ')}`
     : 'Out of combat.';
 
+  const knownPlaces = getAllWorldNodes(pack, state)
+    .slice(0, 12)
+    .map((n) => n.name)
+    .join(', ');
   const currShort = ruleset?.currencies[0]?.shortLabel ?? 'g';
   return [
     `Clock: Day ${state.clock.day} ${String(state.clock.hour).padStart(2, '0')}:${String(state.clock.minute).padStart(2, '0')} | Funds: ${state.currencies.gold ?? 0}${currShort}`,
     `Location: ${node?.name ?? state.currentNodeId} (id: ${state.currentNodeId}) — ${node?.description ?? ''}`,
     `Exits: ${exits}`,
+    knownPlaces ? `Known map locations: ${knownPlaces}` : '',
     `NPCs in room: ${npcs}`,
     `Inventory: ${inv}`,
     `Player skills: ${skills}`,
     `Bounties: ${quests}`,
     `Story Arcs: ${arcs}`,
     combatLine,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function buildHistoryLog(state: GameStateSnapshot, maxLines = 24): string {

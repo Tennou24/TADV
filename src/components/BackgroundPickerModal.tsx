@@ -2,6 +2,7 @@ import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import { ImagePlus, LoaderCircle, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
   buildBackgroundPromptFromScene,
+  formatNovelAiModelBadge,
   generateNovelAiAsset,
   isNovelAiConfigured,
 } from '../engine';
@@ -210,7 +211,11 @@ export function BackgroundPickerModal({
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-violet-100">
                 <Sparkles size={14} className="text-violet-300" />Generate with NovelAI
               </span>
-              {!naiReady && onOpenImageSettings && (
+              {naiReady ? (
+                <span className="rounded-full border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+                  {formatNovelAiModelBadge(novelAi)}
+                </span>
+              ) : onOpenImageSettings ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -221,7 +226,7 @@ export function BackgroundPickerModal({
                 >
                   Configure Token
                 </button>
-              )}
+              ) : null}
             </div>
             <textarea
               rows={3}

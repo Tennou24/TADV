@@ -30,6 +30,7 @@ import {
   formatUsagePill,
   GameAction,
   importCampaignFromZipBytes,
+  matchRelevantCodex,
   mergeWorldPatchIntoDraft,
   migrateGameState,
   parseCompactionJson,
@@ -867,13 +868,14 @@ export function useGameStore() {
           task: 'world_builder',
           campaignId: 'world_studio_draft',
           messages: [
-            { role: 'system', content: 'You are Maverick World Studio AI. Return STRICT JSON ONLY matching the requested schema.' },
+            { role: 'system', content: 'You are Maverick World Studio AI. Return ONLY a valid raw JSON object matching the requested schema, with no markdown code fences or prose.' },
             { role: 'user', content: prompt },
           ],
           blockBreakdown: [],
           prefixDiffs: [],
           totalEstTokens: Math.ceil(prompt.length / 4),
           hasExplicitCacheBreakpoints: false,
+          minMaxTokens: 4096,
         });
         recordInspector(res.inspector);
         if (!res.ok) {
@@ -883,7 +885,7 @@ export function useGameStore() {
           ...prev,
           allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
         }));
-        const parsed = parseWorldBuilderJson(res.rawText);
+        const parsed = parseWorldBuilderJson(res.rawText, { finishReason: res.finishReason });
         if (!parsed.ok) return { ok: false, error: parsed.error };
         const merged = mergeWorldPatchIntoDraft(
           params.draft,
@@ -919,13 +921,14 @@ export function useGameStore() {
           task: 'world_builder',
           campaignId: 'world_studio_draft',
           messages: [
-            { role: 'system', content: 'Return STRICT JSON ONLY for a character sheet profile.' },
+            { role: 'system', content: 'Return ONLY a valid raw JSON object for a character sheet profile, with no markdown code fences or prose.' },
             { role: 'user', content: prompt },
           ],
           blockBreakdown: [],
           prefixDiffs: [],
           totalEstTokens: Math.ceil(prompt.length / 4),
           hasExplicitCacheBreakpoints: false,
+          minMaxTokens: 1600,
         });
         recordInspector(res.inspector);
         if (!res.ok) return { ok: false, error: res.error ?? 'Protagonist assist failed.' };
@@ -933,7 +936,7 @@ export function useGameStore() {
           ...prev,
           allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
         }));
-        const parsed = parseProtagonistAssistJson(res.rawText);
+        const parsed = parseProtagonistAssistJson(res.rawText, { finishReason: res.finishReason });
         if (!parsed.ok) return { ok: false, error: parsed.error };
         return { ok: true, patch: parsed.data };
       } finally {
@@ -988,6 +991,32 @@ export function useGameStore() {
       if (!fromNode) return { ok: false, message: 'Origin room not found.' };
 
       const profile = resolveProfileForTask(llmSettingsRef.current, 'world_expansion');
+      const liveState = stateRef.current;
+      const lookupText = `${pending.label} ${pending.rumorHook ?? ''} ${fromNode.name} ${fromNode.region}`;
+      const matchedCodex = matchRelevantCodex(liveState.codex ?? [], {
+        activeEntityIds: liveState.partyIds,
+        recentText: lookupText,
+        includeHiddenGm: true,
+      });
+      const normLabel = pending.label.replace(/\s*\(Uncharted\)\s*$/i, '').trim().toLowerCase();
+      const directCodex = (liveState.codex ?? []).find(
+        (c) => c.title.trim().toLowerCase() === normLabel,
+      );
+      const codexPool = [
+        ...(directCodex ? [directCodex] : []),
+        ...matchedCodex.relevant,
+        ...matchedCodex.pinned,
+      ];
+      const seenCodex = new Set<string>();
+      const codexHints = codexPool
+        .filter((c) => {
+          if (seenCodex.has(c.id)) return false;
+          seenCodex.add(c.id);
+          return true;
+        })
+        .slice(0, 8)
+        .map((c) => ({ title: c.title, category: c.category, summary: c.summary }));
+
       let expandedNode;
       if (mode === 'llm' && isProfileConfigured(profile)) {
         setLlmBusy(true);
@@ -998,19 +1027,25 @@ export function useGameStore() {
             exitLabel: pending.label,
             rumorHook: pending.rumorHook,
             pack: livePack,
+            worldName: liveState.campaignName,
+            genre: liveState.worldConfig?.genre,
+            tone: liveState.worldConfig?.tone,
+            worldBible: liveState.worldConfig?.worldBible,
+            codexHints,
           });
           const res = await callLlmChatCompletion({
             profile,
             task: 'world_expansion',
-            campaignId: stateRef.current.campaignId,
+            campaignId: liveState.campaignId,
             messages: [
-              { role: 'system', content: 'Return strict JSON only. Do not include markdown outside JSON.' },
+              { role: 'system', content: 'Return ONLY a single raw JSON object (no markdown fences, no commentary).' },
               { role: 'user', content: prompt },
             ],
             blockBreakdown: [],
             prefixDiffs: [],
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false, // Never trigger cache writes on rare one-shot call
+            minMaxTokens: 2048,
           });
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Expansion call failed.' };
@@ -1036,6 +1071,7 @@ export function useGameStore() {
           exitLabel: pending.label,
           rumorHook: pending.rumorHook,
           pack: livePack,
+          codexSummary: directCodex?.summary,
         });
       }
 

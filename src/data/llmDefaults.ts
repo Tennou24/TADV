@@ -8,16 +8,31 @@ import {
   PromptBlock,
 } from '../types/llm';
 
+export const DEFAULT_CONTEXT_BUDGET_TOKENS = 16000;
+
+export const CONTEXT_BUDGET_PRESETS: { value: number; label: string }[] = [
+  { value: 16000, label: '16k' },
+  { value: 32000, label: '32k' },
+  { value: 64000, label: '64k' },
+  { value: 128000, label: '128k' },
+  { value: 200000, label: '200k' },
+  { value: 512000, label: '512k' },
+  { value: 1000000, label: '1M' },
+];
+
 export const DEFAULT_NOVELAI_SETTINGS: NovelAiSettings = {
   enabled: false,
   apiKey: '',
   baseUrl: 'https://image.novelai.net',
-  model: 'nai-diffusion-4-5-full',
+  model: 'nai-diffusion-5-full',
+  effort: 'high',
   defaultPositiveTags: 'masterpiece, best quality, very aesthetic, detailed',
   defaultNegativePrompt: 'lowres, bad anatomy, bad hands, text, error, watermark, blurry, worst quality, low quality',
-  steps: 23,
-  scale: 5.5,
+  steps: 28,
+  scale: 5,
+  cfgRescale: 0,
   sampler: 'k_euler_ancestral',
+  noiseSchedule: 'karras',
   portraitWidth: 832,
   portraitHeight: 1216,
   backgroundWidth: 1216,
@@ -112,7 +127,8 @@ export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
       '    { "type": "speech", "speaker": "Character Name", "speakerId": "npc_id", "role": "Support", "emotion": "calm", "text": "..." }',
       '  ],',
       '  "engine_ops": [',
-      '    // Optional allowed ops: travel, start_encounter, attack, skill, guard, move, flee, use_item, talk_ambient, accept_bounty, ad_hoc_action, grant_affinity, add_npc_memory, adjust_hp, adjust_mp',
+      '    // Optional allowed ops: travel, discover_location, start_encounter, attack, skill, guard, move, flee, use_item, talk_ambient, accept_bounty, ad_hoc_action, grant_affinity, add_npc_memory, adjust_hp, adjust_mp',
+      '    // When introducing a new place not yet on the map: { "op": "discover_location", "name": "...", "region": "...", "description": "...", "mode": "rumor"|"enter", "rumorHook": "..." } ("rumor" adds a tappable uncharted path; "enter" creates it now and moves the party there)',
       '  ],',
       '  "codex_ops": [',
       '    // Optional: { "op": "record_fact", "title": "...", "category": "lore|location|npc|faction|item|rumor|event", "summary": "...", "keywords": ["..."], "visibility": "player|hidden_gm", "pinned": false }',
@@ -252,6 +268,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       temperature: 0.75,
       topP: 0.95,
       maxTokens: 900,
+      contextBudgetTokens: DEFAULT_CONTEXT_BUDGET_TOKENS,
       frequencyPenalty: 0,
       presencePenalty: 0,
       customHeadersJson: '{}',
@@ -284,6 +301,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       temperature: 0.7,
       topP: 0.95,
       maxTokens: 900,
+      contextBudgetTokens: DEFAULT_CONTEXT_BUDGET_TOKENS,
       frequencyPenalty: 0,
       presencePenalty: 0,
       customHeadersJson: '{}',

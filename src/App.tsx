@@ -145,7 +145,10 @@ export function App() {
   const readyQuestCount = state.bounties.filter((quest) => quest.status === 'completed').length;
   const activeQuestCount = state.bounties.filter((quest) => quest.status === 'active').length;
   const activeArc = state.storyArcs.find((arc) => arc.status === 'active');
-  const ctxStats = useMemo(() => estimateContextTokens(state, pack), [state, pack]);
+  const ctxStats = useMemo(
+    () => estimateContextTokens(state, pack, mainProfile.contextBudgetTokens),
+    [state, pack, mainProfile.contextBudgetTokens],
+  );
   const showBattleStage = !showWelcome && !studioMode && battleViewMode === 'stage' && Boolean(state.combat?.active || isPlayingAnim || hasEndBanner || combatDefeat);
 
   const hpLabel = ruleset.resourcePools.find((p) => p.key === 'hp')?.label ?? 'Health';
@@ -246,6 +249,11 @@ export function App() {
     else requestOrExpandExit(exit);
   }
 
+  function handleFastTravel(nodeId: string) {
+    setDrawer(null);
+    dispatch({ type: 'TRAVEL', toNodeId: nodeId, allowFastTravel: true });
+  }
+
   function inspectEntity(entity: Entity) {
     setDrawer(entity.isPlayer ? 'character' : 'party');
   }
@@ -300,6 +308,7 @@ export function App() {
       }}
       isLandingSettings={showWelcome || Boolean(studioMode)}
       onTravelExit={handleExit}
+      onFastTravel={handleFastTravel}
       textScale={textScale}
       onTextScaleChange={setTextScale}
       reduceMotion={reduceMotion}

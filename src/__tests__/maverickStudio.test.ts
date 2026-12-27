@@ -15,12 +15,20 @@ import {
   buildCacheFirstMessages,
   buildNovelAiRequestPayload,
   buildPortraitPromptFromCharacter,
+  buildWorldExpansionPrompt,
+  createOfflineExpandedNode,
   dispatchGameAction,
   findWorldNode,
+  formatNovelAiModelBadge,
+  getAllWorldNodes,
+  isExitCharted,
   mergeWorldPatchIntoDraft,
+  parseExpandedNodeJson,
   parseProtagonistAssistJson,
   parseWorldBuilderJson,
+  repairAndValidateTurnEnvelope,
 } from '../engine';
+import { migrateLlmSettings } from '../store/llmSettings';
 import { WorldPack, WorldPackSchema } from '../types/game';
 import { Ruleset, RulesetSchema } from '../types/ruleset';
 
@@ -170,7 +178,43 @@ describe('Maverick World Studio & Empty Sandbox', () => {
     expect(protagParsed.ok).toBe(true);
   });
 
-  it('builds valid NovelAI V4.5 & V3 payloads and prompt helpers', () => {
+  it('recovers from reasoning tags, truncated code fences, nulls, snake_case, and wrapped world JSON', () => {
+    // 1. <think> block with curly braces + unclosed ```json fence truncated mid-array
+    const truncatedWithThink = `<think>Let me map {stat: 1} into the world structure.</think>
+\`\`\`json
+{
+  "world": {
+    "world_name": "Iron Skies",
+    "genre": "Dieselpunk Aerial",
+    "tone": null,
+    "world_bible": "Sky-carriers patrol shattered cloud seas.",
+    "lore_entries": [
+      { "title": "Cloud Fleet", "category": "History", "description": "Old airship armada.", "keywords": "fleet, sky" }
+    ],
+    "races": [
+      { "name": "Skyborn", "description": "Born aloft.", "stat_bonuses": { "dex": "+2", "invalid": 5 } }
+    ],
+    "classes": [
+      { "name": "Wingman", "role": "striker", "description": "Dogfighter."
+`;
+    const recovered = parseWorldBuilderJson(truncatedWithThink, { finishReason: 'length' });
+    expect(recovered.ok).toBe(true);
+    if (!recovered.ok) return;
+    expect(recovered.patch.worldName).toBe('Iron Skies');
+    expect(recovered.patch.worldBible).toContain('Sky-carriers');
+    expect(recovered.patch.loreEntries?.[0].category).toBe('event');
+    expect(recovered.patch.races?.[0].statBonuses).toEqual({ dex: 2 });
+    expect(recovered.patch.classes?.[0].name).toBe('Wingman');
+
+    // 2. Empty response with length finish reason gives clear diagnostic
+    const emptyRes = parseWorldBuilderJson('', { finishReason: 'length' });
+    expect(emptyRes.ok).toBe(false);
+    if (!emptyRes.ok) {
+      expect(emptyRes.error).toContain('Max Tokens');
+    }
+  });
+
+  it('builds valid NovelAI V5 (High & Medium Effort), V5 Curated, V4.5 & V3 payloads', () => {
     const portraitPrompt = buildPortraitPromptFromCharacter({
       name: 'Kael',
       race: 'Chrome-Born',
@@ -189,6 +233,74 @@ describe('Maverick World Studio & Empty Sandbox', () => {
     });
     expect(bgPrompt).toContain('Sky-Dock');
 
+    // V5 Full — High Effort (default)
+    const v5High = buildNovelAiRequestPayload({
+      settings: {
+        ...DEFAULT_NOVELAI_SETTINGS,
+        model: 'nai-diffusion-5-full',
+        effort: 'high',
+        steps: 28,
+        scale: 5.5,
+        cfgRescale: 0.2,
+        sampler: 'k_euler',
+        noiseSchedule: 'native',
+      },
+      prompt: portraitPrompt,
+      kind: 'portrait',
+      seed: 12345,
+    });
+    const v5HighParams = v5High.parameters as Record<string, unknown>;
+    expect(v5High.model).toBe('nai-diffusion-5-full');
+    expect(v5HighParams.params_version).toBe(4);
+    expect(v5HighParams.steps).toBe(28);
+    expect(v5HighParams.scale).toBe(5.5);
+    expect(v5HighParams.cfg_rescale).toBe(0.2);
+    expect(v5HighParams.sampler).toBe('k_euler');
+    expect(v5HighParams.noise_schedule).toBe('native');
+    expect(v5HighParams.v4_prompt).toBeTruthy();
+    expect(v5HighParams.v4_negative_prompt).toBeTruthy();
+    expect(String(v5HighParams.negative_prompt)).toContain('lowres');
+    expect(formatNovelAiModelBadge({ model: 'nai-diffusion-5-full', effort: 'high' })).toBe('V5 Full · High');
+
+    // V5 Full — Medium Effort routes to distilled model & enforces NovelAI locks
+    const v5Medium = buildNovelAiRequestPayload({
+      settings: {
+        ...DEFAULT_NOVELAI_SETTINGS,
+        model: 'nai-diffusion-5-full',
+        effort: 'medium',
+        steps: 32,
+        scale: 6,
+        cfgRescale: 0.5,
+        sampler: 'k_dpmpp_2m_sde',
+      },
+      prompt: portraitPrompt,
+      negativePrompt: 'extra limbs',
+      kind: 'portrait',
+      seed: 12345,
+    });
+    const v5MedParams = v5Medium.parameters as Record<string, unknown>;
+    expect(v5Medium.model).toBe('nai-diffusion-5-full-medium');
+    expect(v5MedParams.params_version).toBe(4);
+    expect(v5MedParams.steps).toBe(14);
+    expect(v5MedParams.sampler).toBe('k_euler_ancestral');
+    expect(v5MedParams.cfg_rescale).toBe(0);
+    expect(v5MedParams.scale).toBe(6);
+    expect(v5MedParams.negative_prompt).toBe('');
+    expect((v5MedParams.v4_negative_prompt as { caption: { base_caption: string } }).caption.base_caption).toBe('');
+    expect(formatNovelAiModelBadge({ model: 'nai-diffusion-5-full', effort: 'medium' })).toBe('V5 Full · Medium');
+
+    // V5 Curated
+    const v5Curated = buildNovelAiRequestPayload({
+      settings: { ...DEFAULT_NOVELAI_SETTINGS, model: 'nai-diffusion-5-curated', effort: 'medium' },
+      prompt: portraitPrompt,
+      kind: 'portrait',
+      seed: 12345,
+    });
+    expect(v5Curated.model).toBe('nai-diffusion-5-curated');
+    expect((v5Curated.parameters as Record<string, unknown>).params_version).toBe(4);
+    expect((v5Curated.parameters as Record<string, unknown>).v4_prompt).toBeTruthy();
+
+    // V4.5 Full
     const v4Payload = buildNovelAiRequestPayload({
       settings: { ...DEFAULT_NOVELAI_SETTINGS, model: 'nai-diffusion-4-5-full' },
       prompt: portraitPrompt,
@@ -199,6 +311,7 @@ describe('Maverick World Studio & Empty Sandbox', () => {
     expect((v4Payload.parameters as Record<string, unknown>).params_version).toBe(3);
     expect((v4Payload.parameters as Record<string, unknown>).v4_prompt).toBeTruthy();
 
+    // V3 Anime
     const v3Payload = buildNovelAiRequestPayload({
       settings: { ...DEFAULT_NOVELAI_SETTINGS, model: 'nai-diffusion-3' },
       prompt: bgPrompt,
@@ -207,5 +320,147 @@ describe('Maverick World Studio & Empty Sandbox', () => {
     });
     expect((v3Payload.parameters as Record<string, unknown>).v4_prompt).toBeUndefined();
     expect((v3Payload.parameters as Record<string, unknown>).width).toBe(1216);
+
+    // Migrating older saved NovelAI settings fills in V5 effort/rescale/schedule safely
+    const migrated = migrateLlmSettings({
+      profiles: createDefaultLlmSettings().profiles,
+      novelAi: {
+        ...DEFAULT_NOVELAI_SETTINGS,
+        model: 'nai-diffusion-4-5-full',
+        effort: undefined as unknown as 'high',
+        cfgRescale: undefined as unknown as number,
+        noiseSchedule: undefined as unknown as string,
+      },
+    });
+    expect(migrated.novelAi.model).toBe('nai-diffusion-4-5-full');
+    expect(migrated.novelAi.effort ?? 'high').toBe('high');
+  });
+
+  it('supports live location discovery, lore-aware expansion, and visited-node fast travel', () => {
+    const draft = createEmptyWorldDraft();
+    draft.worldName = 'Crownfall';
+    draft.genre = 'Political Fantasy';
+    draft.tone = 'Intrigue, stormy';
+    draft.worldBible = 'Three rival noble houses rule the misty fjord capitals.';
+    draft.startingLocationName = 'Harbor Square';
+    draft.startingRegion = 'Highmere';
+    draft.loreEntries = [
+      {
+        id: 'l_corvus',
+        title: "House Corvus's Keep",
+        category: 'location',
+        summary: 'Obsidian cliffside seat of House Corvus, famous for silent raven sentries.',
+        keywords: 'Corvus, Keep, ravens',
+        pinned: false,
+      },
+    ];
+    draft.protagonist.name = 'Sera';
+
+    let state = createCustomWorldState(draft, BASE_RULESET, { campaignId: 'world_crownfall', seed: 99 });
+    const pack = resolveWorldPackForState(state, LEGACY_PACK);
+    const ruleset = resolveRulesetForState(state, BASE_RULESET);
+    const startId = state.currentNodeId;
+
+    // 1. Codex Chart Path ("rumor" mode) adds a tappable uncharted exit to current node
+    state = dispatchGameAction(
+      state,
+      {
+        type: 'DISCOVER_LOCATION',
+        input: {
+          name: "House Corvus's Keep",
+          mode: 'rumor',
+          rumorHook: 'Obsidian cliffside seat of House Corvus.',
+        },
+      },
+      ruleset,
+      pack,
+    );
+    const originAfterRumor = findWorldNode(pack, state, startId)!;
+    const keepExit = originAfterRumor.exits.find((e) => e.label === "House Corvus's Keep");
+    expect(keepExit).toBeTruthy();
+    expect(isExitCharted(keepExit!, state, pack)).toBe(false);
+
+    // 2. Lore-aware expansion prompt includes World Bible + matching Codex lore and skips empty mob list
+    const expPrompt = buildWorldExpansionPrompt({
+      fromNode: originAfterRumor,
+      targetNodeId: keepExit!.toNodeId,
+      exitLabel: keepExit!.label,
+      rumorHook: keepExit!.rumorHook,
+      pack,
+      worldName: state.campaignName,
+      genre: state.worldConfig?.genre,
+      worldBible: state.worldConfig?.worldBible,
+      codexHints: state.codex.map((c) => ({ title: c.title, category: c.category, summary: c.summary })),
+    });
+    expect(expPrompt).toContain('Three rival noble houses');
+    expect(expPrompt).toContain('raven sentries');
+    expect(expPrompt).toContain('encounterMobIds as []');
+
+    // Offline expansion in sandbox stays genre-neutral and uses Codex summary
+    const offlineKeep = createOfflineExpandedNode({
+      fromNode: originAfterRumor,
+      targetNodeId: keepExit!.toNodeId,
+      exitLabel: keepExit!.label,
+      rumorHook: keepExit!.rumorHook,
+      pack,
+      codexSummary: state.codex[0].summary,
+    });
+    expect(offlineKeep.description).toContain('raven sentries');
+    expect(offlineKeep.name).toBe("House Corvus's Keep");
+
+    // parseExpandedNodeJson also handles <think> tags and truncated fences
+    const parsedKeep = parseExpandedNodeJson(
+      `<think>Considering {keep}</think>\n\`\`\`json\n{"name":"House Corvus's Keep","region":"North Cliff","description":"Rain lashes black towers.","safeZone":true,"nodeType":"town"`,
+      { fromNode: originAfterRumor, targetNodeId: keepExit!.toNodeId, exitLabel: keepExit!.label, pack },
+    );
+    expect(parsedKeep.ok).toBe(true);
+    if (!parsedKeep.ok) return;
+
+    state = dispatchGameAction(
+      state,
+      { type: 'COMMIT_EXPANDED_NODE', node: parsedKeep.node, fromNodeId: startId, travelMinutes: 20 },
+      ruleset,
+      pack,
+    );
+    expect(state.currentNodeId).toBe(keepExit!.toNodeId);
+    expect(isExitCharted(findWorldNode(pack, state, startId)!.exits[0], state, pack)).toBe(true);
+
+    // 3. AI discover_location op with mode="enter" creates persistent node and moves player there
+    const env = repairAndValidateTurnEnvelope(
+      JSON.stringify({
+        segments: [{ type: 'narration', text: 'You slip through the cellar grate into the Black Market.' }],
+        engine_ops: [
+          {
+            op: 'discover_location',
+            name: 'The Black Market',
+            region: 'Under-Wharf',
+            description: 'Lantern-lit barges crammed with smuggled seals.',
+            mode: 'enter',
+            safeZone: true,
+            nodeType: 'shop',
+          },
+        ],
+        turn_cost: 'action',
+      }),
+    );
+    expect(env.ok).toBe(true);
+    if (!env.ok) return;
+    state = dispatchGameAction(state, { type: 'APPLY_LLM_TURN', envelope: env.envelope }, ruleset, pack);
+    const marketNode = findWorldNode(pack, state, state.currentNodeId)!;
+    expect(marketNode.name).toBe('The Black Market');
+    expect(marketNode.exits.some((e) => e.toNodeId === keepExit!.toNodeId)).toBe(true);
+    expect(getAllWorldNodes(pack, state).length).toBe(3);
+
+    // 4. Fast travel returns to Harbor Square across hops; strict travel rejects non-adjacent hops
+    const strictBlocked = dispatchGameAction(state, { type: 'TRAVEL', toNodeId: startId }, ruleset, pack);
+    expect(strictBlocked.currentNodeId).toBe(marketNode.id);
+
+    const fastTraveled = dispatchGameAction(
+      state,
+      { type: 'TRAVEL', toNodeId: startId, allowFastTravel: true },
+      ruleset,
+      pack,
+    );
+    expect(fastTraveled.currentNodeId).toBe(startId);
   });
 });

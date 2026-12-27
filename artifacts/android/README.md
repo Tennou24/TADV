@@ -7,8 +7,8 @@
 - **Application ID:** `com.tadv.worldsim`
 - **Version:** `0.3.0` (`versionCode 3`)
 - **Build type:** debug-signed APK for physical-device testing
-- **Size:** 4,691,933 bytes (approximately 4.47 MiB)
-- **SHA-256:** `b289fabdf8bf49b52b08cab57514c45c84d91ebd774193c9507085a9db8da758`
+- **Size:** 4,745,888 bytes (approximately 4.53 MiB)
+- **SHA-256:** `2eb9a1737b579fa4763af469d4c13ecd911bce8a909a0e99e0cf88dfea7aaf4e`
 - **Verification:** v1/v2 signatures, ZIP alignment, launcher metadata, and bundled production web assets checked
 - **Minimum Android:** 6.0 (API 23)
 - **Target Android:** API 35

@@ -21,29 +21,45 @@ import { Ruleset } from '../types/ruleset';
 import { recalculateEntityDerived } from './stats';
 
 function parseRepairedJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  let candidate = fenced?.[1]?.trim() ?? trimmed;
-  const firstBrace = candidate.indexOf('{');
-  const lastBrace = candidate.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidate = candidate.slice(firstBrace, lastBrace + 1);
+  const stripped = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+    .trim();
+  if (!stripped) return null;
+  const candidates: string[] = [];
+  const closedFence = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (closedFence?.[1]) candidates.push(closedFence[1].trim());
+  const openFence = stripped.match(/```(?:json)?\s*([\s\S]*)$/i);
+  if (openFence?.[1]) {
+    const inner = openFence[1].replace(/```+\s*$/, '').trim();
+    if (inner) candidates.push(inner);
   }
-  try {
-    const parsed = JSON.parse(candidate);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
+  const firstBrace = stripped.indexOf('{');
+  const lastBrace = stripped.lastIndexOf('}');
+  if (firstBrace >= 0) {
+    candidates.push(stripped.slice(firstBrace));
+    if (lastBrace > firstBrace) candidates.push(stripped.slice(firstBrace, lastBrace + 1));
+  }
+  candidates.push(stripped);
+
+  for (const candidate of candidates) {
     try {
-      const repaired = JSON.parse(jsonrepair(candidate));
-      return repaired && typeof repaired === 'object' && !Array.isArray(repaired)
-        ? (repaired as Record<string, unknown>)
-        : null;
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
     } catch {
-      return null;
+      try {
+        const repaired = JSON.parse(jsonrepair(candidate));
+        if (repaired && typeof repaired === 'object' && !Array.isArray(repaired)) {
+          return repaired as Record<string, unknown>;
+        }
+      } catch {
+        // try next candidate
+      }
     }
   }
+  return null;
 }
 
 /* ============================================================================
@@ -79,14 +95,34 @@ export function buildWorldExpansionPrompt(params: {
   exitLabel: string;
   rumorHook?: string;
   pack: WorldPack;
+  worldName?: string;
+  genre?: string;
+  tone?: string;
+  worldBible?: string;
+  codexHints?: { title: string; category: string; summary: string }[];
 }): string {
   const validMobs = params.pack.mobs.map((m) => `${m.id} (${m.name})`).join(', ');
+  const worldLines = [
+    params.worldName || params.genre
+      ? `World: ${params.worldName || params.pack.name}${params.genre ? ` (${params.genre}${params.tone ? ` · ${params.tone}` : ''})` : ''}`
+      : '',
+    params.worldBible ? `World Bible: ${params.worldBible.slice(0, 600)}` : '',
+  ].filter(Boolean);
+  const loreLines = (params.codexHints ?? [])
+    .slice(0, 8)
+    .map((c) => `- ${c.title} [${c.category}]: ${c.summary.slice(0, 220)}`);
+
   return [
-    `Generate ONE new persistent location expanding "${params.fromNode.name}" via exit "${params.exitLabel}" (id: ${params.targetNodeId}).`,
-    params.rumorHook ? `Rumor hook: ${params.rumorHook}` : '',
-    `Available monster IDs (use only these): ${validMobs}`,
-    'Return STRICT JSON ONLY:',
-    '{ "name": "...", "region": "...", "description": "2-3 atmospheric sentences", "safeZone": false, "nodeType": "dungeon|field|town", "ambientNpcs": [{"name":"...","blurb":"...","dialogueLine":"..."}], "encounterMobIds": ["mob_..."], "encounterLabel": "...", "hasChest": true, "rumorHookLabel": "optional deeper uncharted exit", "rumorHookText": "short hook" }',
+    `Generate ONE new persistent location expanding "${params.fromNode.name}" (${params.fromNode.region}) via path "${params.exitLabel}" (id: ${params.targetNodeId}).`,
+    ...worldLines,
+    loreLines.length > 0 ? 'RELEVANT WORLD LORE / CODEX (stay faithful to these names, houses, and places):' : '',
+    ...loreLines,
+    params.rumorHook ? `Path rumor / description: ${params.rumorHook}` : '',
+    validMobs
+      ? `Available monster IDs (use only these): ${validMobs}`
+      : 'This sandbox world uses narrative encounters — leave encounterMobIds as [] and set hasChest to false.',
+    'Return ONLY a single raw JSON object (no markdown fences, no commentary):',
+    '{ "name": "...", "region": "...", "description": "2-3 atmospheric sentences", "safeZone": true, "nodeType": "town|guild|shop|field|dungeon", "ambientNpcs": [{"name":"...","blurb":"...","dialogueLine":"..."}], "encounterMobIds": [], "encounterLabel": "...", "hasChest": false, "rumorHookLabel": "optional deeper uncharted path", "rumorHookText": "short hook" }',
   ]
     .filter(Boolean)
     .join('\n');
@@ -166,8 +202,33 @@ export function createOfflineExpandedNode(params: {
   exitLabel: string;
   rumorHook?: string;
   pack: WorldPack;
+  codexSummary?: string;
 }): WorldNode {
-  const cleanName = params.exitLabel.replace(/\s*\(Uncharted\)\s*/i, '').trim() || 'Sunken Crypt';
+  const cleanName = params.exitLabel.replace(/\s*\(Uncharted\)\s*/i, '').trim() || 'Newly Charted Site';
+  const isLegacyCavern =
+    params.pack.mobs.some((m) => m.id === 'mob_cavern_brute') &&
+    (cleanName === 'Collapsed Archway' || params.fromNode.id === 'node_dungeon');
+
+  if (!isLegacyCavern) {
+    const desc =
+      params.codexSummary?.trim() ||
+      params.rumorHook?.trim() ||
+      `A newly charted location reached from ${params.fromNode.name}. Describe your first action to bring the scene to life.`;
+    return {
+      id: params.targetNodeId,
+      name: cleanName,
+      region: params.fromNode.region || 'Charted Frontier',
+      description: desc,
+      safeZone: true,
+      nodeType: 'field',
+      exits: [
+        { toNodeId: params.fromNode.id, label: params.fromNode.name, travelMinutes: 15 },
+      ],
+      ambientNpcs: [],
+      encounterTable: [],
+    };
+  }
+
   const bruteId = params.pack.mobs.find((m) => m.id === 'mob_cavern_brute')?.id;
   const scoutId = params.pack.mobs.find((m) => m.id === 'mob_goblin_scout')?.id;
   const mobIds = [bruteId, scoutId].filter((x): x is string => Boolean(x));

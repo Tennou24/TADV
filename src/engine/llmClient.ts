@@ -13,6 +13,7 @@ import { BuiltChatMessage } from './promptBuilder';
 export interface LlmCallResult {
   ok: boolean;
   rawText: string;
+  finishReason?: string;
   error?: string;
   usage: TurnUsageRecord;
   inspector: RequestInspectorRecord;
@@ -129,6 +130,7 @@ export async function callLlmChatCompletion(options: {
   prefixDiffs: PrefixHashDiff[];
   totalEstTokens: number;
   hasExplicitCacheBreakpoints: boolean;
+  minMaxTokens?: number;
 }): Promise<LlmCallResult> {
   const {
     profile,
@@ -139,6 +141,7 @@ export async function callLlmChatCompletion(options: {
     prefixDiffs,
     totalEstTokens,
     hasExplicitCacheBreakpoints,
+    minMaxTokens,
   } = options;
 
   const base = profile.baseUrl.replace(/\/+$/, '');
@@ -162,39 +165,50 @@ export async function callLlmChatCompletion(options: {
   }
 
   const extraBody = safeParseJsonObject(profile.extraBodyJson);
+  const effectiveMaxTokens =
+    typeof minMaxTokens === 'number' && minMaxTokens > 0
+      ? Math.max(profile.maxTokens || 900, minMaxTokens)
+      : profile.maxTokens;
   const payload: Record<string, unknown> = {
     model: profile.model,
     messages,
     temperature: profile.temperature,
     top_p: profile.topP,
-    max_tokens: profile.maxTokens,
+    max_tokens: effectiveMaxTokens,
     ...extraBody,
   };
 
   if (profile.frequencyPenalty !== 0) payload.frequency_penalty = profile.frequencyPenalty;
   if (profile.presencePenalty !== 0) payload.presence_penalty = profile.presencePenalty;
 
+  const isRpTurnTask = task === 'main_rp' || task === 'intent_parser';
   if (profile.structuredOutputMode === 'json_object') {
     payload.response_format = { type: 'json_object' };
   } else if (profile.structuredOutputMode === 'json_schema') {
-    payload.response_format = {
-      type: 'json_schema',
-      json_schema: {
-        name: 'tadv_turn_envelope',
-        strict: false,
-        schema: {
-          type: 'object',
-          properties: {
-            segments: { type: 'array' },
-            engine_ops: { type: 'array' },
-            codex_ops: { type: 'array' },
-            roll_request: { type: ['object', 'null'] },
-            turn_cost: { type: 'string', enum: ['free', 'action'] },
+    if (isRpTurnTask) {
+      payload.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'tadv_turn_envelope',
+          strict: false,
+          schema: {
+            type: 'object',
+            properties: {
+              segments: { type: 'array' },
+              engine_ops: { type: 'array' },
+              codex_ops: { type: 'array' },
+              roll_request: { type: ['object', 'null'] },
+              turn_cost: { type: 'string', enum: ['free', 'action'] },
+            },
+            required: ['segments', 'turn_cost'],
           },
-          required: ['segments', 'turn_cost'],
         },
-      },
-    };
+      };
+    } else {
+      // Non-RP tasks (World Builder, Director Beat, Sheet Gen, Compaction) use their own JSON schema,
+      // never the RP turn envelope schema.
+      payload.response_format = { type: 'json_object' };
+    }
   }
 
   if (profile.provider === 'openrouter') {
@@ -314,7 +328,15 @@ export async function callLlmChatCompletion(options: {
   }
 
   const choices = Array.isArray(responseJson.choices) ? responseJson.choices : [];
-  const firstChoice = (choices[0] ?? {}) as { message?: { content?: string | unknown[] } };
+  const firstChoice = (choices[0] ?? {}) as {
+    finish_reason?: string;
+    message?: {
+      content?: string | unknown[] | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+    };
+  };
+  const finishReason = typeof firstChoice.finish_reason === 'string' ? firstChoice.finish_reason : undefined;
   const rawContent = firstChoice.message?.content;
   const textContent =
     typeof rawContent === 'string'
@@ -325,6 +347,13 @@ export async function callLlmChatCompletion(options: {
             .join('\n')
         : '';
 
+  const reasoningOnly =
+    !textContent.trim() &&
+    Boolean(
+      (typeof firstChoice.message?.reasoning === 'string' && firstChoice.message.reasoning.trim()) ||
+      (typeof firstChoice.message?.reasoning_content === 'string' && firstChoice.message.reasoning_content.trim()),
+    );
+
   const usage = extractUsageTelemetry(
     responseJson,
     profile,
@@ -333,9 +362,39 @@ export async function callLlmChatCompletion(options: {
     hasExplicitCacheBreakpoints,
   );
 
+  if (reasoningOnly) {
+    const reasonErr =
+      finishReason === 'length'
+        ? `Model spent all ${effectiveMaxTokens} max_tokens on internal reasoning and returned empty content. Increase Max Tokens or use a non-thinking model.`
+        : 'Model returned reasoning text only with empty JSON content. Try increasing Max Tokens or switching Structured Output mode.';
+    return {
+      ok: false,
+      rawText: textContent,
+      finishReason,
+      error: reasonErr,
+      usage,
+      inspector: {
+        id: inspectorId,
+        timestamp: Date.now(),
+        task,
+        profileName: profile.name,
+        model: profile.model,
+        url,
+        headers: redactedHeaders,
+        payload,
+        blockBreakdown,
+        prefixDiffs,
+        rawResponse: rawBodyText.slice(0, 2000),
+        parseError: reasonErr,
+        usage,
+      },
+    };
+  }
+
   return {
     ok: true,
     rawText: textContent,
+    finishReason,
     usage,
     inspector: {
       id: inspectorId,

@@ -1,15 +1,22 @@
 import { useState } from 'react';
 import {
   AVAILABLE_TEMPLATE_VARS,
+  CONTEXT_BUDGET_PRESETS,
   createDefaultNpcSchemaCopy,
   createDefaultPromptBlocksByTask,
+  DEFAULT_CONTEXT_BUDGET_TOKENS,
   DEFAULT_NOVELAI_SETTINGS,
+  resolveProfileForTask,
 } from '../data/llmDefaults';
 import {
   estimateContextTokens,
   fetchAvailableModels,
   GameAction,
   generateNovelAiAsset,
+  NOVELAI_MODEL_PRESETS,
+  NOVELAI_NOISE_SCHEDULES,
+  NOVELAI_SAMPLERS,
+  resolveNovelAiModel,
 } from '../engine';
 import { useAssetUrl } from '../store/assets';
 import { GameState, WorldPack } from '../types/game';
@@ -200,19 +207,8 @@ export function LlmSettingsPanels({
   }
 
   if (section === 'image_gen') {
-    const nai = llmSettings.novelAi ?? DEFAULT_NOVELAI_SETTINGS;
-    const NAI_MODEL_PRESETS = [
-      { id: 'nai-diffusion-4-5-full', label: 'NAI 4.5 Full' },
-      { id: 'nai-diffusion-4-full', label: 'NAI 4 Full' },
-      { id: 'nai-diffusion-3', label: 'NAI 3 Anime' },
-    ];
-    const NAI_SAMPLERS = [
-      'k_euler_ancestral',
-      'k_euler',
-      'k_dpmpp_2s_ancestral',
-      'k_dpmpp_2m_sde',
-      'ddim_v3',
-    ];
+    const nai: NovelAiSettings = { ...DEFAULT_NOVELAI_SETTINGS, ...(llmSettings.novelAi ?? {}) };
+    const resolvedNai = resolveNovelAiModel(nai);
     return (
       <div className="space-y-3 text-xs">
         <div className="rounded-2xl border border-violet-400/20 bg-violet-950/15 p-3.5 space-y-3">
@@ -220,7 +216,7 @@ export function LlmSettingsPanels({
             <div>
               <div className="text-[11px] font-bold text-violet-100">NovelAI Image Generation</div>
               <div className="mt-0.5 text-[10px] leading-4 text-slate-400">
-                Optional portrait &amp; scene background art saved directly to your Global Asset Vault as WebP.
+                Optional V5/V4/V3 portrait &amp; scene background art saved directly to your Global Asset Vault as WebP.
               </div>
             </div>
             <label className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
@@ -248,32 +244,103 @@ export function LlmSettingsPanels({
           </label>
 
           <div className="space-y-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Model
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Model
+              </span>
+              <span className="font-mono text-[10px] text-violet-300/80">
+                API ID: {resolvedNai.model}
+              </span>
+            </div>
             <div className="flex flex-wrap gap-1.5">
-              {NAI_MODEL_PRESETS.map((preset) => (
+              {NOVELAI_MODEL_PRESETS.map((preset) => {
+                const isSelected =
+                  nai.model === preset.id ||
+                  (preset.id === 'nai-diffusion-5-full' && nai.model === 'nai-diffusion-5-full-medium');
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => patchNovelAi({ model: preset.id })}
+                    className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold ${
+                      isSelected
+                        ? 'border-violet-400 bg-violet-500/20 text-violet-100'
+                        : 'border-slate-700 bg-slate-950 text-slate-400'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              value={nai.model}
+              onChange={(e) => {
+                const next = e.target.value;
+                patchNovelAi({
+                  model: next,
+                  ...(next.trim().toLowerCase() === 'nai-diffusion-5-full-medium' ? { effort: 'medium' } : {}),
+                });
+              }}
+              placeholder="nai-diffusion-5-full"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+            />
+          </div>
+
+          {resolvedNai.supportsEffort && (
+            <div className="rounded-xl border border-violet-400/25 bg-black/25 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-violet-200">
+                  V5 Effort Level
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {resolvedNai.isMediumEffort ? '~42% faster / lower cost' : 'Full-step quality'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
-                  key={preset.id}
                   type="button"
-                  onClick={() => patchNovelAi({ model: preset.id })}
-                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold ${
-                    nai.model === preset.id
+                  onClick={() =>
+                    patchNovelAi({
+                      effort: 'high',
+                      model:
+                        nai.model.trim().toLowerCase() === 'nai-diffusion-5-full-medium'
+                          ? 'nai-diffusion-5-full'
+                          : nai.model,
+                    })
+                  }
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    !resolvedNai.isMediumEffort
                       ? 'border-violet-400 bg-violet-500/20 text-violet-100'
                       : 'border-slate-700 bg-slate-950 text-slate-400'
                   }`}
                 >
-                  {preset.label}
+                  <div className="text-[11px] font-bold">High Effort</div>
+                  <div className="text-[9px] text-slate-400">Custom steps, sampler &amp; UC</div>
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => patchNovelAi({ effort: 'medium' })}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    resolvedNai.isMediumEffort
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                      : 'border-slate-700 bg-slate-950 text-slate-400'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold">Medium Effort</div>
+                  <div className="text-[9px] text-slate-400">Distilled 14 steps · Euler A</div>
+                </button>
+              </div>
+              {resolvedNai.isMediumEffort && (
+                <div className="rounded-lg border border-amber-400/25 bg-amber-950/35 px-2.5 py-1.5 text-[10px] leading-4 text-amber-100/90">
+                  Medium Effort routes to <code className="font-mono">nai-diffusion-5-full-medium</code> and locks
+                  <strong> 14 steps</strong>, <strong>k_euler_ancestral</strong>, <strong>CFG Rescale 0</strong>, and
+                  NovelAI&apos;s fixed Heavy UC. Use inline negative emphasis (e.g. <code className="font-mono">-3::hat::</code>)
+                  in prompts when needed.
+                </div>
+              )}
             </div>
-            <input
-              value={nai.model}
-              onChange={(e) => patchNovelAi({ model: e.target.value })}
-              placeholder="nai-diffusion-4-5-full"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
-            />
-          </div>
+          )}
 
           <label className="block space-y-1">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -299,28 +366,30 @@ export function LlmSettingsPanels({
             />
           </label>
 
-          <label className="block space-y-1">
+          <label className={`block space-y-1 ${resolvedNai.isMediumEffort ? 'opacity-55' : ''}`}>
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Default Negative Prompt (UC)
+              Default Negative Prompt (UC){resolvedNai.isMediumEffort ? ' — bypassed on Medium Effort' : ''}
             </span>
             <textarea
               rows={2}
+              disabled={resolvedNai.isMediumEffort}
               value={nai.defaultNegativePrompt}
               onChange={(e) => patchNovelAi({ defaultNegativePrompt: e.target.value })}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 disabled:cursor-not-allowed"
             />
           </label>
 
           <div className="grid grid-cols-3 gap-2 text-[10px]">
-            <label className="space-y-1">
-              <span className="text-slate-400">Steps</span>
+            <label className={`space-y-1 ${resolvedNai.isMediumEffort ? 'opacity-55' : ''}`}>
+              <span className="text-slate-400">Steps{resolvedNai.isMediumEffort ? ' (14)' : ''}</span>
               <input
                 type="number"
                 min={1}
                 max={50}
-                value={nai.steps}
-                onChange={(e) => patchNovelAi({ steps: Number(e.target.value) || 23 })}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                disabled={resolvedNai.isMediumEffort}
+                value={resolvedNai.isMediumEffort ? 14 : nai.steps}
+                onChange={(e) => patchNovelAi({ steps: Number(e.target.value) || 28 })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white disabled:cursor-not-allowed"
               />
             </label>
             <label className="space-y-1">
@@ -331,19 +400,48 @@ export function LlmSettingsPanels({
                 min={1}
                 max={15}
                 value={nai.scale}
-                onChange={(e) => patchNovelAi({ scale: Number(e.target.value) || 5.5 })}
+                onChange={(e) => patchNovelAi({ scale: Number(e.target.value) || 5 })}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
               />
             </label>
-            <label className="space-y-1">
+            <label className={`space-y-1 ${resolvedNai.isMediumEffort ? 'opacity-55' : ''}`}>
+              <span className="text-slate-400">CFG Rescale</span>
+              <input
+                type="number"
+                step="0.05"
+                min={0}
+                max={1}
+                disabled={resolvedNai.isMediumEffort}
+                value={resolvedNai.isMediumEffort ? 0 : nai.cfgRescale}
+                onChange={(e) => patchNovelAi({ cfgRescale: Math.max(0, Math.min(1, Number(e.target.value) || 0)) })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white disabled:cursor-not-allowed"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[10px]">
+            <label className={`space-y-1 ${resolvedNai.isMediumEffort ? 'opacity-55' : ''}`}>
               <span className="text-slate-400">Sampler</span>
               <select
-                value={nai.sampler}
+                disabled={resolvedNai.isMediumEffort}
+                value={resolvedNai.isMediumEffort ? 'k_euler_ancestral' : nai.sampler}
                 onChange={(e) => patchNovelAi({ sampler: e.target.value })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[10px] text-white disabled:cursor-not-allowed"
+              >
+                {NOVELAI_SAMPLERS.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Noise Schedule</span>
+              <select
+                value={nai.noiseSchedule}
+                onChange={(e) => patchNovelAi({ noiseSchedule: e.target.value })}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[10px] text-white"
               >
-                {NAI_SAMPLERS.map((s) => (
-                  <option key={s} value={s}>{s}</option>
+                {NOVELAI_NOISE_SCHEDULES.map((sched) => (
+                  <option key={sched} value={sched}>{sched}</option>
                 ))}
               </select>
             </label>
@@ -403,6 +501,8 @@ export function LlmSettingsPanels({
       profile.provider === 'openrouter' &&
       profile.openrouter.stickySessionId &&
       profile.openrouter.providerOrder.trim().length > 0;
+    const selectedModelMeta = fetchedModels.find((m) => m.id === profile.model);
+    const activeBudget = profile.contextBudgetTokens || DEFAULT_CONTEXT_BUDGET_TOKENS;
 
     return (
       <div className="space-y-3 text-xs">
@@ -648,7 +748,7 @@ export function LlmSettingsPanels({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-slate-400">Max Tok</span>
+              <span className="text-slate-400">Max Out Tok</span>
               <input
                 type="number"
                 value={profile.maxTokens}
@@ -656,6 +756,54 @@ export function LlmSettingsPanels({
                 className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-white"
               />
             </label>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 space-y-1.5 text-[10px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">Context Budget Ceiling (HUD meter)</span>
+              <div className="flex items-center gap-1.5">
+                {selectedModelMeta?.contextLength && selectedModelMeta.contextLength !== activeBudget && (
+                  <button
+                    type="button"
+                    onClick={() => patchProfile({ contextBudgetTokens: selectedModelMeta.contextLength! })}
+                    className="rounded border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 font-mono text-[9px] text-sky-200"
+                  >
+                    Use model max ({Math.round(selectedModelMeta.contextLength / 1000)}k)
+                  </button>
+                )}
+                <input
+                  type="number"
+                  min={1024}
+                  step={1000}
+                  value={activeBudget}
+                  onChange={(e) =>
+                    patchProfile({
+                      contextBudgetTokens: Math.max(1024, Math.round(Number(e.target.value) || DEFAULT_CONTEXT_BUDGET_TOKENS)),
+                    })
+                  }
+                  className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-right font-mono text-[10px] text-white"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {CONTEXT_BUDGET_PRESETS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => patchProfile({ contextBudgetTokens: preset.value })}
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[9px] font-semibold transition ${
+                    activeBudget === preset.value
+                      ? 'border-amber-400/60 bg-amber-400/20 text-amber-100'
+                      : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="text-[9px] text-slate-500">
+              Soft meter for when to compact — does not truncate or block your prompts.
+            </div>
           </div>
 
           {/* Baked-In Caching Settings */}
@@ -1250,7 +1398,9 @@ export function LlmSettingsPanels({
   }
 
   // USAGE & CACHE DASHBOARD + INSPECTOR LOGS
-  const ctxStats = estimateContextTokens(state, pack);
+  const mainProfile = resolveProfileForTask(llmSettings, 'main_rp');
+  const mainBudget = mainProfile.contextBudgetTokens || DEFAULT_CONTEXT_BUDGET_TOKENS;
+  const ctxStats = estimateContextTokens(state, pack, mainBudget);
   return (
     <div className="space-y-3 text-xs">
       {/* Current Next-Call Context Breakdown */}
@@ -1260,6 +1410,30 @@ export function LlmSettingsPanels({
           <span className="font-mono text-[11px] text-amber-300">
             ~{ctxStats.total.toLocaleString()} / {ctxStats.budget.toLocaleString()} ({ctxStats.pct}%)
           </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          <span className="mr-1 text-[9px] uppercase tracking-wider text-slate-500">Ceiling:</span>
+          {CONTEXT_BUDGET_PRESETS.map((preset) => (
+            <button
+              key={preset.value}
+              type="button"
+              onClick={() =>
+                onUpdateLlmSettings((prev) => ({
+                  ...prev,
+                  profiles: prev.profiles.map((p) =>
+                    p.id === mainProfile.id ? { ...p, contextBudgetTokens: preset.value } : p,
+                  ),
+                }))
+              }
+              className={`rounded-md border px-2 py-0.5 font-mono text-[9px] font-semibold transition ${
+                mainBudget === preset.value
+                  ? 'border-amber-400/60 bg-amber-400/20 text-amber-100'
+                  : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
           <div
