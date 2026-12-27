@@ -38,14 +38,15 @@ npm run preview
 
 ## Android
 
-The project uses Capacitor. Generate the Android project once, then build and sync changes:
+An installable debug APK is included at [`artifacts/android/TADV-0.2.0-debug.apk`](./artifacts/android/TADV-0.2.0-debug.apk) for phone testing. It supports **Android 6.0 and newer** and is debug-signed, not production-signed. See the [Android phone-testing guide](./docs/ANDROID_TESTING.md) for installation steps, update warnings, and a smoke-test checklist.
+
+The native `android/` project is committed. After changing the web app, rebuild and synchronize it with Capacitor:
 
 ```sh
-npm run cap:add:android
 npm run cap:sync
 ```
 
-Open the generated `android/` project in Android Studio to run on a device or emulator. The interface includes safe-area handling, Capacitor haptics, native-compatible HTTP support, and Android back-button behavior for sheets and dialogs.
+Open `android/` in Android Studio or follow the testing guide to build from the command line with JDK 21 and Android SDK 35. The interface includes safe-area handling, Capacitor haptics, native-compatible HTTP support, and Android back-button behavior for sheets and dialogs.
 
 ## Narrator setup
 

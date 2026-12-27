@@ -66,6 +66,8 @@ This release turns the deterministic engine and milestone scaffold into a cohesi
 - Reduced `src/App.tsx` to coordination code and organized the UI into campaign, combat, composer, feed, layout, overlay, panel, and shared-UI modules.
 - Added shared utilities and design primitives instead of duplicating panel and dialog patterns.
 - Added Vite vendor chunk splitting for React, validation, storage, data utilities, and Capacitor.
+- Added the native Capacitor Android project with application ID `com.tadv.worldsim`, Android 6.0+ support, API 35 targeting, and `0.2.0` package metadata.
+- Added an installable debug APK for physical-device testing plus installation, rebuilding, updating, and smoke-test guidance in `docs/ANDROID_TESTING.md`.
 - Upgraded Zod to 4.6.x and Vitest to 5.1.x; all existing engine tests remain compatible.
 - Added a production-oriented `README.md` with setup, Android, narrator, backup, privacy, and architecture guidance.
 - Recorded Milestone 5 in `design.md` and added this changelog.
@@ -83,6 +85,9 @@ This release turns the deterministic engine and milestone scaffold into a cohesi
 - **36/36 automated tests pass** across 9 test files.
 - `npm run typecheck` passes.
 - `npm run build` passes with cacheable vendor chunks and no large-chunk warning.
+- `npm run cap:sync` passes and bundles the production web assets into the native Android project.
+- `gradle assembleDebug` passes with JDK 21 and Android SDK 35.
+- The 4,654,008-byte debug APK was checked with `aapt`, `apksigner`, and `zipalign`; package `com.tadv.worldsim`, version `0.2.0` (`versionCode 2`), API 23 minimum, API 35 target, the launcher activity, v1/v2 signatures, alignment, and bundled web assets were verified. Its SHA-256 checksum is included beside the artifact.
 - Production dependency audit reports **0 vulnerabilities**.
 - `git diff --check` passes.
 - Browser smoke tests covered first launch, custom campaign creation, save persistence, campaign switching/duplication/deletion/restart, freeform notes, travel, primary panels, preferences, combat, target selection, advantage rolls, and stage/feed switching.
@@ -90,4 +95,4 @@ This release turns the deterministic engine and milestone scaffold into a cohesi
 
 ### Known verification boundary
 
-The production preview was exercised in Chromium. No physical Android device test, Android Studio build, or APK generation was performed in this milestone. The full development-only audit still reports a transitive `tar` advisory under Capacitor CLI; no forced breaking override was applied.
+The production preview was exercised in Chromium, and the debug APK was successfully generated and statically verified through command-line Gradle. Physical-device installation and runtime testing remain pending; no Android Studio IDE or emulator run was performed. The full development-only audit still reports a transitive `tar` advisory under Capacitor CLI; no forced breaking override was applied.
