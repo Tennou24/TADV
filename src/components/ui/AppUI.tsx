@@ -54,10 +54,10 @@ export function ResourceBar({
     xp: 'from-amber-500 to-yellow-300',
   };
   return (
-    <div className="min-w-0 flex-1" aria-label={`${label} ${value} of ${max}`}>
-      <div className="mb-1 flex items-baseline justify-between gap-2">
-        <span className="text-[10px] font-extrabold uppercase tracking-[0.15em] text-slate-400">{label}</span>
-        <span className="font-mono text-[10px] font-semibold text-slate-300">
+    <div className="min-w-0 flex-1 overflow-hidden" aria-label={`${label} ${value} of ${max}`}>
+      <div className={cn('flex min-w-0 items-baseline justify-between gap-1.5', compact ? 'mb-0.5' : 'mb-1')}>
+        <span className="min-w-0 truncate text-[9.5px] font-extrabold uppercase tracking-[0.08em] text-slate-400">{label}</span>
+        <span className="shrink-0 font-mono text-[9.5px] font-semibold tabular-nums text-slate-300">
           {value}<span className="text-slate-600">/{max}</span>
         </span>
       </div>

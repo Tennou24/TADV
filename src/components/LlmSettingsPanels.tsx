@@ -826,8 +826,8 @@ export function LlmSettingsPanels({
                   className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
                 >
                   <option value="off">Off</option>
-                  <option value="auto">Auto</option>
-                  <option value="explicit">Explicit (cache_control)</option>
+                  <option value="auto">Auto (Implicit / Claude Top-Level)</option>
+                  <option value="explicit">Explicit (cache_control breakpoints)</option>
                 </select>
                 <select
                   value={profile.openrouter.ttl}
@@ -842,9 +842,19 @@ export function LlmSettingsPanels({
                   className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
                 >
                   <option value="5m">TTL: 5m (default)</option>
-                  <option value="1h">TTL: 1h (provider-dependent)</option>
+                  <option value="1h">TTL: 1h (Claude only)</option>
                 </select>
               </div>
+              {profile.openrouter.cachingMode === 'explicit' && /^google\/gemini/i.test(profile.model.trim()) && (
+                <div className="rounded bg-sky-950/60 px-2 py-1 text-[10px] text-sky-200">
+                  Tip: Gemini charges cache write + 5m storage fees in Explicit mode. Switch to <strong>Auto</strong> for free implicit prefix caching (0 write fee).
+                </div>
+              )}
+              {profile.openrouter.cachingMode === 'auto' && (
+                <div className="text-[10px] text-slate-400">
+                  Uses top-level automatic caching on Claude and free implicit caching on Gemini 2.5+, OpenAI, DeepSeek, Grok, and Z.AI.
+                </div>
+              )}
               <input
                 value={profile.openrouter.providerOrder}
                 onChange={(e) =>
@@ -874,7 +884,10 @@ export function LlmSettingsPanels({
                   />
                   Sticky session_id
                 </label>
-                <label className="flex items-center gap-1.5">
+                <label
+                  className="flex items-center gap-1.5"
+                  title="Caches exact identical request/response pairs on OpenRouter (not prefix prompt caching)"
+                >
                   <input
                     type="checkbox"
                     checked={profile.openrouter.xOpenRouterCache}
@@ -885,7 +898,7 @@ export function LlmSettingsPanels({
                     }
                     className="accent-emerald-500"
                   />
-                  X-OpenRouter-Cache
+                  X-OpenRouter-Cache (exact replay)
                 </label>
               </div>
             </div>

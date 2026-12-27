@@ -21,7 +21,7 @@ export function AmbientNpcDialog({ npc, portraitOverrides, onClose, onTalk, onTa
   const entity = { id: npc.id, name: npc.name, role: 'NPC' as const, monogram: npc.name.slice(0, 1).toUpperCase(), accentColor: '#94a3b8' };
   return (
     <BottomSheet title={npc.name} subtitle="Person in the current scene" onClose={onClose}>
-      <div className="flex items-start gap-4"><div className="w-[104px] shrink-0"><PortraitFrame entity={entity} overrides={portraitOverrides} variant="stage" /></div><div><span className="text-[9px] font-extrabold uppercase tracking-[0.18em] text-slate-600">Ambient NPC</span><p className="mt-2 font-serif text-[16px] leading-7 text-slate-300">{npc.blurb}</p></div></div>
+      <div className="flex items-start gap-4"><div className="w-[120px] shrink-0"><PortraitFrame entity={entity} overrides={portraitOverrides} variant="stage" /></div><div><span className="text-[9px] font-extrabold uppercase tracking-[0.18em] text-slate-600">Ambient NPC</span><p className="mt-2 font-serif text-[16px] leading-7 text-slate-300">{npc.blurb}</p></div></div>
       <div className="mt-5 grid grid-cols-3 gap-2"><ActionButton variant="primary" onClick={onTalk}><MessageCircle size={15} />Talk</ActionButton><ActionButton onClick={onTarget}><Target size={15} />Target</ActionButton><ActionButton onClick={() => onPhoto({ targetKind: 'ambient', targetId: npc.id, ...entity })}><Camera size={15} />Portrait</ActionButton></div>
     </BottomSheet>
   );

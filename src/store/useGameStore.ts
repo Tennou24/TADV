@@ -562,7 +562,12 @@ export function useGameStore() {
         // Optional Dedicated Fast Parser First (Parser -> Engine -> Narrator)
         if (settings.dedicatedFastParserFirst && !options?.rollResultText) {
           const parserProfile = resolveProfileForTask(settings, 'intent_parser');
-          const prevParserBlocks = inspectorLogsRef.current.find((r) => r.task === 'intent_parser')?.blockBreakdown;
+          const prevParserBlocks = inspectorLogsRef.current.find(
+            (r) =>
+              r.task === 'intent_parser' &&
+              r.blockBreakdown.length > 0 &&
+              (!r.campaignId || r.campaignId === stateRef.current.campaignId),
+          )?.blockBreakdown;
           const parserPrompt = buildCacheFirstMessages({
             task: 'intent_parser',
             state: stateRef.current,
@@ -598,7 +603,13 @@ export function useGameStore() {
           }
         }
 
-        const prevMainBlocks = inspectorLogsRef.current.find((r) => r.task === 'main_rp')?.blockBreakdown;
+        const prevMainBlocks = inspectorLogsRef.current.find(
+          (r) =>
+            r.task === 'main_rp' &&
+            r.blockBreakdown.length > 0 &&
+            !r.strictIsolated &&
+            (!r.campaignId || r.campaignId === stateRef.current.campaignId),
+        )?.blockBreakdown;
         const mainPrompt = buildCacheFirstMessages({
           task: 'main_rp',
           state: stateRef.current,
@@ -694,6 +705,7 @@ export function useGameStore() {
                 profile: mainProfile,
                 task: 'main_rp',
                 campaignId: stateRef.current.campaignId,
+                strictIsolated: true,
                 ...isoPrompt,
               });
               recordInspector(isoRes.inspector);

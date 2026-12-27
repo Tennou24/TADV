@@ -216,8 +216,8 @@ export function appendFeed(
     ...extra,
   };
   const nextFeed = [...state.feed, entry];
-  // Keep feed memory bounded while retaining plenty of history
-  const trimmed = nextFeed.length > 250 ? nextFeed.slice(nextFeed.length - 250) : nextFeed;
+  // Keep feed memory bounded in chunks (never sliding-window-by-1) so prompt cache prefixes stay intact.
+  const trimmed = nextFeed.length > 400 ? nextFeed.slice(100) : nextFeed;
   return {
     ...state,
     feed: trimmed,

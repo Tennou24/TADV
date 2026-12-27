@@ -30,7 +30,7 @@ export function EntityHero({ props, entity, rightSlot, showBlurb = true }: { pro
   return (
     <div>
       <div className="flex items-start gap-3">
-        <button type="button" onClick={() => onOpenPortrait({ targetKind: 'entity', targetId: entity.id, name: entity.name, role: entity.role, monogram: entity.monogram, accentColor: entity.accentColor, portraitId: entity.portraitId, portraitFit: entity.portraitFit })} className="pressable group relative w-[70px] shrink-0" title={`Change ${entity.name}'s portrait`}>
+        <button type="button" onClick={() => onOpenPortrait({ targetKind: 'entity', targetId: entity.id, name: entity.name, role: entity.role, monogram: entity.monogram, accentColor: entity.accentColor, portraitId: entity.portraitId, portraitFit: entity.portraitFit })} className="pressable group relative w-[96px] shrink-0" title={`Change ${entity.name}'s portrait`}>
           <PortraitFrame entity={entity} overrides={state.portraitOverrides} variant="stage" />
           <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-[#171c25] text-amber-200 shadow-lg"><Camera size={11} /></span>
         </button>

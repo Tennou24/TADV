@@ -81,10 +81,10 @@ export function PortraitFrame({
           style={flipX ? { transform: 'scaleX(-1)' } : undefined}
         />
       ) : (
-        <div className="relative flex h-full w-full flex-col items-center justify-center">
-          {/* Crest backdrop ring aligned cleanly in upper-center portrait zone */}
+        <div className="relative flex h-full w-full flex-col items-center justify-center p-1">
+          {/* Crest backdrop ring scales smoothly across small feed cards and large sheet heroes */}
           <div
-            className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white/30 text-base font-black text-white shadow-lg"
+            className="flex aspect-square w-[58%] max-w-12 items-center justify-center rounded-full border-2 border-white/30 text-[clamp(0.75rem,4vw,1.1rem)] font-black text-white shadow-lg"
             style={{
               background: `radial-gradient(circle at 30% 25%, ${entity.accentColor}, ${entity.accentColor}66 75%, #020617 120%)`,
               boxShadow: `0 0 18px ${entity.accentColor}66`,
@@ -92,9 +92,11 @@ export function PortraitFrame({
           >
             {entity.monogram}
           </div>
-          <span className="mt-1.5 rounded-full bg-black/45 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white/80">
-            {entity.role}
-          </span>
+          {!className.includes('no-role-pill') && (
+            <span className="mt-1 max-w-full truncate rounded-full bg-black/45 px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wider text-white/80">
+              {entity.role}
+            </span>
+          )}
         </div>
       )}
 

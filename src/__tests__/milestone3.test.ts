@@ -1,13 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLlmSettings, resolveProfileForTask } from '../data/llmDefaults';
 import rawRuleset from '../data/mmorpg-ruleset.json';
 import rawWorldPack from '../data/mmorpg-world-pack.json';
 import {
   buildCacheFirstMessages,
   buildCharacterStaticXml,
+  buildHistoryChunks,
   buildVoiceLock,
+  callLlmChatCompletion,
+  createCodexEntry,
   createInitialGameState,
   dispatchGameAction,
+  matchRelevantCodex,
   migrateGameState,
   repairAndValidateTurnEnvelope,
 } from '../engine';
@@ -198,5 +202,277 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
     expect(migrated.campaignUsage.calls).toBe(0);
 
     expect(migrateLlmSettings(null).profiles.length).toBeGreaterThanOrEqual(2);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('freezes history chunks past 24 entries, caps explicit breakpoints at 4, and handles legacy templates', () => {
+    const base = createInitialGameState(RULESET, PACK, { seed: 42 });
+    const settings = createDefaultLlmSettings();
+    const orProfile = resolveProfileForTask(settings, 'main_rp');
+
+    const longFeed = Array.from({ length: 30 }, (_, idx) => ({
+      id: `f_${idx + 1}`,
+      timestampDay: 1,
+      timestampTime: '09:00',
+      kind: 'narration' as const,
+      text: `Beat ${idx + 1}: ` + 'The wind shifts across the flagstones as lanterns flicker along the ridge. '.repeat(2),
+    }));
+    const stateA = { ...base, feed: longFeed };
+    const chunksA = buildHistoryChunks(stateA);
+    expect(chunksA.frozenChunks.length).toBeGreaterThanOrEqual(2);
+
+    const stateB = {
+      ...stateA,
+      feed: [
+        ...longFeed,
+        {
+          id: 'f_31',
+          timestampDay: 1,
+          timestampTime: '09:02',
+          kind: 'speech' as const,
+          text: 'Step toward the brazier.',
+        },
+      ],
+    };
+    const chunksB = buildHistoryChunks(stateB);
+    expect(chunksB.frozenChunks).toEqual(chunksA.frozenChunks);
+    expect(chunksB.recentChunk).toContain('Step toward the brazier.');
+
+    const builtA = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: stateA,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: orProfile,
+      userMessage: 'Look up.',
+      targetId: 'all',
+    });
+    const builtB = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: stateB,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: orProfile,
+      userMessage: 'Look down.',
+      targetId: 'all',
+      previousBlocks: builtA.blockBreakdown,
+    });
+
+    // Frozen history hash must remain identical after appending entry 31 (past 24 entries!)
+    const histDiff = builtB.prefixDiffs.find((d) => d.blockId === 'blk_history');
+    expect(histDiff?.changed).toBe(false);
+    expect(builtB.cacheableEstTokens).toBeGreaterThan(0);
+    expect(builtB.cacheableEstTokens).toBeLessThan(builtB.totalEstTokens);
+
+    // Count total explicit cache_control breakpoints across all messages (must never exceed 4)
+    const countBreakpoints = (msgs: typeof builtB.messages) =>
+      msgs.reduce((sum, m) => {
+        if (!Array.isArray(m.content)) return sum;
+        return sum + m.content.filter((p) => Boolean(p.cache_control)).length;
+      }, 0);
+    expect(countBreakpoints(builtB.messages)).toBeLessThanOrEqual(4);
+    expect(countBreakpoints(builtB.messages)).toBe(4);
+
+    // Legacy saved template (no {{history_recent}} block) must still split frozen chunks from uncached tail
+    const legacySettings = {
+      ...settings,
+      promptBlocksByTask: {
+        ...settings.promptBlocksByTask,
+        main_rp: settings.promptBlocksByTask.main_rp
+          .filter((b) => b.id !== 'blk_history_recent')
+          .map((b) =>
+            b.id === 'blk_history'
+              ? { ...b, content: 'CHAPTER SUMMARIES:\n{{chapter_summaries}}\n\nRECENT TIMELINE:\n{{history_log}}' }
+              : b,
+          ),
+      },
+    };
+    const legacyA = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: stateA,
+      ruleset: RULESET,
+      pack: PACK,
+      settings: legacySettings,
+      profile: orProfile,
+      userMessage: 'Check map.',
+      targetId: 'all',
+    });
+    const legacyB = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: stateB,
+      ruleset: RULESET,
+      pack: PACK,
+      settings: legacySettings,
+      profile: orProfile,
+      userMessage: 'Check bag.',
+      targetId: 'all',
+      previousBlocks: legacyA.blockBreakdown,
+    });
+    expect(legacyB.prefixDiffs.find((d) => d.blockId === 'blk_history')?.changed).toBe(false);
+    expect(legacyB.blockBreakdown.some((b) => b.id === 'blk_history_recent' && !b.cacheable)).toBe(true);
+    const historyMsg = legacyB.messages[2];
+    expect(Array.isArray(historyMsg.content)).toBe(true);
+    if (Array.isArray(historyMsg.content)) {
+      const tailPart = historyMsg.content[historyMsg.content.length - 1];
+      expect(tailPart.text).toContain('Step toward the brazier.');
+      expect(tailPart.cache_control).toBeUndefined();
+    }
+  });
+
+  it('sorts pinned codex by creation ID so new pinned facts append instead of shifting BP1', () => {
+    const first = createCodexEntry([], {
+      title: 'Iron Crown',
+      category: 'lore',
+      summary: 'Ancient seal.',
+      keywords: ['crown'],
+      linkedEntityIds: [],
+      visibility: 'player',
+      pinned: true,
+    }, 1);
+    const second = createCodexEntry(first.entries, {
+      title: 'Salt Gate',
+      category: 'location',
+      summary: 'Eastern harbor.',
+      keywords: ['gate'],
+      linkedEntityIds: [],
+      visibility: 'player',
+      pinned: true,
+    }, first.nextIdCounter);
+
+    // createCodexEntry prepends internally, but matchRelevantCodex returns append-only creation order
+    const matched = matchRelevantCodex(second.entries, { activeEntityIds: [], recentText: '' });
+    expect(matched.pinned.map((c) => c.title)).toEqual(['Iron Crown', 'Salt Gate']);
+  });
+
+  it('handles OpenRouter auto mode, Claude-only 1h TTL, DeepSeek cache metrics, and non-streaming stream_options', async () => {
+    const state = createInitialGameState(RULESET, PACK, { seed: 7 });
+    const settings = createDefaultLlmSettings();
+
+    // Gemini with 1h TTL in explicit mode must NOT emit ttl: '1h'
+    const geminiExplicit = {
+      ...settings.profiles[0],
+      model: 'google/gemini-2.5-flash',
+      openrouter: { ...settings.profiles[0].openrouter, cachingMode: 'explicit' as const, ttl: '1h' as const },
+    };
+    const gBuilt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: geminiExplicit,
+      userMessage: 'Wait.',
+      targetId: 'all',
+    });
+    const firstPart = Array.isArray(gBuilt.messages[0].content) ? gBuilt.messages[0].content[0] : null;
+    expect(firstPart?.cache_control).toEqual({ type: 'ephemeral' });
+
+    // Claude with 1h TTL in explicit mode keeps ttl: '1h'
+    const claudeExplicit = {
+      ...geminiExplicit,
+      model: 'anthropic/claude-sonnet-4.5',
+    };
+    const cBuilt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: claudeExplicit,
+      userMessage: 'Wait.',
+      targetId: 'all',
+    });
+    const claudeFirstPart = Array.isArray(cBuilt.messages[0].content) ? cBuilt.messages[0].content[0] : null;
+    expect(claudeFirstPart?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+
+    const seenPayloads: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      seenPayloads.push(JSON.parse(String(init?.body ?? '{}')));
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: '{"segments":[{"type":"narration","text":"OK"}],"turn_cost":"free"}' } }],
+          usage: {
+            prompt_tokens: 1500,
+            completion_tokens: 20,
+            total_tokens: 1520,
+            prompt_cache_hit_tokens: 900,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }));
+
+    // OpenRouter auto mode on Claude -> top-level cache_control, no per-block markers
+    const claudeAuto = {
+      ...claudeExplicit,
+      apiKey: 'test-key',
+      openrouter: { ...claudeExplicit.openrouter, cachingMode: 'auto' as const, ttl: '1h' as const },
+    };
+    const claudeAutoPrompt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: claudeAuto,
+      userMessage: 'Hello.',
+      targetId: 'all',
+    });
+    expect(claudeAutoPrompt.hasExplicitCacheBreakpoints).toBe(false);
+    expect(claudeAutoPrompt.useAutoCache).toBe(true);
+    const claudeRes = await callLlmChatCompletion({
+      profile: claudeAuto,
+      task: 'main_rp',
+      campaignId: 'camp_1',
+      ...claudeAutoPrompt,
+    });
+    expect(seenPayloads[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(claudeRes.usage.cachedReadTokens).toBe(900);
+    expect(claudeRes.usage.freshInputTokens).toBe(600);
+
+    // OpenRouter auto mode on Gemini -> NO top-level cache_control (uses free implicit caching)
+    const geminiAuto = { ...claudeAuto, model: 'google/gemini-2.5-flash' };
+    const geminiAutoPrompt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: geminiAuto,
+      userMessage: 'Hello.',
+      targetId: 'all',
+    });
+    await callLlmChatCompletion({
+      profile: geminiAuto,
+      task: 'main_rp',
+      campaignId: 'camp_1',
+      ...geminiAutoPrompt,
+    });
+    expect(seenPayloads[1].cache_control).toBeUndefined();
+
+    // Custom OAI non-streaming must NOT send stream_options even when includeUsage is true
+    const customProf = settings.profiles[1];
+    const customPrompt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: customProf,
+      userMessage: 'Hi.',
+      targetId: 'all',
+    });
+    await callLlmChatCompletion({
+      profile: customProf,
+      task: 'main_rp',
+      campaignId: 'camp_1',
+      ...customPrompt,
+    });
+    expect(seenPayloads[2].stream_options).toBeUndefined();
   });
 });

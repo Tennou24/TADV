@@ -34,10 +34,10 @@ const kindPresentation = {
 
 function EntryActions({ entry, canSaveCodex, onSaveToCodex, onInspectRequest }: Pick<FeedMessageProps, 'entry' | 'onSaveToCodex' | 'onInspectRequest'> & { canSaveCodex: boolean }) {
   return (
-    <div className="mt-2.5 flex items-center gap-1">
+    <div className="mt-1.5 flex items-center gap-1">
       {canSaveCodex && onSaveToCodex && (
-        <button type="button" onClick={() => onSaveToCodex(entry)} className="pressable inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[9px] font-bold text-slate-600 hover:bg-white/[0.04] hover:text-amber-200" title={`Save “${entry.text.slice(0, 60)}” to Codex`}>
-          <BookmarkPlus size={12} /> Codex
+        <button type="button" onClick={() => onSaveToCodex(entry)} className="pressable inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[9px] font-bold text-slate-600 hover:bg-white/[0.04] hover:text-amber-200" title={`Save “${entry.text.slice(0, 60)}” to Codex`}>
+          <BookmarkPlus size={11} /> Codex
         </button>
       )}
       {entry.usagePill && (
@@ -82,25 +82,43 @@ export function FeedMessage({
       portraitFit: speaker.portraitFit,
     };
     const inline = speechStyle === 'inline_tag';
+    const cardWidth = isPlayer
+      ? inline ? 'w-[46px]' : 'w-[52px]'
+      : inline ? 'w-[58px]' : 'w-[68px]';
     return (
-      <article className={cn('message-enter relative py-3', isPlayer && 'pl-5')}>
-        <div className={cn('flex items-start gap-3', isPlayer && 'flex-row-reverse')}>
-          {!inline && (
-            <button type="button" onClick={() => onInspectSpeaker?.(speaker.id)} className="pressable mt-1 shrink-0 rounded-full" title={`Inspect ${speaker.name}`}>
-              <PortraitFrame entity={miniEntity} overrides={portraitOverrides} variant="mini" className="h-10 w-10 text-xs" />
-            </button>
-          )}
+      <article className={cn('message-enter relative py-2.5', isPlayer && 'pl-3')}>
+        <div className={cn('flex items-start gap-2.5', isPlayer && 'flex-row-reverse')}>
+          <button
+            type="button"
+            onClick={() => onInspectSpeaker?.(speaker.id)}
+            className={cn('pressable mt-0.5 shrink-0 overflow-hidden rounded-xl shadow-md', cardWidth)}
+            title={`Inspect ${speaker.name}`}
+          >
+            <PortraitFrame
+              entity={miniEntity}
+              overrides={portraitOverrides}
+              variant="stage"
+              className="no-role-pill rounded-xl border-white/15"
+            />
+          </button>
           <div className={cn('min-w-0 flex-1', isPlayer && 'text-right')}>
-            <div className={cn('mb-1.5 flex items-center gap-2', isPlayer && 'justify-end')}>
-              <button type="button" onClick={() => onInspectSpeaker?.(speaker.id)} className={cn('pressable inline-flex items-center gap-1.5 rounded-full text-left', inline && 'border border-white/10 bg-white/[0.045] py-0.5 pl-0.5 pr-2')} title={`Inspect ${speaker.name}`}>
-                {inline && <PortraitFrame entity={miniEntity} overrides={portraitOverrides} variant="mini" className="h-5 w-5 text-[8px]" />}
-                <span className={cn('text-[11px] font-extrabold', isPlayer ? 'text-amber-200' : 'text-slate-200')}>{isPlayer ? 'You' : speaker.name}</span>
+            <div className={cn('mb-1 flex flex-wrap items-center gap-1.5', isPlayer && 'justify-end')}>
+              <button
+                type="button"
+                onClick={() => onInspectSpeaker?.(speaker.id)}
+                className={cn(
+                  'pressable inline-flex items-center gap-1.5 rounded-full text-left',
+                  inline && 'border border-white/10 bg-white/[0.045] px-2 py-0.5',
+                )}
+                title={`Inspect ${speaker.name}`}
+              >
+                <span className={cn('text-[11px] font-extrabold', isPlayer ? 'text-amber-200' : 'text-slate-100')}>{isPlayer ? 'You' : speaker.name}</span>
                 {!inline && <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-600">{speaker.role}</span>}
               </button>
-              {speaker.emotion && <span className="text-[9px] font-semibold italic text-indigo-300/70">{speaker.emotion}</span>}
+              {speaker.emotion && <span className="text-[9px] font-semibold italic text-indigo-300/75">{speaker.emotion}</span>}
               {entry.targetLabel && entry.targetLabel !== 'All' && <span className="inline-flex items-center gap-1 text-[9px] text-slate-600"><MessageCircle size={9} />{entry.targetLabel}</span>}
             </div>
-            <div className={cn('story-copy inline-block text-left', isPlayer ? 'rounded-2xl rounded-tr-sm border border-amber-200/10 bg-amber-200/[0.045] px-3.5 py-2 text-amber-50/90' : 'text-slate-200')}>
+            <div className={cn('story-copy inline-block text-left', isPlayer ? 'rounded-2xl rounded-tr-sm border border-amber-200/12 bg-amber-200/[0.05] px-3 py-1.5 text-amber-50/90' : 'text-slate-200')}>
               {entry.text}
             </div>
             <div className={cn(isPlayer && 'text-right')}>
@@ -115,8 +133,8 @@ export function FeedMessage({
 
   if (entry.kind === 'narration') {
     return (
-      <article className="message-enter relative py-4 pl-4">
-        <span className="absolute left-0 top-[1.65rem] h-2 w-2 rotate-45 border border-amber-200/45 bg-amber-200/15" />
+      <article className="message-enter relative py-3 pl-3.5">
+        <span className="absolute left-0 top-[1.25rem] h-1.5 w-1.5 rotate-45 border border-amber-200/45 bg-amber-200/15" />
         <div className="story-copy whitespace-pre-line text-[#d8d9dc]">{entry.text}</div>
         <EntryPills pills={entry.pills} />
         <EntryActions entry={entry} canSaveCodex={canSaveCodex} onSaveToCodex={onSaveToCodex} onInspectRequest={onInspectRequest} />

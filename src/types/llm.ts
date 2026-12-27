@@ -170,6 +170,8 @@ export interface PrefixHashDiff {
 export interface RequestInspectorRecord {
   id: string;
   timestamp: number;
+  campaignId?: string;
+  strictIsolated?: boolean;
   task: LlmTaskKind;
   profileName: string;
   model: string;

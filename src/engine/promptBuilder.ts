@@ -30,8 +30,13 @@ export interface BuiltPromptResult {
   blockBreakdown: BlockTelemetry[];
   prefixDiffs: PrefixHashDiff[];
   totalEstTokens: number;
+  cacheableEstTokens: number;
   hasExplicitCacheBreakpoints: boolean;
+  useAutoCache: boolean;
 }
+
+export const HISTORY_CHUNK_TARGET_TOKENS = 600;
+export const MAX_EXPLICIT_CACHE_BREAKPOINTS = 4;
 
 const RARE_ONE_SHOT_TASKS = new Set<LlmTaskKind>([
   'director_beat',
@@ -39,6 +44,11 @@ const RARE_ONE_SHOT_TASKS = new Set<LlmTaskKind>([
   'world_expansion',
   'world_builder',
 ]);
+
+export function isAnthropicModel(modelId: string): boolean {
+  const m = modelId.trim();
+  return /^anthropic\//i.test(m) || /(^|\/)claude/i.test(m);
+}
 
 export function escapeXml(value: string): string {
   return value
@@ -249,16 +259,41 @@ function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?:
     .join('\n');
 }
 
-function buildHistoryLog(state: GameStateSnapshot, maxLines = 24): string {
-  const slice = state.feed.slice(-maxLines);
-  return slice
-    .map((entry) => {
-      if (entry.speaker) {
-        return `[${entry.speaker.name}${entry.speaker.emotion ? `/${entry.speaker.emotion}` : ''}]: ${entry.text}`;
-      }
-      return `[${entry.kind}] ${entry.text}`;
-    })
-    .join('\n');
+function formatFeedLine(entry: GameStateSnapshot['feed'][number]): string {
+  if (entry.speaker) {
+    return `[${entry.speaker.name}${entry.speaker.emotion ? `/${entry.speaker.emotion}` : ''}]: ${entry.text}`;
+  }
+  return `[${entry.kind}] ${entry.text}`;
+}
+
+/**
+ * Splits append-only feed history into immutable frozen chunks plus one ongoing uncached tail.
+ * Greedy forward-fill guarantees that once a chunk hits `chunkTargetTokens`, its exact text
+ * stays byte-for-byte frozen on every subsequent turn (until manual compaction runs).
+ */
+export function buildHistoryChunks(
+  state: GameStateSnapshot,
+  chunkTargetTokens = HISTORY_CHUNK_TARGET_TOKENS,
+): { frozenChunks: string[]; recentChunk: string } {
+  const frozenChunks: string[] = [];
+  let currentLines: string[] = [];
+  let currentTokens = 0;
+
+  for (const entry of state.feed) {
+    const line = formatFeedLine(entry);
+    currentLines.push(line);
+    currentTokens += estimateTokens(line) + 1;
+    if (currentTokens >= chunkTargetTokens) {
+      frozenChunks.push(currentLines.join('\n'));
+      currentLines = [];
+      currentTokens = 0;
+    }
+  }
+
+  return {
+    frozenChunks,
+    recentChunk: currentLines.join('\n'),
+  };
 }
 
 function shouldAttachExplicitCacheControl(
@@ -272,6 +307,34 @@ function shouldAttachExplicitCacheControl(
     return profile.openrouter.cachingMode === 'explicit';
   }
   return profile.customOai.forwardCacheControl;
+}
+
+function buildCacheControl(profile: ApiProfile): { type: 'ephemeral'; ttl?: '1h' } {
+  if (
+    profile.provider === 'openrouter' &&
+    profile.openrouter.ttl === '1h' &&
+    isAnthropicModel(profile.model)
+  ) {
+    return { type: 'ephemeral', ttl: '1h' };
+  }
+  return { type: 'ephemeral' };
+}
+
+function stripEmptyLabeledSection(text: string, labelPattern: RegExp): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (labelPattern.test(lines[i])) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j++;
+      if (j >= lines.length || /^[A-Z][A-Z0-9 /()_-]+:\s*$/.test(lines[j])) {
+        i = j - 1;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function computePrefixDiffs(
@@ -361,15 +424,20 @@ export function buildCacheFirstMessages(options: {
           ? `TARGETING: Directly addressing ${targetAmbient.name} (${targetAmbient.id}).`
           : 'TARGETING: All present.';
 
+  const historyChunks = buildHistoryChunks(state);
+  const chapterSummariesText = (state.chapterSummaries ?? [])
+    .map((s, i) => `Ch ${i + 1}: ${s}`)
+    .join('\n');
+
   const vars: Record<string, string> = {
     ruleset_summary: buildRulesetSummary(ruleset),
     world_bible: buildWorldBibleText(state, pack),
     pinned_codex:
       matchedCodex.pinned.map((c) => `- ${c.title}: ${c.summary}`).join('\n') || '(none)',
     cast_xml: buildCharacterStaticXml(castEntities, settings.npcSheetSchema),
-    chapter_summaries:
-      (state.chapterSummaries ?? []).map((s, i) => `Ch ${i + 1}: ${s}`).join('\n') || '(none yet)',
-    history_log: buildHistoryLog(state),
+    chapter_summaries: chapterSummariesText,
+    history_log: historyChunks.frozenChunks.join('\n'),
+    history_recent: historyChunks.recentChunk,
     live_state_xml: buildCharacterStateXml(
       castEntities,
       settings.npcSheetSchema,
@@ -387,35 +455,139 @@ export function buildCacheFirstMessages(options: {
   };
 
   const blocks = (settings.promptBlocksByTask[task] ?? []).filter((b) => b.enabled);
+  const hasHistoryRecentVar = blocks.some((b) => /\{\{\s*history_recent\s*\}\}/.test(b.content));
+  const useAutoCache =
+    profile.provider === 'openrouter' &&
+    profile.openrouter.cachingMode === 'auto' &&
+    !RARE_ONE_SHOT_TASKS.has(task);
+
   const messages: BuiltChatMessage[] = [];
   const blockBreakdown: BlockTelemetry[] = [];
-  let hasExplicitCacheBreakpoints = false;
+  let explicitBreakpointsUsed = 0;
+  let lastBreakpointBlockIndex = -1;
 
   for (const block of blocks) {
-    const rendered = renderPromptTemplate(block.content, vars).trim();
+    const containsHistoryLog = /\{\{\s*history_log\s*\}\}/.test(block.content);
+    const containsHistoryRecent = /\{\{\s*history_recent\s*\}\}/.test(block.content);
+    const containsChapterSummaries = /\{\{\s*chapter_summaries\s*\}\}/.test(block.content);
+    const useCacheControl = shouldAttachExplicitCacheControl(profile, task, block);
+
+    if (containsHistoryLog) {
+      const [beforeLogRaw, afterLogRaw = ''] = block.content.split(/\{\{\s*history_log\s*\}\}/);
+      let prefixText = renderPromptTemplate(beforeLogRaw, vars).trim();
+      const suffixText = renderPromptTemplate(afterLogRaw, vars).trim();
+      if (containsChapterSummaries && !chapterSummariesText.trim()) {
+        prefixText = stripEmptyLabeledSection(prefixText, /^\s*CHAPTER SUMMARIES:\s*$/i);
+      }
+      if (historyChunks.frozenChunks.length === 0) {
+        prefixText = stripEmptyLabeledSection(prefixText, /^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/i);
+      }
+
+      const frozenParts: string[] = [];
+      if (historyChunks.frozenChunks.length > 0) {
+        frozenParts.push(
+          prefixText ? `${prefixText}\n${historyChunks.frozenChunks[0]}` : historyChunks.frozenChunks[0],
+        );
+        for (let i = 1; i < historyChunks.frozenChunks.length; i++) {
+          frozenParts.push(historyChunks.frozenChunks[i]);
+        }
+      } else if (prefixText) {
+        frozenParts.push(prefixText);
+      }
+
+      const frozenCombined = [...frozenParts, suffixText].filter(Boolean).join('\n');
+      const emitLegacyRecent = !hasHistoryRecentVar && historyChunks.recentChunk.trim().length > 0;
+      const legacyRecentText = emitLegacyRecent
+        ? `RECENT TIMELINE:\n${historyChunks.recentChunk}`
+        : '';
+
+      if (!frozenCombined && !legacyRecentText) continue;
+
+      let blockUsedBreakpoint = false;
+      const bpRoom = useCacheControl ? MAX_EXPLICIT_CACHE_BREAKPOINTS - explicitBreakpointsUsed : 0;
+
+      if (frozenCombined && bpRoom > 0) {
+        const cc = buildCacheControl(profile);
+        const parts: BuiltMessageContentPart[] = frozenParts.map((text) => ({ type: 'text', text }));
+        if (suffixText) {
+          parts.push({ type: 'text', text: suffixText });
+        }
+        const lastFrozenIdx = parts.length - 1;
+        // Spend up to 2 breakpoints inside frozen history when room allows (stays <= 4 total)
+        // so Anthropic retains a cache hit on the previous chunk during rollover turns.
+        if (bpRoom >= 2 && frozenChunksHasRolloverPair(historyChunks.frozenChunks.length, suffixText)) {
+          parts[lastFrozenIdx - 1].cache_control = { ...cc };
+          explicitBreakpointsUsed += 1;
+        }
+        parts[lastFrozenIdx].cache_control = { ...cc };
+        explicitBreakpointsUsed += 1;
+        blockUsedBreakpoint = true;
+
+        if (legacyRecentText) {
+          parts.push({ type: 'text', text: legacyRecentText });
+        }
+        messages.push({ role: block.role, content: parts });
+      } else {
+        const merged = [frozenCombined, legacyRecentText].filter(Boolean).join('\n\n');
+        messages.push({ role: block.role, content: merged });
+      }
+
+      if (frozenCombined) {
+        blockBreakdown.push({
+          id: block.id,
+          label: block.label,
+          tier: block.cacheTier,
+          cacheable: blockUsedBreakpoint,
+          estTokens: estimateTokens(frozenCombined),
+          hash: simpleHash(frozenCombined),
+        });
+        if (blockUsedBreakpoint) {
+          lastBreakpointBlockIndex = blockBreakdown.length - 1;
+        }
+      }
+
+      if (emitLegacyRecent) {
+        blockBreakdown.push({
+          id: 'blk_history_recent',
+          label: 'Recent Timeline (Ongoing Tail)',
+          tier: 'append_only',
+          cacheable: false,
+          estTokens: estimateTokens(legacyRecentText),
+          hash: simpleHash(legacyRecentText),
+        });
+      }
+      continue;
+    }
+
+    let rendered = renderPromptTemplate(block.content, vars).trim();
+    if (containsHistoryRecent && !historyChunks.recentChunk.trim()) {
+      rendered = stripEmptyLabeledSection(rendered, /^\s*RECENT TIMELINE:\s*$/i);
+    }
+    if (containsChapterSummaries && !chapterSummariesText.trim()) {
+      rendered = stripEmptyLabeledSection(rendered, /^\s*CHAPTER SUMMARIES:\s*$/i);
+    }
     if (!rendered) continue;
+
     const estTokens = estimateTokens(rendered);
     const hash = simpleHash(rendered);
-    const useCacheControl = shouldAttachExplicitCacheControl(profile, task, block);
-    if (useCacheControl) hasExplicitCacheBreakpoints = true;
+    const attachBp = useCacheControl && explicitBreakpointsUsed < MAX_EXPLICIT_CACHE_BREAKPOINTS;
 
     blockBreakdown.push({
       id: block.id,
       label: block.label,
       tier: block.cacheTier,
-      cacheable: useCacheControl,
+      cacheable: attachBp,
       estTokens,
       hash,
     });
 
-    if (useCacheControl) {
+    if (attachBp) {
+      explicitBreakpointsUsed += 1;
+      lastBreakpointBlockIndex = blockBreakdown.length - 1;
       const part: BuiltMessageContentPart = {
         type: 'text',
         text: rendered,
-        cache_control:
-          profile.provider === 'openrouter' && profile.openrouter.ttl === '1h'
-            ? { type: 'ephemeral', ttl: '1h' }
-            : { type: 'ephemeral' },
+        cache_control: buildCacheControl(profile),
       };
       messages.push({ role: block.role, content: [part] });
     } else {
@@ -424,6 +596,12 @@ export function buildCacheFirstMessages(options: {
   }
 
   const totalEstTokens = blockBreakdown.reduce((sum, b) => sum + b.estTokens, 0);
+  const cacheableEstTokens =
+    lastBreakpointBlockIndex >= 0
+      ? blockBreakdown
+          .slice(0, lastBreakpointBlockIndex + 1)
+          .reduce((sum, b) => sum + b.estTokens, 0)
+      : 0;
   const prefixDiffs = computePrefixDiffs(previousBlocks, blockBreakdown);
 
   return {
@@ -431,6 +609,12 @@ export function buildCacheFirstMessages(options: {
     blockBreakdown,
     prefixDiffs,
     totalEstTokens,
-    hasExplicitCacheBreakpoints,
+    cacheableEstTokens,
+    hasExplicitCacheBreakpoints: explicitBreakpointsUsed > 0,
+    useAutoCache,
   };
+}
+
+function frozenChunksHasRolloverPair(frozenChunkCount: number, suffixText: string): boolean {
+  return frozenChunkCount >= 2 && !suffixText;
 }

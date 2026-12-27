@@ -17,7 +17,7 @@
   --line: rgba(148, 163, 184, 0.16);
   --gold: #d8ae67;
   --gold-bright: #f0cf8b;
-  --story-size: 1.075rem;
+  --story-size: 1rem;
 }
 
 html,
@@ -140,16 +140,16 @@ select:focus-visible,
   font-family: "Source Serif 4 Variable", Georgia, serif;
   font-size: var(--story-size);
   font-weight: 430;
-  line-height: 1.72;
+  line-height: 1.58;
   letter-spacing: 0.002em;
 }
 
 .font-scale-small {
-  --story-size: 1rem;
+  --story-size: 0.93rem;
 }
 
 .font-scale-large {
-  --story-size: 1.2rem;
+  --story-size: 1.14rem;
 }
 
 .scene-vignette {

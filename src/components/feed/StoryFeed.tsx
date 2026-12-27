@@ -49,37 +49,39 @@ function SceneCard({
   if (!node) return null;
   const Icon = nodeIcons[node.nodeType];
   return (
-    <section className="scene-vignette fade-enter relative mb-5 mt-4 overflow-hidden rounded-[22px] border border-white/10 shadow-[0_18px_45px_rgba(0,0,0,0.28)]" style={{ '--scene-glow': nodeGlows[node.nodeType] } as CSSProperties}>
+    <section className="scene-vignette fade-enter relative mb-3.5 mt-3 overflow-hidden rounded-[22px] border border-white/10 shadow-[0_18px_45px_rgba(0,0,0,0.28)]" style={{ '--scene-glow': nodeGlows[node.nodeType] } as CSSProperties}>
       {bgUrl && (
         <>
           <img src={bgUrl} alt={node.name} className="absolute inset-0 h-full w-full object-cover" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#080b11]/95 via-[#090d14]/65 to-[#090d14]/25" />
         </>
       )}
-      <div className="relative z-10 flex min-h-[184px] flex-col justify-end p-4">
-        <div className="absolute left-4 right-4 top-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Badge tone={node.safeZone ? 'gold' : 'red'}>
+      <div className="relative z-10 flex min-h-[156px] flex-col justify-between gap-5 p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Badge tone={node.safeZone ? 'gold' : 'red'} className="shrink-0">
               {node.safeZone ? <ShieldCheck size={10} /> : <Mountain size={10} />}
               {node.safeZone ? 'Safe haven' : 'Danger zone'}
             </Badge>
-            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/60">Day {day}</span>
+            <span className="truncate text-[10px] font-bold uppercase tracking-[0.14em] text-white/65">Day {day}</span>
           </div>
           {onEditBackground && (
             <button
               type="button"
               onClick={onEditBackground}
               aria-label="Set or generate scene background"
-              className="pressable inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-black/45 px-2 text-[10px] font-semibold text-slate-200 backdrop-blur-sm hover:border-amber-200/35"
+              className="pressable inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-black/45 px-2 text-[10px] font-semibold text-slate-200 backdrop-blur-sm hover:border-amber-200/35"
             >
               <ImagePlus size={12} />{bgUrl ? 'Art' : 'Backdrop'}
             </button>
           )}
         </div>
-        {!bgUrl && <Icon size={44} strokeWidth={1} className="absolute right-5 top-12 text-white/15" />}
-        <div className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-100/70">{node.region}</div>
-        <h2 className="mt-1 font-serif text-[27px] font-semibold leading-8 tracking-[-0.025em] text-white">{node.name}</h2>
-        <p className="mt-2 line-clamp-3 font-serif text-[14px] leading-[1.55] text-slate-200/90">{node.description}</p>
+        {!bgUrl && <Icon size={40} strokeWidth={1} className="pointer-events-none absolute right-4 top-12 text-white/15" />}
+        <div className="min-w-0">
+          <div className="truncate text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-100/70">{node.region}</div>
+          <h2 className="mt-0.5 text-balance font-serif text-[23px] font-semibold leading-7 tracking-[-0.02em] text-white">{node.name}</h2>
+          <p className="mt-1.5 line-clamp-3 font-serif text-[13.5px] leading-[1.5] text-slate-200/90">{node.description}</p>
+        </div>
       </div>
       {activeArc?.currentStage && (
         <div className="relative z-10 flex items-center gap-2.5 border-t border-white/[0.08] bg-black/35 px-4 py-2.5 backdrop-blur-sm">
@@ -145,6 +147,7 @@ export function StoryFeed({
   useEffect(() => {
     const added = Math.max(0, entries.length - previousCountRef.current);
     previousCountRef.current = entries.length;
+    if (entries.length <= 1 && !llmBusy) return;
     if (nearBottomRef.current) {
       requestAnimationFrame(() => scrollToBottom(added > 0));
     } else if (added > 0) {
@@ -157,7 +160,7 @@ export function StoryFeed({
       <main
         ref={scrollRef}
         aria-label="Story timeline"
-        className="h-full overflow-y-auto overscroll-contain px-4 pb-5"
+        className="h-full overflow-y-auto overscroll-contain px-3.5 pb-4"
         onScroll={(event) => {
           const element = event.currentTarget;
           const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 90;

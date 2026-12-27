@@ -509,7 +509,7 @@ export function PartyPanel(props: DrawerProps) {
                         accentColor: '#94a3b8',
                       })
                     }
-                    className="pressable group relative h-12 w-12 shrink-0"
+                    className="pressable group relative w-[68px] shrink-0"
                   >
                     <PortraitFrame
                       entity={{
@@ -520,8 +520,8 @@ export function PartyPanel(props: DrawerProps) {
                         accentColor: '#94a3b8',
                       }}
                       overrides={state.portraitOverrides}
-                      variant="mini"
-                      className="h-12 w-12 text-sm group-hover:border-amber-200/60"
+                      variant="stage"
+                      className="no-role-pill group-hover:border-amber-200/60"
                     />
                     <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-[#171c25] text-amber-200">
                       <Camera size={11} />

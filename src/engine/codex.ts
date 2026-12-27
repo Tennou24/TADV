@@ -81,6 +81,15 @@ export function deleteCodexEntry(entries: CodexEntry[], id: string): CodexEntry[
  * Deterministic Codex lookup for volatile `<relevant_codex>` injection (used in Milestone 3).
  * Matches non-pinned entries by linked entity IDs or keywords in room / cast / recent turns.
  */
+function compareCodexCreationOrder(a: CodexEntry, b: CodexEntry): number {
+  const numA = /^codex_(\d+)$/.exec(a.id);
+  const numB = /^codex_(\d+)$/.exec(b.id);
+  if (numA && numB) {
+    return Number(numA[1]) - Number(numB[1]);
+  }
+  return a.id.localeCompare(b.id);
+}
+
 export function matchRelevantCodex(
   entries: CodexEntry[],
   context: {
@@ -106,6 +115,10 @@ export function matchRelevantCodex(
       relevant.push(entry);
     }
   }
+
+  // Keep pinned facts strictly append-only by creation ID so adding a new pinned entry never shifts BP1.
+  pinned.sort(compareCodexCreationOrder);
+  relevant.sort(compareCodexCreationOrder);
 
   return { pinned, relevant };
 }

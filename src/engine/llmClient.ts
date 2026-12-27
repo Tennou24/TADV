@@ -8,7 +8,7 @@ import {
   RequestInspectorRecord,
   TurnUsageRecord,
 } from '../types/llm';
-import { BuiltChatMessage } from './promptBuilder';
+import { BuiltChatMessage, isAnthropicModel } from './promptBuilder';
 
 export interface LlmCallResult {
   ok: boolean;
@@ -44,17 +44,19 @@ function extractUsageTelemetry(
   task: LlmTaskKind,
   estInputTokens: number,
   hasExplicitCache: boolean,
+  cacheableEstTokens = 0,
 ): TurnUsageRecord {
   const u = (json.usage ?? {}) as Record<string, unknown>;
   const promptDetails = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
   const completionDetails = (u.completion_tokens_details ?? {}) as Record<string, unknown>;
 
-  const promptTokens = Number(u.prompt_tokens ?? u.input_tokens ?? estInputTokens) || 0;
+  const hasPromptTokens = u.prompt_tokens !== undefined;
   const cachedReadTokens =
     Number(
       promptDetails.cached_tokens ??
         u.cache_read_input_tokens ??
         u.cached_tokens ??
+        u.prompt_cache_hit_tokens ??
         0,
     ) || 0;
   const cacheWriteTokens =
@@ -63,7 +65,16 @@ function extractUsageTelemetry(
         u.cache_creation_input_tokens ??
         0,
     ) || 0;
-  const freshInputTokens = Math.max(0, promptTokens - cachedReadTokens - cacheWriteTokens);
+
+  // OpenRouter/OpenAI prompt_tokens includes cached+write; Anthropic-direct input_tokens excludes them.
+  const rawInputTokens = Number(u.prompt_tokens ?? u.input_tokens ?? estInputTokens) || 0;
+  const freshInputTokens = hasPromptTokens || u.input_tokens === undefined
+    ? Math.max(0, rawInputTokens - cachedReadTokens - cacheWriteTokens)
+    : Math.max(0, rawInputTokens);
+  const promptTokens = hasPromptTokens || u.input_tokens === undefined
+    ? rawInputTokens
+    : freshInputTokens + cachedReadTokens + cacheWriteTokens;
+
   const outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
   const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0) || 0;
   const totalTokens = Number(u.total_tokens ?? promptTokens + outputTokens) || 0;
@@ -84,8 +95,9 @@ function extractUsageTelemetry(
   const hitRatePct = Math.round((cachedReadTokens / denom) * 100);
 
   let cacheFloorWarning: string | undefined;
-  if (hasExplicitCache && cachedReadTokens === 0 && promptTokens < 1024) {
-    cacheFloorWarning = `Prompt (${promptTokens} tok) is under provider cache floor (~1,024–4,096 tok) — 0 cached tokens expected.`;
+  const measuredPrefixTokens = cacheableEstTokens > 0 ? cacheableEstTokens : promptTokens;
+  if (hasExplicitCache && cachedReadTokens === 0 && cacheWriteTokens === 0 && measuredPrefixTokens < 1024) {
+    cacheFloorWarning = `Cacheable prefix (~${measuredPrefixTokens} tok) is under provider cache floor (~1,024–4,096 tok) — 0 cached tokens expected until lore/history grows.`;
   }
 
   return {
@@ -129,7 +141,10 @@ export async function callLlmChatCompletion(options: {
   blockBreakdown: BlockTelemetry[];
   prefixDiffs: PrefixHashDiff[];
   totalEstTokens: number;
+  cacheableEstTokens?: number;
   hasExplicitCacheBreakpoints: boolean;
+  useAutoCache?: boolean;
+  strictIsolated?: boolean;
   minMaxTokens?: number;
 }): Promise<LlmCallResult> {
   const {
@@ -140,7 +155,10 @@ export async function callLlmChatCompletion(options: {
     blockBreakdown,
     prefixDiffs,
     totalEstTokens,
+    cacheableEstTokens = 0,
     hasExplicitCacheBreakpoints,
+    useAutoCache = false,
+    strictIsolated,
     minMaxTokens,
   } = options;
 
@@ -212,8 +230,16 @@ export async function callLlmChatCompletion(options: {
   }
 
   if (profile.provider === 'openrouter') {
-    if (profile.openrouter.stickySessionId) {
-      payload.session_id = campaignId;
+    if (profile.openrouter.stickySessionId && campaignId.trim()) {
+      payload.session_id = campaignId.trim().slice(0, 256);
+    }
+    // In Auto mode, Anthropic uses top-level cache_control (advances automatically each turn).
+    // Gemini 2.5+, OpenAI, DeepSeek, Grok, Moonshot, Groq, and Z.AI use free implicit caching with no marker.
+    if (useAutoCache && isAnthropicModel(profile.model) && !hasExplicitCacheBreakpoints) {
+      payload.cache_control =
+        profile.openrouter.ttl === '1h'
+          ? { type: 'ephemeral', ttl: '1h' }
+          : { type: 'ephemeral' };
     }
     const orderList = profile.openrouter.providerOrder
       .split(',')
@@ -226,7 +252,8 @@ export async function callLlmChatCompletion(options: {
     if (profile.customOai.promptCacheKey) {
       payload.prompt_cache_key = `${campaignId}:${task}`;
     }
-    if (profile.customOai.includeUsage) {
+    // OpenAI-compatible servers reject stream_options on non-streaming requests.
+    if (profile.customOai.includeUsage && payload.stream === true) {
       payload.stream_options = { include_usage: true };
     }
     const cacheOpts = safeParseJsonObject(profile.customOai.cacheOptionsJson);
@@ -273,7 +300,14 @@ export async function callLlmChatCompletion(options: {
       err instanceof Error
         ? err.message
         : 'Network error (check URL or CORS; Android APK uses Capacitor native HTTP).';
-    const emptyUsage = extractUsageTelemetry({}, profile, task, totalEstTokens, hasExplicitCacheBreakpoints);
+    const emptyUsage = extractUsageTelemetry(
+      {},
+      profile,
+      task,
+      totalEstTokens,
+      hasExplicitCacheBreakpoints,
+      cacheableEstTokens,
+    );
     return {
       ok: false,
       rawText: rawBodyText,
@@ -282,6 +316,8 @@ export async function callLlmChatCompletion(options: {
       inspector: {
         id: inspectorId,
         timestamp: Date.now(),
+        campaignId,
+        strictIsolated,
         task,
         profileName: profile.name,
         model: profile.model,
@@ -303,7 +339,14 @@ export async function callLlmChatCompletion(options: {
       typeof errObj === 'string'
         ? errObj
         : errObj?.message ?? `HTTP ${status}: ${rawBodyText.slice(0, 200)}`;
-    const usage = extractUsageTelemetry(responseJson, profile, task, totalEstTokens, hasExplicitCacheBreakpoints);
+    const usage = extractUsageTelemetry(
+      responseJson,
+      profile,
+      task,
+      totalEstTokens,
+      hasExplicitCacheBreakpoints,
+      cacheableEstTokens,
+    );
     return {
       ok: false,
       rawText: rawBodyText,
@@ -312,6 +355,8 @@ export async function callLlmChatCompletion(options: {
       inspector: {
         id: inspectorId,
         timestamp: Date.now(),
+        campaignId,
+        strictIsolated,
         task,
         profileName: profile.name,
         model: profile.model,
@@ -360,6 +405,7 @@ export async function callLlmChatCompletion(options: {
     task,
     totalEstTokens,
     hasExplicitCacheBreakpoints,
+    cacheableEstTokens,
   );
 
   if (reasoningOnly) {
@@ -376,6 +422,8 @@ export async function callLlmChatCompletion(options: {
       inspector: {
         id: inspectorId,
         timestamp: Date.now(),
+        campaignId,
+        strictIsolated,
         task,
         profileName: profile.name,
         model: profile.model,
@@ -399,6 +447,8 @@ export async function callLlmChatCompletion(options: {
     inspector: {
       id: inspectorId,
       timestamp: Date.now(),
+      campaignId,
+      strictIsolated,
       task,
       profileName: profile.name,
       model: profile.model,

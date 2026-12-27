@@ -1,4 +1,4 @@
-import { Dices, Sparkles, UsersRound } from 'lucide-react';
+import { Dices, Sparkles } from 'lucide-react';
 import { cn, percent } from '../../lib/utils';
 import { Entity, PortraitRef, WorldNode } from '../../types/game';
 import { PortraitFrame } from '../PortraitFrame';
@@ -29,9 +29,8 @@ export function PartyStrip({
   onInspectAmbient,
 }: PartyStripProps) {
   return (
-    <section aria-label="Active scene characters" className="relative z-10 flex shrink-0 items-center border-b border-white/[0.07] bg-[#0e131b]/85 py-2.5 pl-4">
-      <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto pr-2">
-        <div className="flex shrink-0 items-center gap-1 pr-0.5 text-slate-600"><UsersRound size={14} /><span className="text-[9px] font-bold uppercase tracking-widest">Cast</span></div>
+    <section aria-label="Active scene characters" className="relative z-10 flex shrink-0 items-center gap-2 border-b border-white/[0.07] bg-[#0e131b]/88 px-3 py-1.5">
+      <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
         {partyIds.map((id) => {
           const entity = entities[id];
           if (!entity) return null;
@@ -42,33 +41,77 @@ export function PartyStrip({
               type="button"
               key={entity.id}
               onClick={() => onInspectEntity(entity)}
-              className={cn('pressable group relative flex w-[62px] shrink-0 flex-col items-center rounded-xl py-0.5', active && 'text-amber-200')}
+              className={cn(
+                'pressable group relative w-[64px] shrink-0 overflow-hidden rounded-xl p-[2px] transition',
+                active
+                  ? 'bg-amber-300 shadow-[0_0_16px_rgba(240,207,139,0.35)]'
+                  : entity.downed || entity.dead
+                    ? 'bg-rose-500'
+                    : 'bg-white/12 hover:bg-amber-200/45',
+              )}
               title={`Inspect ${entity.name}`}
             >
-              <div className={cn('rounded-full p-[2px] transition', active ? 'bg-amber-300 shadow-[0_0_16px_rgba(240,207,139,0.3)]' : entity.downed || entity.dead ? 'bg-rose-500' : 'bg-white/10 group-hover:bg-white/25')}>
-                <PortraitFrame entity={entity} overrides={portraitOverrides} variant="mini" className="h-9 w-9 text-xs" />
+              <div className="relative overflow-hidden rounded-[10px]">
+                <PortraitFrame
+                  entity={entity}
+                  overrides={portraitOverrides}
+                  variant="stage"
+                  className="no-role-pill rounded-[10px] border-0"
+                />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-start bg-gradient-to-t from-black/90 via-black/45 to-transparent px-1.5 pb-1 pt-4">
+                  <span className="max-w-full truncate text-[9.5px] font-bold leading-3 tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                    {entity.name.split(' ')[0]}
+                  </span>
+                  <span className="mt-1 block h-[3px] w-full overflow-hidden rounded-full bg-white/20">
+                    <span
+                      className={cn('block h-full rounded-full', hpPct < 35 ? 'bg-rose-400' : 'bg-emerald-400')}
+                      style={{ width: `${hpPct}%` }}
+                    />
+                  </span>
+                </div>
               </div>
-              <span className="mt-1 max-w-full truncate text-[9px] font-bold text-slate-300">{entity.name.split(' ')[0]}</span>
-              <span className="mt-0.5 h-0.5 w-7 overflow-hidden rounded-full bg-white/10">
-                <span className={cn('block h-full rounded-full', hpPct < 35 ? 'bg-rose-400' : 'bg-emerald-400/80')} style={{ width: `${hpPct}%` }} />
-              </span>
             </button>
           );
         })}
         {!inCombat && node?.ambientNpcs.map((npc) => {
           const entity = { id: npc.id, name: npc.name, role: 'NPC' as const, monogram: npc.name.slice(0, 1), accentColor: '#94a3b8' };
           return (
-            <button type="button" key={npc.id} onClick={() => onInspectAmbient(npc)} className="pressable group flex w-[62px] shrink-0 flex-col items-center rounded-xl py-0.5" title={`Inspect ${npc.name}`}>
-              <div className="rounded-full border border-dashed border-slate-600 p-[2px] group-hover:border-amber-200/50">
-                <PortraitFrame entity={entity} overrides={portraitOverrides} variant="mini" className="h-9 w-9 text-xs grayscale-[0.15]" />
+            <button
+              type="button"
+              key={npc.id}
+              onClick={() => onInspectAmbient(npc)}
+              className="pressable group relative w-[64px] shrink-0 overflow-hidden rounded-xl border border-dashed border-slate-500/70 p-[2px] hover:border-amber-200/60"
+              title={`Inspect ${npc.name}`}
+            >
+              <div className="relative overflow-hidden rounded-[9px]">
+                <PortraitFrame
+                  entity={entity}
+                  overrides={portraitOverrides}
+                  variant="stage"
+                  className="no-role-pill rounded-[9px] border-0"
+                />
+                <span className="pointer-events-none absolute right-1 top-1 rounded bg-black/65 px-1 py-px text-[7px] font-extrabold uppercase tracking-wider text-slate-200">
+                  NPC
+                </span>
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-1.5 pb-1 pt-3 text-left">
+                  <span className="block truncate text-[9.5px] font-semibold leading-3 tracking-tight text-slate-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                    {npc.name.split(' ').at(-1)}
+                  </span>
+                </div>
               </div>
-              <span className="mt-1 max-w-full truncate text-[9px] font-semibold text-slate-500">{npc.name.split(' ').at(-1)}</span>
-              <span className="mt-0.5 text-[8px] font-bold uppercase tracking-wider text-slate-700">NPC</span>
             </button>
           );
         })}
       </div>
-      <button type="button" onClick={onToggleAutoRoll} className={cn('pressable mr-3 flex h-10 shrink-0 items-center gap-1.5 self-center rounded-xl border px-2.5 text-[10px] font-bold', autoRoll ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300' : 'border-white/10 bg-white/[0.04] text-slate-400')} title={autoRoll ? 'Switch to interactive rolls' : 'Switch to automatic rolls'}>
+      <button
+        type="button"
+        onClick={onToggleAutoRoll}
+        className={cn(
+          'pressable flex h-[54px] w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border text-[9px] font-bold',
+          autoRoll ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300' : 'border-white/10 bg-white/[0.04] text-slate-400',
+        )}
+        title={autoRoll ? 'Switch to interactive rolls' : 'Switch to automatic rolls'}
+      >
         {autoRoll ? <Sparkles size={14} /> : <Dices size={14} />}
         {autoRoll ? 'Auto' : 'Roll'}
       </button>
