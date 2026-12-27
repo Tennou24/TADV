@@ -3,6 +3,8 @@ import { Entity, PortraitRef } from '../types/game';
 import { db, GlobalAssetRecord } from './db';
 
 const PORTRAIT_SIZE = 512;
+const BG_WIDTH = 832;
+const BG_HEIGHT = 512;
 const WEBP_QUALITY = 0.86;
 
 const assetListeners = new Set<() => void>();
@@ -50,7 +52,7 @@ export function resolvePortraitRef(
  * Works identically for Player, Companions, NPCs, and Monsters (`portraitId`).
  * Automatically revokes object URLs on unmount to avoid memory leaks.
  */
-export function usePortraitUrl(portraitId?: string): string | null {
+export function useAssetUrl(assetId?: string): string | null {
   const [url, setUrl] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
 
@@ -59,7 +61,7 @@ export function usePortraitUrl(portraitId?: string): string | null {
   }, []);
 
   useEffect(() => {
-    if (!portraitId) {
+    if (!assetId) {
       setUrl(null);
       return;
     }
@@ -68,7 +70,7 @@ export function usePortraitUrl(portraitId?: string): string | null {
     let createdUrl: string | null = null;
 
     db.assets
-      .get(portraitId)
+      .get(assetId)
       .then((rec) => {
         if (cancelled) return;
         if (!rec?.blob) {
@@ -88,12 +90,16 @@ export function usePortraitUrl(portraitId?: string): string | null {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [portraitId, version]);
+  }, [assetId, version]);
 
   return url;
 }
 
-function loadImageElement(file: File): Promise<HTMLImageElement> {
+export function usePortraitUrl(portraitId?: string): string | null {
+  return useAssetUrl(portraitId);
+}
+
+function loadImageElement(file: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const objUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -121,10 +127,10 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: numb
  * only the blob inside the global IndexedDB `assets` store.
  */
 export async function processAndSavePortrait(
-  file: File,
+  file: Blob,
   options: { fit: 'cover' | 'contain' } = { fit: 'cover' },
 ): Promise<{ assetId: string; mimeType: string; sizeBytes: number }> {
-  if (!file.type.startsWith('image/')) {
+  if (file.type && !file.type.startsWith('image/')) {
     throw new Error('Please choose an image file (PNG, JPG, WebP, or GIF).');
   }
 
@@ -183,6 +189,60 @@ export async function processAndSavePortrait(
 
 export async function listPortraitAssets(): Promise<GlobalAssetRecord[]> {
   const rows = await db.assets.where('kind').equals('portrait').toArray();
+  return rows.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function processAndSaveBackground(
+  file: Blob,
+): Promise<{ assetId: string; mimeType: string; sizeBytes: number }> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose an image file (PNG, JPG, WebP, or GIF).');
+  }
+
+  const img = await loadImageElement(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = BG_WIDTH;
+  canvas.height = BG_HEIGHT;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context is unavailable.');
+  }
+
+  ctx.clearRect(0, 0, BG_WIDTH, BG_HEIGHT);
+  const scale = Math.max(BG_WIDTH / img.naturalWidth, BG_HEIGHT / img.naturalHeight);
+  const drawW = img.naturalWidth * scale;
+  const drawH = img.naturalHeight * scale;
+  const dx = (BG_WIDTH - drawW) / 2;
+  const dy = (BG_HEIGHT - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+
+  let blob = await canvasToBlob(canvas, 'image/webp', WEBP_QUALITY);
+  let mimeType = 'image/webp';
+  if (!blob || blob.type !== 'image/webp') {
+    blob = await canvasToBlob(canvas, 'image/png', 1);
+    mimeType = 'image/png';
+  }
+  if (!blob) {
+    throw new Error('Failed to compress background image.');
+  }
+
+  const assetId = `bg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: GlobalAssetRecord = {
+    assetId,
+    kind: 'background',
+    mimeType,
+    blob,
+    createdAt: Date.now(),
+  };
+
+  await db.assets.put(record);
+  notifyAssetChange();
+  return { assetId, mimeType, sizeBytes: blob.size };
+}
+
+export async function listBackgroundAssets(): Promise<GlobalAssetRecord[]> {
+  const rows = await db.assets.where('kind').equals('background').toArray();
   return rows.sort((a, b) => b.createdAt - a.createdAt);
 }
 

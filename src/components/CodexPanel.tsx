@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CodexDraftInput, GameAction } from '../engine';
+import { CodexDraftInput, GameAction, getAllWorldNodes } from '../engine';
 import { CodexCategory, CodexEntry, CodexVisibility, GameState, WorldPack } from '../types/game';
 import { ConfirmDialog } from './ui/AppUI';
 
@@ -56,14 +56,14 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
     const party = Object.values(state.entities)
       .filter((e) => !e.isEnemy)
       .map((e) => ({ id: e.id, label: e.name }));
-    const ambients = pack.nodes.flatMap((n) => n.ambientNpcs.map((a) => ({ id: a.id, label: a.name })));
+    const ambients = getAllWorldNodes(pack, state).flatMap((n) => n.ambientNpcs.map((a) => ({ id: a.id, label: a.name })));
     const seen = new Set<string>();
     return [...party, ...ambients].filter((item) => {
       if (seen.has(item.id)) return false;
       seen.add(item.id);
       return true;
     });
-  }, [state.entities, pack.nodes]);
+  }, [state.entities, state.dynamicNodes, pack]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

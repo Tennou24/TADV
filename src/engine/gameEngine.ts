@@ -92,6 +92,7 @@ export type GameAction =
       portraitId?: string;
       fit?: 'cover' | 'contain';
     }
+  | { type: 'SET_NODE_BACKGROUND'; nodeId: string; backgroundId?: string }
   | { type: 'ADD_CODEX_ENTRY'; entry: CodexDraftInput }
   | { type: 'UPDATE_CODEX_ENTRY'; id: string; patch: Partial<CodexDraftInput> }
   | { type: 'DELETE_CODEX_ENTRY'; id: string }
@@ -138,6 +139,9 @@ export function migrateGameState(raw: Partial<GameState> & Pick<GameState, 'camp
     ...snap,
     codex: Array.isArray(snap.codex) ? snap.codex : [],
     portraitOverrides: snap.portraitOverrides && typeof snap.portraitOverrides === 'object' ? snap.portraitOverrides : {},
+    nodeBackgroundOverrides: snap.nodeBackgroundOverrides && typeof snap.nodeBackgroundOverrides === 'object' ? snap.nodeBackgroundOverrides : {},
+    gameMode: snap.gameMode ?? 'rpg',
+    worldPackId: snap.worldPackId ?? 'oakhaven_slice_v1',
     uiPrefs: {
       ...DEFAULT_UI_PREFS,
       ...(snap.uiPrefs ?? {}),
@@ -393,6 +397,23 @@ export function dispatchGameAction(
     };
   }
 
+  if (action.type === 'SET_NODE_BACKGROUND') {
+    const nextBg = { ...(state.nodeBackgroundOverrides ?? {}) };
+    if (action.backgroundId) {
+      nextBg[action.nodeId] = action.backgroundId;
+    } else {
+      delete nextBg[action.nodeId];
+    }
+    const nextDynamic = (state.dynamicNodes ?? []).map((n) =>
+      n.id === action.nodeId ? { ...n, backgroundId: action.backgroundId } : n,
+    );
+    return {
+      ...state,
+      nodeBackgroundOverrides: nextBg,
+      dynamicNodes: nextDynamic,
+    };
+  }
+
   if (action.type === 'ADD_CODEX_ENTRY') {
     const res = createCodexEntry(state.codex ?? [], action.entry, state.nextIdCounter);
     return {
@@ -482,8 +503,8 @@ export function dispatchGameAction(
     const base = stripPrevious(state);
     const arc: StoryArc = {
       id: `arc_${base.nextIdCounter}`,
-      title: action.title.trim() || 'New Frontier Arc',
-      premise: action.premise.trim() || 'An unfolding mystery around Oakhaven.',
+      title: action.title.trim() || 'New Story Arc',
+      premise: action.premise.trim() || 'An unfolding mystery in this world.',
       status: 'active',
       involvedIds: [...base.partyIds],
       completedStageSummaries: [],
@@ -491,7 +512,7 @@ export function dispatchGameAction(
       currentStage: {
         title: 'Opening Beat',
         summary: action.premise.trim() || 'The trail begins.',
-        objective: action.firstObjective.trim() || 'Gather clues around town.',
+        objective: action.firstObjective.trim() || 'Investigate the first lead.',
       },
     };
     let next: GameStateSnapshot = {
@@ -899,7 +920,7 @@ export function dispatchGameAction(
       const node = findWorldNode(pack, base, base.currentNodeId);
       const cost = node?.innCost ?? 0;
       if (!node?.safeZone || node.innCost === undefined) {
-        return withSnapshot(state, appendFeed(base, 'warning', 'No inn here — return to Oakhaven Square to rest.'), false);
+        return withSnapshot(state, appendFeed(base, 'warning', 'No resting place here — return to a safe haven to recover.'), false);
       }
       const gold = base.currencies.gold ?? 0;
       if (gold < cost) {
@@ -1369,18 +1390,21 @@ export function dispatchGameAction(
           },
         };
       }
+      const recoveryNodeId = base.startNodeId ?? pack.startNodeId;
+      const recoveryNode = findWorldNode(pack, base, recoveryNodeId);
+      const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
       const lostGold = Math.min(base.currencies.gold ?? 0, 10);
       const next = appendFeed(
         {
           ...base,
-          currentNodeId: pack.startNodeId,
+          currentNodeId: recoveryNodeId,
           combat: null,
           pendingRoll: null,
           entities,
           currencies: { ...base.currencies, gold: (base.currencies.gold ?? 0) - lostGold },
         },
         'system',
-        `Town watch carried your party back to Oakhaven Square (${lostGold}g rescue fee).`,
+        `Your party recovered back at ${recoveryNode?.name ?? 'your starting haven'}${lostGold > 0 ? ` (${lostGold}${currShort} lost)` : ''}.`,
         { pills: ['Recovered'] },
       );
       return withSnapshot(state, next, true);

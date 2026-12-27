@@ -3,6 +3,7 @@ import {
   ApiProfile,
   BlockTelemetry,
   LlmTaskKind,
+  ModelOption,
   PrefixHashDiff,
   RequestInspectorRecord,
   TurnUsageRecord,
@@ -153,8 +154,8 @@ export async function callLlmChatCompletion(options: {
     headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
   }
   if (profile.provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://tadv.local';
-    headers['X-Title'] = 'TADV World Sim';
+    headers['HTTP-Referer'] = 'https://maverick.local';
+    headers['X-Title'] = 'Maverick RP';
     if (profile.openrouter.xOpenRouterCache) {
       headers['X-OpenRouter-Cache'] = 'true';
     }
@@ -351,4 +352,111 @@ export async function callLlmChatCompletion(options: {
       usage,
     },
   };
+}
+
+/**
+ * Fetches available models from an OpenRouter or OpenAI-compatible `/models` endpoint.
+ * Uses CapacitorHttp on Android to bypass CORS and falls back cleanly on any endpoint error.
+ */
+export async function fetchAvailableModels(
+  profile: Pick<ApiProfile, 'baseUrl' | 'apiKey' | 'provider' | 'customHeadersJson'>,
+): Promise<{ ok: true; models: ModelOption[] } | { ok: false; error: string }> {
+  const base = profile.baseUrl.trim().replace(/\/+$/, '');
+  if (!base) {
+    return { ok: false, error: 'Enter a Base URL before loading models.' };
+  }
+  const trimmedBase = base.endsWith('/chat/completions')
+    ? base.slice(0, -'/chat/completions'.length)
+    : base;
+  const url = trimmedBase.endsWith('/models') ? trimmedBase : `${trimmedBase}/models`;
+
+  const customHeaders = safeParseJsonObject(profile.customHeadersJson);
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
+  };
+  if (profile.apiKey.trim()) {
+    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+  }
+  if (profile.provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://maverick.local';
+    headers['X-Title'] = 'Maverick RP';
+  }
+
+  let status = 0;
+  let dataObj: Record<string, unknown> = {};
+  let rawText = '';
+
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const nativeRes = await CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers,
+      });
+      status = nativeRes.status;
+      if (typeof nativeRes.data === 'string') {
+        rawText = nativeRes.data;
+        dataObj = safeParseJsonObject(nativeRes.data);
+      } else if (nativeRes.data && typeof nativeRes.data === 'object') {
+        dataObj = nativeRes.data as Record<string, unknown>;
+      }
+    } else {
+      const res = await fetch(url, { method: 'GET', headers });
+      status = res.status;
+      rawText = await res.text();
+      dataObj = safeParseJsonObject(rawText);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error loading model list.',
+    };
+  }
+
+  if (status < 200 || status >= 300) {
+    const errObj = dataObj.error as { message?: string } | string | undefined;
+    const msg =
+      typeof errObj === 'string'
+        ? errObj
+        : errObj?.message ?? `HTTP ${status}: ${rawText.slice(0, 160)}`;
+    return { ok: false, error: msg };
+  }
+
+  const rawList = Array.isArray(dataObj.data)
+    ? dataObj.data
+    : Array.isArray(dataObj.models)
+      ? dataObj.models
+      : [];
+
+  const models: ModelOption[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id : typeof rec.name === 'string' ? rec.name : '';
+    if (!id) continue;
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
+    const ctxRaw = rec.context_length ?? rec.max_context_length;
+    const contextLength = typeof ctxRaw === 'number' && Number.isFinite(ctxRaw) ? ctxRaw : undefined;
+
+    let pricingHint: string | undefined;
+    const pricing = rec.pricing as Record<string, unknown> | undefined;
+    if (pricing && (pricing.prompt !== undefined || pricing.completion !== undefined)) {
+      const promptPer1M = Number(pricing.prompt ?? 0) * 1_000_000;
+      const compPer1M = Number(pricing.completion ?? 0) * 1_000_000;
+      if (Number.isFinite(promptPer1M) && Number.isFinite(compPer1M)) {
+        pricingHint = promptPer1M === 0 && compPer1M === 0
+          ? 'Free'
+          : `$${promptPer1M.toFixed(2)}/$${compPer1M.toFixed(2)} /1M`;
+      }
+    }
+
+    models.push({ id, name, contextLength, pricingHint });
+  }
+
+  models.sort((a, b) => a.id.localeCompare(b.id));
+  if (models.length === 0) {
+    return { ok: false, error: 'Endpoint responded, but no models were listed.' };
+  }
+  return { ok: true, models };
 }

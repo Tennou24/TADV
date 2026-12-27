@@ -619,7 +619,7 @@ function checkCombatOutcome(
     next = appendFeed(
       next,
       'warning',
-      'Party Defeated! All companions are downed or fallen. Undo Last Turn or return to Oakhaven to recover.',
+      'Party Defeated! All companions are downed or fallen. Undo Last Turn or recover at your starting haven.',
       { pills: ['Defeat'] },
     );
     emitCombatEvent(

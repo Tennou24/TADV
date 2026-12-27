@@ -23,7 +23,12 @@ export function DrawerSheet(props: DrawerProps) {
   if (!props.tab) return null;
   const tab = props.tab;
   return (
-    <BottomSheet title={titles[tab]} subtitle={`${formatClockShort(props.state.clock)} · ${props.state.campaignName}`} onClose={props.onClose} tall>
+    <BottomSheet
+      title={titles[tab]}
+      subtitle={props.isLandingSettings ? 'Global Maverick settings' : `${formatClockShort(props.state.clock)} · ${props.state.campaignName}`}
+      onClose={props.onClose}
+      tall
+    >
       {tab === 'character' && <CharacterPanel {...props} />}
       {tab === 'party' && <PartyPanel {...props} />}
       {(tab === 'bag' || tab === 'shop') && <InventoryPanel {...props} />}

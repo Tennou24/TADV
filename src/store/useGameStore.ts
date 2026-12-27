@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultLlmSettings, resolveProfileForTask } from '../data/llmDefaults';
 import rawRuleset from '../data/mmorpg-ruleset.json';
 import rawWorldPack from '../data/mmorpg-world-pack.json';
+import {
+  createCustomWorldState,
+  createEmptyWorldDraft,
+  CustomWorldDraft,
+  resolveRulesetForState,
+  resolveWorldPackForState,
+} from '../data/sandboxWorld';
 import {
   buildCacheFirstMessages,
   buildCampaignExportZip,
   buildCompactionPrompt,
   buildDirectorBeatPrompt,
+  buildLoreOrganizerPrompt,
   buildNpcSheetGenPrompt,
+  buildProtagonistAssistPrompt,
   buildRecruitedCompanionEntity,
+  buildWorldAutocompletePrompt,
   buildWorldExpansionPrompt,
   callLlmChatCompletion,
   createInitialGameState,
@@ -20,10 +30,14 @@ import {
   formatUsagePill,
   GameAction,
   importCampaignFromZipBytes,
+  mergeWorldPatchIntoDraft,
   migrateGameState,
   parseCompactionJson,
   parseDirectorBeatJson,
   parseExpandedNodeJson,
+  parseProtagonistAssistJson,
+  parseWorldBuilderJson,
+  recalculateEntityDerived,
   repairAndValidateTurnEnvelope,
   stripPrevious,
   triggerBrowserZipDownload,
@@ -74,8 +88,6 @@ import {
 
 export const ACTIVE_RULESET: Ruleset = RulesetSchema.parse(rawRuleset);
 export const ACTIVE_WORLD_PACK: WorldPack = WorldPackSchema.parse(rawWorldPack) as WorldPack;
-
-const DEFAULT_CAMPAIGN_ID = 'camp_oakhaven_1';
 
 export type SaveStatus = 'saving' | 'saved' | 'error';
 
@@ -134,10 +146,17 @@ export function isProfileConfigured(profile: ApiProfile | undefined): boolean {
 
 export function useGameStore() {
   const [state, setState] = useState<GameState>(() =>
-    createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, { campaignId: DEFAULT_CAMPAIGN_ID }),
+    createCustomWorldState(createEmptyWorldDraft(), ACTIVE_RULESET, {
+      campaignId: 'world_placeholder',
+    }),
   );
   const stateRef = useRef<GameState>(state);
   stateRef.current = state;
+
+  const activeRuleset = useMemo(() => resolveRulesetForState(state, ACTIVE_RULESET), [state]);
+  const activePack = useMemo(() => resolveWorldPackForState(state, ACTIVE_WORLD_PACK), [state]);
+  const getLiveRuleset = useCallback((s: GameState) => resolveRulesetForState(s, ACTIVE_RULESET), []);
+  const getLivePack = useCallback((s: GameState) => resolveWorldPackForState(s, ACTIVE_WORLD_PACK), []);
 
   const [llmSettings, setLlmSettings] = useState<LlmGlobalSettings>(() =>
     createDefaultLlmSettings(),
@@ -310,7 +329,7 @@ export function useGameStore() {
     };
   }, []);
 
-  // Hydrate the active campaign and global data. StrictMode's discarded effect cannot commit.
+  // Hydrate global settings and saved Worlds. Always greet the user on the Landing Page.
   useEffect(() => {
     let active = true;
     Promise.all([
@@ -320,7 +339,7 @@ export function useGameStore() {
       loadRollingBackups(),
       listSavedCampaignCopies(),
     ])
-      .then(([storedActiveId, loadedLlm, loadedLogs, loadedBackups, loadedCopies]) => {
+      .then(([_storedActiveId, loadedLlm, loadedLogs, loadedBackups, loadedCopies]) => {
         if (!active) return;
 
         llmSettingsRef.current = loadedLlm;
@@ -330,29 +349,10 @@ export function useGameStore() {
         setRollingBackups(loadedBackups);
         commitSavedCopies(loadedCopies);
 
-        const recordsById = new Map(loadedCopies.map((copy) => [copy.campaignId, copy]));
-        const preferredIds = [
-          ...(typeof storedActiveId === 'string' && storedActiveId ? [storedActiveId] : []),
-          DEFAULT_CAMPAIGN_ID,
-          ...loadedCopies.map((copy) => copy.campaignId),
-        ];
-        let selected: GameState | null = null;
-        for (const campaignId of new Set(preferredIds)) {
-          const record = recordsById.get(campaignId);
-          if (!record) continue;
-          selected = migrateLoadedCampaign(record.state, record.campaignId);
-          if (selected) break;
-        }
-
-        if (selected) {
-          // Persist the fallback choice too, so the next launch has a valid active ID.
-          void activateCampaign(selected);
-        } else {
-          activeCampaignIdRef.current = null;
-          showWelcomeRef.current = true;
-          setActiveCampaignId(null);
-          setShowWelcome(true);
-        }
+        activeCampaignIdRef.current = null;
+        showWelcomeRef.current = true;
+        setActiveCampaignId(null);
+        setShowWelcome(true);
         hydratedRef.current = true;
         setHydrated(true);
       })
@@ -369,7 +369,7 @@ export function useGameStore() {
     return () => {
       active = false;
     };
-  }, [activateCampaign, commitSavedCopies]);
+  }, [commitSavedCopies]);
 
   // Persist committed campaign state and report the actual IndexedDB result.
   useEffect(() => {
@@ -486,8 +486,8 @@ export function useGameStore() {
     const { state: next, events } = dispatchGameActionWithEvents(
       prev,
       action,
-      ACTIVE_RULESET,
-      ACTIVE_WORLD_PACK,
+      getLiveRuleset(prev),
+      getLivePack(prev),
     );
 
     if (next.combat) {
@@ -521,7 +521,7 @@ export function useGameStore() {
     if (events.length > 0) {
       setAnimQueue((q) => [...q, ...events]);
     }
-  }, [invalidatePendingSaveStatus, persistActiveCampaignId]);
+  }, [getLivePack, getLiveRuleset, invalidatePendingSaveStatus, persistActiveCampaignId]);
 
   const sendLlmTurn = useCallback(
     async (
@@ -535,11 +535,15 @@ export function useGameStore() {
       const settings = llmSettingsRef.current;
       const mainProfile = resolveProfileForTask(settings, 'main_rp');
 
-      // Fall back cleanly to offline speech bubble if no provider is configured
+      // Surface an actionable notice instead of silently swallowing input when no AI profile is ready.
       if (!isProfileConfigured(mainProfile)) {
-        if (!options?.skipPlayerEcho && cleaned) {
-          dispatch({ type: 'SEND_FREEFORM_MESSAGE', text: cleaned, targetId });
-        }
+        setLlmFailure({
+          id: `fail_cfg_${Date.now()}`,
+          userMessage: cleaned,
+          targetId,
+          rawOutput: '',
+          errorMessage: 'No AI Narrator is configured yet. Open Settings → Narrator to connect OpenRouter or a custom endpoint.',
+        });
         return;
       }
 
@@ -551,6 +555,8 @@ export function useGameStore() {
       setLlmBusy(true);
       try {
         let parsedOpsSummary: string | undefined;
+        const liveRuleset = getLiveRuleset(stateRef.current);
+        const livePack = getLivePack(stateRef.current);
 
         // Optional Dedicated Fast Parser First (Parser -> Engine -> Narrator)
         if (settings.dedicatedFastParserFirst && !options?.rollResultText) {
@@ -559,8 +565,8 @@ export function useGameStore() {
           const parserPrompt = buildCacheFirstMessages({
             task: 'intent_parser',
             state: stateRef.current,
-            ruleset: ACTIVE_RULESET,
-            pack: ACTIVE_WORLD_PACK,
+            ruleset: liveRuleset,
+            pack: livePack,
             settings,
             profile: parserProfile,
             userMessage: cleaned,
@@ -595,8 +601,8 @@ export function useGameStore() {
         const mainPrompt = buildCacheFirstMessages({
           task: 'main_rp',
           state: stateRef.current,
-          ruleset: ACTIVE_RULESET,
-          pack: ACTIVE_WORLD_PACK,
+          ruleset: liveRuleset,
+          pack: livePack,
           settings,
           profile: mainProfile,
           userMessage: cleaned,
@@ -675,8 +681,8 @@ export function useGameStore() {
               const isoPrompt = buildCacheFirstMessages({
                 task: 'main_rp',
                 state: stateRef.current,
-                ruleset: ACTIVE_RULESET,
-                pack: ACTIVE_WORLD_PACK,
+                ruleset: liveRuleset,
+                pack: livePack,
                 settings,
                 profile: mainProfile,
                 userMessage: `React ONLY in character as ${seg.speaker ?? seg.speakerId} to this beat: "${seg.text}" (Player said: "${cleaned}"). Return 1 speech segment only.`,
@@ -755,7 +761,7 @@ export function useGameStore() {
         setLlmBusy(false);
       }
     },
-    [dispatch, recordInspector, updateLlmSettings],
+    [dispatch, getLivePack, getLiveRuleset, recordInspector, updateLlmSettings],
   );
 
   // Override roll resolution so `llm_check` automatically feeds immutable result back to LLM
@@ -822,9 +828,119 @@ export function useGameStore() {
       });
       recordInspector(res.inspector);
       if (!res.ok) return { ok: false, message: res.error ?? 'Connection failed.' };
-      return { ok: true, message: `Connected! ${formatUsagePill(res.usage)}` };
+      const validated = repairAndValidateTurnEnvelope(res.rawText);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          message: `HTTP 200 received, but response was not valid Maverick RP JSON: ${validated.error}`,
+        };
+      }
+      return { ok: true, message: `Connected & verified JSON! ${formatUsagePill(res.usage)}` };
     },
     [recordInspector],
+  );
+
+  const runWorldBuilderAi = useCallback(
+    async (params: {
+      mode: 'organize' | 'autocomplete';
+      inputText: string;
+      draft: CustomWorldDraft;
+      focus?: 'all' | 'overview' | 'lore' | 'races_classes' | 'people' | 'mechanics';
+    }): Promise<{ ok: true; draft: CustomWorldDraft; summary: string[] } | { ok: false; error: string }> => {
+      const settings = llmSettingsRef.current;
+      const profile = resolveProfileForTask(settings, 'world_builder');
+      if (!isProfileConfigured(profile)) {
+        return {
+          ok: false,
+          error: 'No AI profile configured yet. Open Settings → Narrator to add your API key & model first.',
+        };
+      }
+      const prompt =
+        params.mode === 'organize'
+          ? buildLoreOrganizerPrompt(params.inputText, params.draft)
+          : buildWorldAutocompletePrompt(params.inputText, params.draft, params.focus ?? 'all');
+
+      setLlmBusy(true);
+      try {
+        const res = await callLlmChatCompletion({
+          profile,
+          task: 'world_builder',
+          campaignId: 'world_studio_draft',
+          messages: [
+            { role: 'system', content: 'You are Maverick World Studio AI. Return STRICT JSON ONLY matching the requested schema.' },
+            { role: 'user', content: prompt },
+          ],
+          blockBreakdown: [],
+          prefixDiffs: [],
+          totalEstTokens: Math.ceil(prompt.length / 4),
+          hasExplicitCacheBreakpoints: false,
+        });
+        recordInspector(res.inspector);
+        if (!res.ok) {
+          return { ok: false, error: res.error ?? 'AI World Builder request failed.' };
+        }
+        updateLlmSettings((prev) => ({
+          ...prev,
+          allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+        }));
+        const parsed = parseWorldBuilderJson(res.rawText);
+        if (!parsed.ok) return { ok: false, error: parsed.error };
+        const merged = mergeWorldPatchIntoDraft(
+          params.draft,
+          parsed.patch,
+          params.mode === 'organize' ? 'overwrite_present' : 'fill_empty',
+        );
+        return { ok: true, draft: merged.draft, summary: merged.summary };
+      } finally {
+        setLlmBusy(false);
+      }
+    },
+    [recordInspector, updateLlmSettings],
+  );
+
+  const runProtagonistAssistAi = useCallback(
+    async (
+      draft: CustomWorldDraft,
+      hint: string,
+    ): Promise<{ ok: true; patch: Partial<CustomWorldDraft['protagonist']> } | { ok: false; error: string }> => {
+      const settings = llmSettingsRef.current;
+      const profile = resolveProfileForTask(settings, 'world_builder');
+      if (!isProfileConfigured(profile)) {
+        return {
+          ok: false,
+          error: 'No AI profile configured yet. Open Settings → Narrator to connect an endpoint first.',
+        };
+      }
+      const prompt = buildProtagonistAssistPrompt(draft, hint);
+      setLlmBusy(true);
+      try {
+        const res = await callLlmChatCompletion({
+          profile,
+          task: 'world_builder',
+          campaignId: 'world_studio_draft',
+          messages: [
+            { role: 'system', content: 'Return STRICT JSON ONLY for a character sheet profile.' },
+            { role: 'user', content: prompt },
+          ],
+          blockBreakdown: [],
+          prefixDiffs: [],
+          totalEstTokens: Math.ceil(prompt.length / 4),
+          hasExplicitCacheBreakpoints: false,
+        });
+        recordInspector(res.inspector);
+        if (!res.ok) return { ok: false, error: res.error ?? 'Protagonist assist failed.' };
+        updateLlmSettings((prev) => ({
+          ...prev,
+          allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+        }));
+        const parsed = parseProtagonistAssistJson(res.rawText);
+        if (!parsed.ok) return { ok: false, error: parsed.error };
+        return { ok: true, patch: parsed.data };
+      } finally {
+        setLlmBusy(false);
+      }
+    },
+    [recordInspector, updateLlmSettings],
   );
 
   const refreshBackups = useCallback(async () => {
@@ -867,7 +983,8 @@ export function useGameStore() {
     async (mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
       const pending = pendingExpansion;
       if (!pending) return { ok: false, message: 'No uncharted exit selected.' };
-      const fromNode = findWorldNode(ACTIVE_WORLD_PACK, stateRef.current, pending.fromNodeId);
+      const livePack = getLivePack(stateRef.current);
+      const fromNode = findWorldNode(livePack, stateRef.current, pending.fromNodeId);
       if (!fromNode) return { ok: false, message: 'Origin room not found.' };
 
       const profile = resolveProfileForTask(llmSettingsRef.current, 'world_expansion');
@@ -880,7 +997,7 @@ export function useGameStore() {
             targetNodeId: pending.toNodeId,
             exitLabel: pending.label,
             rumorHook: pending.rumorHook,
-            pack: ACTIVE_WORLD_PACK,
+            pack: livePack,
           });
           const res = await callLlmChatCompletion({
             profile,
@@ -901,7 +1018,7 @@ export function useGameStore() {
             fromNode,
             targetNodeId: pending.toNodeId,
             exitLabel: pending.label,
-            pack: ACTIVE_WORLD_PACK,
+            pack: livePack,
           });
           if (!parsed.ok) return { ok: false, message: parsed.error };
           expandedNode = parsed.node;
@@ -918,7 +1035,7 @@ export function useGameStore() {
           targetNodeId: pending.toNodeId,
           exitLabel: pending.label,
           rumorHook: pending.rumorHook,
-          pack: ACTIVE_WORLD_PACK,
+          pack: livePack,
         });
       }
 
@@ -932,7 +1049,7 @@ export function useGameStore() {
       setPendingExpansion(null);
       return { ok: true, message: `Discovered ${expandedNode.name}!` };
     },
-    [dispatch, pendingExpansion, recordInspector, recordRollingSnapshot, updateLlmSettings],
+    [dispatch, getLivePack, pendingExpansion, recordInspector, recordRollingSnapshot, updateLlmSettings],
   );
 
   const advanceStoryArc = useCallback(
@@ -1048,8 +1165,8 @@ export function useGameStore() {
         concept: params.concept,
         schema,
         rawJson,
-        ruleset: ACTIVE_RULESET,
-        pack: ACTIVE_WORLD_PACK,
+        ruleset: getLiveRuleset(stateRef.current),
+        pack: getLivePack(stateRef.current),
         level: player?.level ?? 1,
         currentNodeId: stateRef.current.currentNodeId,
       });
@@ -1057,7 +1174,7 @@ export function useGameStore() {
       dispatch({ type: 'RECRUIT_COMPANION', entity, addToParty: params.addToParty });
       return { ok: true, message: `Recruited ${entity.name} (${entity.role})!` };
     },
-    [dispatch, recordInspector, updateLlmSettings],
+    [dispatch, getLivePack, getLiveRuleset, recordInspector, updateLlmSettings],
   );
 
   const generateCompactionDraft = useCallback(
@@ -1122,48 +1239,34 @@ export function useGameStore() {
     [dispatch, recordRollingSnapshot],
   );
 
-  const startCampaign = useCallback(
-    async (options: StartCampaignOptions): Promise<void> => {
+  const returnToLanding = useCallback(() => {
+    invalidatePendingSaveStatus();
+    activeCampaignIdRef.current = null;
+    showWelcomeRef.current = true;
+    clearTransientCampaignState();
+    setActiveCampaignId(null);
+    setShowWelcome(true);
+    void refreshCampaignList();
+  }, [clearTransientCampaignState, invalidatePendingSaveStatus, refreshCampaignList]);
+
+  const createCustomWorld = useCallback(
+    async (draft: CustomWorldDraft): Promise<void> => {
       if (!hydratedRef.current) return;
       const transitionId = ++campaignTransitionRef.current;
       const knownIds = new Set(savedCopiesRef.current.map((copy) => copy.campaignId));
       if (activeCampaignIdRef.current) knownIds.add(activeCampaignIdRef.current);
 
-      let campaignId = DEFAULT_CAMPAIGN_ID;
-      if (savedCopiesRef.current.length > 0 || knownIds.has(DEFAULT_CAMPAIGN_ID)) {
-        let timestamp = Date.now();
-        campaignId = `camp_${timestamp}`;
-        while (knownIds.has(campaignId)) {
-          timestamp += 1;
-          campaignId = `camp_${timestamp}`;
-        }
+      let timestamp = Date.now();
+      let campaignId = `world_${timestamp}`;
+      while (knownIds.has(campaignId)) {
+        timestamp += 1;
+        campaignId = `world_${timestamp}`;
       }
 
-      const campaignName = options.campaignName.trim() || ACTIVE_WORLD_PACK.name;
-      let next = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
+      const next = createCustomWorldState(draft, ACTIVE_RULESET, {
         campaignId,
-        campaignName,
-        seed: Date.now(),
+        seed: timestamp,
       });
-      next = { ...next, playMode: options.playMode };
-
-      const heroName = options.heroName?.trim();
-      if (heroName) {
-        const player = Object.values(next.entities).find((entity) => entity.isPlayer);
-        if (player) {
-          next = {
-            ...next,
-            entities: {
-              ...next.entities,
-              [player.id]: {
-                ...player,
-                name: heroName,
-                monogram: heroName.slice(0, 1).toUpperCase(),
-              },
-            },
-          };
-        }
-      }
 
       const activeIdWrite = activateCampaign(next);
       upsertCampaignCopy(next);
@@ -1173,6 +1276,16 @@ export function useGameStore() {
       }
     },
     [activateCampaign, refreshCampaignList, upsertCampaignCopy, writeCampaignState],
+  );
+
+  const startCampaign = useCallback(
+    async (options: StartCampaignOptions): Promise<void> => {
+      const draft = createEmptyWorldDraft();
+      draft.worldName = options.campaignName.trim() || 'Untitled World';
+      draft.protagonist.name = options.heroName?.trim() || 'Traveler';
+      await createCustomWorld(draft);
+    },
+    [createCustomWorld],
   );
 
   const switchCampaign = useCallback(
@@ -1223,18 +1336,63 @@ export function useGameStore() {
     if (!hydratedRef.current || showWelcomeRef.current || !campaignId) return;
     const transitionId = ++campaignTransitionRef.current;
     const current = stateRef.current;
-    const next = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
-      campaignId,
-      campaignName: current.campaignName,
-      seed: Date.now(),
-    });
+    const startNodeId = current.startNodeId ?? current.dynamicNodes[0]?.id ?? current.currentNodeId;
+    const startNode = current.dynamicNodes.find((n) => n.id === startNodeId) ?? current.dynamicNodes[0];
+
+    let next: GameState;
+    if (current.worldConfig || current.worldPackId === 'sandbox_v1') {
+      const liveRuleset = getLiveRuleset(current);
+      const livePack = getLivePack(current);
+      const resetEntities: Record<string, Entity> = {};
+      for (const [id, ent] of Object.entries(current.entities)) {
+        resetEntities[id] = recalculateEntityDerived(
+          {
+            ...ent,
+            level: 1,
+            xp: 0,
+            cooldowns: {},
+            statuses: [],
+            downed: false,
+            dead: false,
+            deathSaves: { successes: 0, failures: 0 },
+            memoryNotes: [],
+          },
+          liveRuleset,
+          livePack,
+          { fillPools: true },
+        );
+      }
+      next = {
+        ...current,
+        turnCount: 0,
+        currentNodeId: startNodeId,
+        visitedNodeIds: [startNodeId],
+        dialogueFlags: [],
+        clock: { day: 1, hour: 9, minute: 0, totalMinutes: 540, totalRounds: 0, lastRefreshDay: 1 },
+        entities: resetEntities,
+        combat: null,
+        pendingRoll: null,
+        chapterSummaries: [],
+        dynamicNodes: startNode ? [startNode] : current.dynamicNodes.slice(0, 1),
+        resolvedExitTargets: [],
+        storyArcs: [],
+        feed: current.feed.slice(0, 1),
+        previousState: null,
+      };
+    } else {
+      next = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
+        campaignId,
+        campaignName: current.campaignName,
+        seed: Date.now(),
+      });
+    }
     const activeIdWrite = activateCampaign(next);
     upsertCampaignCopy(next);
     await Promise.all([activeIdWrite, writeCampaignState(next)]);
     if (mountedRef.current && transitionId === campaignTransitionRef.current) {
       await refreshCampaignList();
     }
-  }, [activateCampaign, refreshCampaignList, upsertCampaignCopy, writeCampaignState]);
+  }, [activateCampaign, getLivePack, getLiveRuleset, refreshCampaignList, upsertCampaignCopy, writeCampaignState]);
 
   const deleteCampaign = useCallback(
     async (campaignId: string): Promise<void> => {
@@ -1291,8 +1449,8 @@ export function useGameStore() {
       }
 
       invalidatePendingSaveStatus();
-      const empty = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
-        campaignId: DEFAULT_CAMPAIGN_ID,
+      const empty = createCustomWorldState(createEmptyWorldDraft(), ACTIVE_RULESET, {
+        campaignId: 'world_placeholder',
       });
       activeCampaignIdRef.current = null;
       showWelcomeRef.current = true;
@@ -1319,7 +1477,7 @@ export function useGameStore() {
     async (options: { includeProfiles: boolean; stripApiKeys: boolean }): Promise<string> => {
       const { bytes, filename, portraitCount } = await buildCampaignExportZip({
         state: stateRef.current,
-        ruleset: ACTIVE_RULESET,
+        ruleset: getLiveRuleset(stateRef.current),
         llmSettings: llmSettingsRef.current,
         includeProfiles: options.includeProfiles,
         stripApiKeys: options.stripApiKeys,
@@ -1414,8 +1572,8 @@ export function useGameStore() {
     showWelcome,
     activeCampaignId,
     saveStatus,
-    ruleset: ACTIVE_RULESET,
-    pack: ACTIVE_WORLD_PACK,
+    ruleset: activeRuleset,
+    pack: activePack,
     dispatch,
     resolvePendingRoll,
     activeEvent,
@@ -1437,6 +1595,8 @@ export function useGameStore() {
     retryFailedLlmTurn,
     applyRawEditedLlmTurn,
     testLlmProfile,
+    runWorldBuilderAi,
+    runProtagonistAssistAi,
     pendingExpansion,
     setPendingExpansion,
     requestOrExpandExit,
@@ -1452,6 +1612,8 @@ export function useGameStore() {
     rollingBackups,
     campaigns: savedCopies,
     savedCopies,
+    returnToLanding,
+    createCustomWorld,
     startCampaign,
     switchCampaign,
     deleteCampaign,

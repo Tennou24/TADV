@@ -3,9 +3,26 @@ import {
   EMPTY_USAGE_TOTALS,
   LlmGlobalSettings,
   LlmTaskKind,
+  NovelAiSettings,
   NpcSheetFieldDef,
   PromptBlock,
 } from '../types/llm';
+
+export const DEFAULT_NOVELAI_SETTINGS: NovelAiSettings = {
+  enabled: false,
+  apiKey: '',
+  baseUrl: 'https://image.novelai.net',
+  model: 'nai-diffusion-4-5-full',
+  defaultPositiveTags: 'masterpiece, best quality, very aesthetic, detailed',
+  defaultNegativePrompt: 'lowres, bad anatomy, bad hands, text, error, watermark, blurry, worst quality, low quality',
+  steps: 23,
+  scale: 5.5,
+  sampler: 'k_euler_ancestral',
+  portraitWidth: 832,
+  portraitHeight: 1216,
+  backgroundWidth: 1216,
+  backgroundHeight: 832,
+};
 
 export const AVAILABLE_TEMPLATE_VARS: { token: string; label: string }[] = [
   { token: '{{ruleset_summary}}', label: 'Ruleset' },
@@ -86,13 +103,13 @@ export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
     cacheable: true,
     enabled: true,
     content: [
-      'You are the Game Master and narrator for a deterministic hybrid tabletop/MMORPG world simulation.',
+      'You are the Game Master and narrator for Maverick, a deterministic hybrid tabletop/world-sim roleplay engine.',
       'Code owns hard math, dice, HP/MP, inventory, quests, and combat state. Never invent impossible loot or ignore rules.',
       'Return STRICT JSON ONLY matching this contract (no markdown prose outside JSON):',
       '{',
       '  "segments": [',
       '    { "type": "narration", "text": "..." },',
-      '    { "type": "speech", "speaker": "Garrick", "speakerId": "npc_garrick", "role": "Tank", "emotion": "dry", "text": "..." }',
+      '    { "type": "speech", "speaker": "Character Name", "speakerId": "npc_id", "role": "Support", "emotion": "calm", "text": "..." }',
       '  ],',
       '  "engine_ops": [',
       '    // Optional allowed ops: travel, start_encounter, attack, skill, guard, move, flee, use_item, talk_ambient, accept_bounty, ad_hoc_action, grant_affinity, add_npc_memory, adjust_hp, adjust_mp',
@@ -218,6 +235,7 @@ export function createDefaultPromptBlocksByTask(): Record<LlmTaskKind, PromptBlo
     director_beat: createStubTaskBlocks('Director Beat'),
     npc_sheet_gen: createStubTaskBlocks('NPC Sheet Gen'),
     world_expansion: createStubTaskBlocks('World Expansion'),
+    world_builder: createStubTaskBlocks('World Builder'),
     compaction: createStubTaskBlocks('Compaction'),
   };
 }
@@ -309,6 +327,7 @@ export function createDefaultLlmSettings(): LlmGlobalSettings {
       director_beat: mainId,
       npc_sheet_gen: mainId,
       world_expansion: mainId,
+      world_builder: mainId,
       compaction: mainId,
     },
     dedicatedFastParserFirst: false,
@@ -318,6 +337,7 @@ export function createDefaultLlmSettings(): LlmGlobalSettings {
     rollingAutoBackupEnabled: true,
     promptBlocksByTask: createDefaultPromptBlocksByTask(),
     npcSheetSchema: DEFAULT_NPC_SHEET_SCHEMA.map((f) => ({ ...f })),
+    novelAi: { ...DEFAULT_NOVELAI_SETTINGS },
     allTimeUsage: { ...EMPTY_USAGE_TOTALS },
   };
 }

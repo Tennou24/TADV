@@ -38,18 +38,40 @@ export function ExpansionDialog({ pending, busy, message, onClose, onExpand }: {
   );
 }
 
-export function LlmFailureCard({ failure, canUndo, onDismiss, onRetry, onApplyRaw, onUndo }: { failure: PendingLlmFailure; canUndo: boolean; onDismiss: () => void; onRetry: () => void; onApplyRaw: (raw: string) => void; onUndo: () => void }) {
+export function LlmFailureCard({
+  failure,
+  canUndo,
+  onDismiss,
+  onRetry,
+  onApplyRaw,
+  onUndo,
+  onOpenSettings,
+}: {
+  failure: PendingLlmFailure;
+  canUndo: boolean;
+  onDismiss: () => void;
+  onRetry: () => void;
+  onApplyRaw: (raw: string) => void;
+  onUndo: () => void;
+  onOpenSettings?: () => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState(failure.rawOutput);
+  const isConfigError = !failure.rawOutput && failure.errorMessage.toLowerCase().includes('configured');
   return (
     <section className="dialog-enter mx-3 mb-2 shrink-0 rounded-2xl border border-amber-300/25 bg-[#211b14]/95 p-3.5 shadow-xl">
-      <div className="flex items-start gap-2.5"><AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-200" /><div className="min-w-0 flex-1"><h3 className="text-xs font-bold text-amber-100">The narrator’s response needs attention</h3><p className="mt-1 text-[10px] leading-4 text-amber-100/55">{failure.errorMessage}</p></div><button type="button" onClick={onDismiss} className="text-[10px] font-semibold text-slate-500">Dismiss</button></div>
-      {editing ? <textarea value={raw} onChange={(event) => setRaw(event.target.value)} rows={5} className="mt-3 w-full resize-none rounded-xl border border-amber-200/15 bg-black/30 p-2.5 font-mono text-[10px] leading-4 text-slate-300 focus:outline-none" /> : failure.rawOutput ? <pre className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap rounded-xl bg-black/25 p-2.5 font-mono text-[9px] leading-4 text-slate-500">{failure.rawOutput}</pre> : null}
-      <div className="mt-3 flex flex-wrap gap-2"><ActionButton variant="primary" onClick={onRetry}><RotateCcw size={13} />Retry</ActionButton>{editing ? <ActionButton onClick={() => onApplyRaw(raw)}><Edit3 size={13} />Apply edited JSON</ActionButton> : <ActionButton onClick={() => setEditing(true)}><Edit3 size={13} />Edit raw</ActionButton>}{canUndo && <ActionButton variant="danger" onClick={onUndo}>Undo turn</ActionButton>}</div>
+      <div className="flex items-start gap-2.5"><AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-200" /><div className="min-w-0 flex-1"><h3 className="text-xs font-bold text-amber-100">{isConfigError ? 'AI Narrator not connected' : 'The narrator’s response needs attention'}</h3><p className="mt-1 text-[11px] leading-4 text-amber-100/70">{failure.errorMessage}</p></div><button type="button" onClick={onDismiss} className="text-[11px] font-semibold text-slate-400">Dismiss</button></div>
+      {editing ? <textarea value={raw} onChange={(event) => setRaw(event.target.value)} rows={5} className="mt-3 w-full resize-none rounded-xl border border-amber-200/15 bg-black/30 p-2.5 font-mono text-[11px] leading-4 text-slate-300 focus:outline-none" /> : failure.rawOutput ? <pre className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap rounded-xl bg-black/25 p-2.5 font-mono text-[10px] leading-4 text-slate-400">{failure.rawOutput}</pre> : null}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {isConfigError && onOpenSettings && <ActionButton variant="primary" onClick={onOpenSettings}>Open Narrator Settings</ActionButton>}
+        <ActionButton variant={isConfigError ? 'secondary' : 'primary'} onClick={onRetry}><RotateCcw size={13} />Retry</ActionButton>
+        {!isConfigError && (editing ? <ActionButton onClick={() => onApplyRaw(raw)}><Edit3 size={13} />Apply edited JSON</ActionButton> : <ActionButton onClick={() => setEditing(true)}><Edit3 size={13} />Edit raw</ActionButton>)}
+        {canUndo && <ActionButton variant="danger" onClick={onUndo}>Undo turn</ActionButton>}
+      </div>
     </section>
   );
 }
 
 export function DefeatBanner({ onRecover }: { onRecover: () => void }) {
-  return <div className="mx-3 mb-2 flex shrink-0 items-center gap-3 rounded-2xl border border-rose-300/20 bg-rose-400/[0.07] p-3"><div className="min-w-0 flex-1"><div className="text-xs font-bold text-rose-100">Your party has fallen</div><div className="mt-0.5 text-[10px] text-rose-100/50">Recover in town for 10 gold, or undo the last turn.</div></div><ActionButton variant="danger" onClick={onRecover}>Return to town</ActionButton></div>;
+  return <div className="mx-3 mb-2 flex shrink-0 items-center gap-3 rounded-2xl border border-rose-300/20 bg-rose-400/[0.07] p-3"><div className="min-w-0 flex-1"><div className="text-xs font-bold text-rose-100">Your party has fallen</div><div className="mt-0.5 text-[11px] text-rose-100/60">Recover at your starting haven, or undo the last turn.</div></div><ActionButton variant="danger" onClick={onRecover}>Recover</ActionButton></div>;
 }

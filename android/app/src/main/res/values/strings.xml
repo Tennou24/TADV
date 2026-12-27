@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">TADV</string>
-    <string name="title_activity_main">TADV</string>
+    <string name="app_name">Maverick</string>
+    <string name="title_activity_main">Maverick</string>
     <string name="package_name">com.tadv.worldsim</string>
     <string name="custom_url_scheme">com.tadv.worldsim</string>
 </resources>

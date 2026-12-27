@@ -760,7 +760,7 @@ export function BattleStage({
             <div className="w-full max-w-sm rounded-3xl border border-rose-400/60 bg-slate-950/95 p-5 text-center shadow-2xl anim-stage-in">
               <div className="text-2xl font-black tracking-wide text-rose-400">DEFEAT</div>
               <div className="mt-1 text-xs text-slate-300">
-                Your party has fallen. Recover in Oakhaven or undo the last turn.
+                Your party has fallen. Recover at your starting haven or undo the last turn.
               </div>
               <div className="mt-4 flex gap-2">
                 {state.previousState && (

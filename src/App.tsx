@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { BackgroundPickerModal, BackgroundTargetInfo } from './components/BackgroundPickerModal';
 import { BattleStage } from './components/BattleStage';
-import { CampaignManager, CampaignSetup, LoadingScreen, WelcomeScreen } from './components/campaign/CampaignScreens';
+import { CampaignManager, LandingScreen, LoadingScreen } from './components/campaign/CampaignScreens';
+import { hasSavedWorldDraft, WorldCreationStudio } from './components/campaign/WorldCreationStudio';
 import { CompactionModal } from './components/CompactionModal';
 import { CombatActionBar } from './components/composer/CombatActionBar';
 import { ContextActions } from './components/composer/ContextActions';
@@ -28,7 +30,7 @@ import {
   isPlayerTurn,
 } from './engine';
 import { isProfileConfigured, useGameStore } from './store/useGameStore';
-import { Entity, FeedEntry, NodeExit, PlayMode } from './types/game';
+import { Entity, FeedEntry, NodeExit } from './types/game';
 import { RequestInspectorRecord } from './types/llm';
 
 interface InspectedAmbient {
@@ -87,6 +89,8 @@ export function App() {
     retryFailedLlmTurn,
     applyRawEditedLlmTurn,
     testLlmProfile,
+    runWorldBuilderAi,
+    runProtagonistAssistAi,
     pendingExpansion,
     setPendingExpansion,
     requestOrExpandExit,
@@ -103,12 +107,14 @@ export function App() {
     savedCopies,
     saveManualCopy,
     restoreBackupSnapshot,
-    startCampaign,
+    returnToLanding,
+    createCustomWorld,
     switchCampaign,
     deleteCampaign,
     resetCurrentCampaign,
   } = useGameStore();
 
+  const [studioMode, setStudioMode] = useState<'new' | 'resume' | null>(null);
   const [drawer, setDrawer] = useState<DrawerTab>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [campaignOpen, setCampaignOpen] = useState(false);
@@ -117,10 +123,11 @@ export function App() {
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [chatTargetId, setChatTargetId] = useState('all');
   const [portraitTarget, setPortraitTarget] = useState<PortraitTargetInfo | null>(null);
+  const [bgTarget, setBgTarget] = useState<BackgroundTargetInfo | null>(null);
   const [inspectedAmbient, setInspectedAmbient] = useState<InspectedAmbient | null>(null);
   const [codexPrefill, setCodexPrefill] = useState<CodexDraftInput | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(initialTextScale);
-  const [reduceMotion, setReduceMotion] = useState(initialReduceMotion);
+  const [reduceMotion, setReduceMotion] = useState<boolean>(initialReduceMotion);
 
   const mainProfile = resolveProfileForTask(llmSettings, 'main_rp');
   const llmReady = isProfileConfigured(mainProfile);
@@ -130,7 +137,7 @@ export function App() {
   const allNodes = useMemo(() => getAllWorldNodes(pack, state), [pack, state.dynamicNodes, state.resolvedExitTargets]);
   const node = findWorldNode(pack, state, state.currentNodeId);
   const player = state.partyIds.map((id) => state.entities[id]).find((entity) => entity?.isPlayer);
-  const livingEnemies = useMemo(() => state.combat ? Object.values(state.combat.enemies).filter((enemy) => !enemy.dead) : [], [state.combat]);
+  const livingEnemies = useMemo(() => (state.combat ? Object.values(state.combat.enemies).filter((enemy) => !enemy.dead) : []), [state.combat]);
   const activeTargetId = selectedTargetId && livingEnemies.some((enemy) => enemy.id === selectedTargetId) ? selectedTargetId : livingEnemies[0]?.id ?? null;
   const activeTurnId = getCurrentTurnEntityId(state);
   const playerCanAct = Boolean(state.combat?.active && isPlayerTurn(state) && !state.pendingRoll && !isPlayingAnim);
@@ -139,7 +146,12 @@ export function App() {
   const activeQuestCount = state.bounties.filter((quest) => quest.status === 'active').length;
   const activeArc = state.storyArcs.find((arc) => arc.status === 'active');
   const ctxStats = useMemo(() => estimateContextTokens(state, pack), [state, pack]);
-  const showBattleStage = battleViewMode === 'stage' && Boolean(state.combat?.active || isPlayingAnim || hasEndBanner || combatDefeat);
+  const showBattleStage = !showWelcome && !studioMode && battleViewMode === 'stage' && Boolean(state.combat?.active || isPlayingAnim || hasEndBanner || combatDefeat);
+
+  const hpLabel = ruleset.resourcePools.find((p) => p.key === 'hp')?.label ?? 'Health';
+  const mpLabel = ruleset.resourcePools.find((p) => p.key === 'mp')?.label ?? 'Focus';
+  const currencyLabel = ruleset.currencies[0]?.label.toLowerCase() ?? 'gold';
+  const currentSceneBgId = node ? state.nodeBackgroundOverrides?.[node.id] ?? node.backgroundId : undefined;
 
   const targetOptions = useMemo(() => {
     const options = [{ id: 'all', label: 'All' }, { id: 'party', label: 'Party' }];
@@ -181,20 +193,23 @@ export function App() {
     if (!Capacitor.isNativePlatform()) return;
     const listener = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
       if (portraitTarget) setPortraitTarget(null);
+      else if (bgTarget) setBgTarget(null);
       else if (inspectedRecord) setInspectedRecord(null);
       else if (compactionDraft) setCompactionDraft(null);
       else if (pendingExpansion) setPendingExpansion(null);
       else if (inspectedAmbient) setInspectedAmbient(null);
       else if (campaignOpen) setCampaignOpen(false);
       else if (drawer) setDrawer(null);
+      else if (studioMode) setStudioMode(null);
       else if (showBattleStage) dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'feed' } });
+      else if (!showWelcome) returnToLanding();
       else if (canGoBack) window.history.back();
       else void CapacitorApp.exitApp();
     });
     return () => { void listener.then((handle) => handle.remove()); };
-  }, [portraitTarget, inspectedRecord, compactionDraft, pendingExpansion, inspectedAmbient, campaignOpen, drawer, showBattleStage, dispatch, setCompactionDraft, setPendingExpansion]);
+  }, [portraitTarget, bgTarget, inspectedRecord, compactionDraft, pendingExpansion, inspectedAmbient, campaignOpen, drawer, studioMode, showBattleStage, showWelcome, dispatch, returnToLanding, setCompactionDraft, setPendingExpansion]);
 
-  function openSettings(section: SettingsSection) {
+  function openSettings(section: SettingsSection = 'general') {
     setSettingsSection(section);
     setDrawer('settings');
   }
@@ -235,11 +250,128 @@ export function App() {
     setDrawer(entity.isPlayer ? 'character' : 'party');
   }
 
-  if (!hydrated) return <LoadingScreen />;
-  if (showWelcome) return <WelcomeScreen pack={pack} onStart={async (setup: CampaignSetup) => { setCampaignOpen(false); await startCampaign(setup); }} />;
+  const sharedDrawer = (
+    <DrawerSheet
+      tab={drawer}
+      settingsSection={settingsSection}
+      onChangeSettingsSection={setSettingsSection}
+      onClose={closeDrawer}
+      onSwitchTab={setDrawer}
+      state={state}
+      ruleset={ruleset}
+      pack={pack}
+      dispatch={dispatch}
+      onOpenPortrait={(target) => {
+        const ent = state.entities[target.targetId];
+        setPortraitTarget({
+          ...target,
+          appearance: ent?.appearance,
+          race: ent?.race,
+          className: ent?.className,
+          age: ent?.age,
+        });
+      }}
+      codexPrefill={codexPrefill}
+      onClearCodexPrefill={() => setCodexPrefill(null)}
+      onSetTarget={setChatTargetId}
+      llmSettings={llmSettings}
+      onUpdateLlmSettings={updateLlmSettings}
+      onResetAllTimeUsage={resetAllTimeUsage}
+      inspectorLogs={inspectorLogs}
+      onClearInspectorLogs={clearInspectorLogs}
+      onInspectRecord={setInspectedRecord}
+      onTestProfile={testLlmProfile}
+      onAdvanceStoryArc={advanceStoryArc}
+      onRecruitCompanion={recruitCompanion}
+      onRequestCompact={generateCompactionDraft}
+      rollingBackups={rollingBackups}
+      savedCopies={savedCopies}
+      onExportZip={exportZipBundle}
+      onImportZip={importZipBundle}
+      onSaveManualCopy={saveManualCopy}
+      onRestoreBackup={restoreBackupSnapshot}
+      onOpenCampaigns={() => {
+        setDrawer(null);
+        setCampaignOpen(true);
+      }}
+      onReturnHome={() => {
+        setDrawer(null);
+        returnToLanding();
+      }}
+      isLandingSettings={showWelcome || Boolean(studioMode)}
+      onTravelExit={handleExit}
+      textScale={textScale}
+      onTextScaleChange={setTextScale}
+      reduceMotion={reduceMotion}
+      onReduceMotionChange={setReduceMotion}
+      llmBusy={llmBusy}
+    />
+  );
 
-  const contextAvailable = Boolean(node && !state.pendingRoll && !combatDefeat && (state.combat?.active ? playerCanAct : true));
-  const interfaceBlocked = showBattleStage || Boolean(drawer || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget);
+  if (!hydrated) return <LoadingScreen />;
+
+  if (studioMode) {
+    return (
+      <>
+        <WorldCreationStudio
+          resumeDraft={studioMode === 'resume'}
+          llmReady={llmReady}
+          llmBusy={llmBusy}
+          novelAi={llmSettings.novelAi}
+          onCancel={() => setStudioMode(null)}
+          onOpenSettings={(section) => openSettings(section ?? 'apis')}
+          onRunWorldAi={runWorldBuilderAi}
+          onRunProtagonistAi={runProtagonistAssistAi}
+          onCreateWorld={async (draft) => {
+            await createCustomWorld(draft);
+            setStudioMode(null);
+          }}
+        />
+        {sharedDrawer}
+        <RequestInspectorModal record={inspectedRecord} onClose={() => setInspectedRecord(null)} />
+      </>
+    );
+  }
+
+  if (showWelcome) {
+    return (
+      <>
+        <LandingScreen
+          worlds={savedCopies}
+          llmReady={llmReady}
+          activeModelLabel={mainProfile.model}
+          hasDraft={hasSavedWorldDraft()}
+          onCreateWorld={() => setStudioMode('new')}
+          onResumeDraft={() => setStudioMode('resume')}
+          onOpenWorld={async (campaignId) => {
+            setCampaignOpen(false);
+            await switchCampaign(campaignId);
+          }}
+          onDeleteWorld={deleteCampaign}
+          onImport={importZipBundle}
+          onOpenSettings={(section) => openSettings(section ?? 'general')}
+        />
+        {sharedDrawer}
+        <RequestInspectorModal record={inspectedRecord} onClose={() => setInspectedRecord(null)} />
+      </>
+    );
+  }
+
+  const hasExplorationActions = Boolean(
+    node &&
+      (node.encounterTable.length > 0 ||
+        node.gatherTableId ||
+        (node.chestLootTableId && !state.nodeChestLooted[node.id]) ||
+        node.innCost !== undefined ||
+        node.hasBountyBoard ||
+        node.hasShop ||
+        node.ambientNpcs.length > 0 ||
+        node.exits.length > 0),
+  );
+  const contextAvailable = Boolean(
+    node && !state.pendingRoll && !combatDefeat && (state.combat?.active ? playerCanAct : hasExplorationActions),
+  );
+  const interfaceBlocked = showBattleStage || Boolean(drawer || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget || bgTarget);
 
   return (
     <div className={`game-shell font-scale-${textScale} relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden border-x border-white/[0.06] text-slate-100`} data-reduce-motion={reduceMotion}>
@@ -250,6 +382,9 @@ export function App() {
           player={player}
           clock={state.clock}
           gold={state.currencies.gold ?? 0}
+          currencyLabel={currencyLabel}
+          hpLabel={hpLabel}
+          mpLabel={mpLabel}
           contextPct={ctxStats.pct}
           saveStatus={saveStatus}
           canUndo={Boolean(state.previousState)}
@@ -278,6 +413,21 @@ export function App() {
           node={node}
           day={state.clock.day}
           activeArc={activeArc}
+          sceneBackgroundId={currentSceneBgId}
+          onEditSceneBackground={
+            node
+              ? () =>
+                  setBgTarget({
+                    nodeId: node.id,
+                    locationName: node.name,
+                    region: node.region,
+                    description: node.description,
+                    genre: state.worldConfig?.genre,
+                    safeZone: node.safeZone,
+                    currentBackgroundId: currentSceneBgId,
+                  })
+              : undefined
+          }
           speechStyle={speechStyle}
           portraitOverrides={portraitOverrides}
           playerId={player?.id}
@@ -292,20 +442,35 @@ export function App() {
           }}
         />
 
-        {llmFailure && <LlmFailureCard failure={llmFailure} canUndo={Boolean(state.previousState)} onDismiss={() => setLlmFailure(null)} onRetry={retryFailedLlmTurn} onApplyRaw={applyRawEditedLlmTurn} onUndo={() => { setLlmFailure(null); dispatch({ type: 'UNDO_LAST' }); }} />}
+        {llmFailure && (
+          <LlmFailureCard
+            failure={llmFailure}
+            canUndo={Boolean(state.previousState)}
+            onDismiss={() => setLlmFailure(null)}
+            onRetry={retryFailedLlmTurn}
+            onApplyRaw={applyRawEditedLlmTurn}
+            onUndo={() => {
+              setLlmFailure(null);
+              dispatch({ type: 'UNDO_LAST' });
+            }}
+            onOpenSettings={() => {
+              setLlmFailure(null);
+              openSettings('apis');
+            }}
+          />
+        )}
         {!showBattleStage && state.pendingRoll && <RollCard request={state.pendingRoll} onRoll={(advantage, ids) => resolvePendingRoll(advantage, ids)} onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })} />}
         {!showBattleStage && combatDefeat && <DefeatBanner onRecover={() => dispatch({ type: 'RESET_DEFEAT_TO_TOWN' })} />}
 
         <footer className="pb-safe shrink-0 bg-[#0d1118]">
           <RpComposer
-            playMode={state.playMode}
-            onPlayModeChange={(mode: PlayMode) => dispatch({ type: 'SET_PLAY_MODE', mode })}
             targetOptions={targetOptions}
             targetId={effectiveChatTargetId}
             onTargetChange={setChatTargetId}
             llmReady={llmReady}
             llmBusy={llmBusy}
             profileLabel={mainProfile.model}
+            onOpenNarratorSettings={() => openSettings('apis')}
             onSend={(text, targetId) => void sendLlmTurn(text, targetId)}
             contextAvailable={contextAvailable}
           >
@@ -329,7 +494,7 @@ export function App() {
               <CombatActionBar state={state} pack={pack} player={player} targetId={activeTargetId} targetName={state.combat.enemies[activeTargetId]?.name} playerBand={playerSlot?.band ?? player.defaultBand} targetBand={targetSlot?.band ?? 'Melee'} dispatch={dispatch} />
             )}
           </RpComposer>
-          <BottomNav active={drawer === 'character' || drawer === 'party' || drawer === 'bag' || drawer === 'shop' || drawer === 'quests' || drawer === 'map' || drawer === 'codex' ? drawer === 'shop' ? 'bag' : drawer === 'codex' ? 'map' : drawer : null} readyQuestCount={readyQuestCount} activeQuestCount={activeQuestCount} onSelect={(panel) => setDrawer((current) => current === panel ? null : panel)} />
+          <BottomNav active={drawer === 'character' || drawer === 'party' || drawer === 'bag' || drawer === 'shop' || drawer === 'quests' || drawer === 'map' || drawer === 'codex' ? (drawer === 'shop' ? 'bag' : drawer === 'codex' ? 'map' : drawer) : null} readyQuestCount={readyQuestCount} activeQuestCount={activeQuestCount} onSelect={(panel) => setDrawer((current) => (current === panel ? null : panel))} />
         </footer>
       </div>
 
@@ -355,50 +520,45 @@ export function App() {
       {inspectedAmbient && <AmbientNpcDialog npc={inspectedAmbient} portraitOverrides={portraitOverrides} onClose={() => setInspectedAmbient(null)} onTalk={() => { dispatch({ type: 'TALK_AMBIENT', npcId: inspectedAmbient.id }); setInspectedAmbient(null); }} onTarget={() => { setChatTargetId(inspectedAmbient.id); setInspectedAmbient(null); }} onPhoto={(target) => { setPortraitTarget(target); setInspectedAmbient(null); }} />}
       {pendingExpansion && <ExpansionDialog pending={pendingExpansion} busy={llmBusy} message={expansionMsg} onClose={() => setPendingExpansion(null)} onExpand={async (mode) => { const result = await expandUnchartedExit(mode); if (!result.ok) setExpansionMsg(result.message); }} />}
       <CompactionModal draft={compactionDraft} onCancel={() => setCompactionDraft(null)} onConfirm={(finalDraft) => void confirmCompaction(finalDraft)} />
-      <DrawerSheet
-        tab={drawer}
-        settingsSection={settingsSection}
-        onChangeSettingsSection={setSettingsSection}
-        onClose={closeDrawer}
-        onSwitchTab={setDrawer}
-        state={state}
-        ruleset={ruleset}
-        pack={pack}
-        dispatch={dispatch}
-        onOpenPortrait={setPortraitTarget}
-        codexPrefill={codexPrefill}
-        onClearCodexPrefill={() => setCodexPrefill(null)}
-        onSetTarget={setChatTargetId}
-        llmSettings={llmSettings}
-        onUpdateLlmSettings={updateLlmSettings}
-        onResetAllTimeUsage={resetAllTimeUsage}
-        inspectorLogs={inspectorLogs}
-        onClearInspectorLogs={clearInspectorLogs}
-        onInspectRecord={setInspectedRecord}
-        onTestProfile={testLlmProfile}
-        onAdvanceStoryArc={advanceStoryArc}
-        onRecruitCompanion={recruitCompanion}
-        onRequestCompact={generateCompactionDraft}
-        rollingBackups={rollingBackups}
-        savedCopies={savedCopies}
-        onExportZip={exportZipBundle}
-        onImportZip={importZipBundle}
-        onSaveManualCopy={saveManualCopy}
-        onRestoreBackup={restoreBackupSnapshot}
-        onOpenCampaigns={() => { setDrawer(null); setCampaignOpen(true); }}
-        onTravelExit={handleExit}
-        textScale={textScale}
-        onTextScaleChange={setTextScale}
-        reduceMotion={reduceMotion}
-        onReduceMotionChange={setReduceMotion}
-        llmBusy={llmBusy}
-      />
+      {sharedDrawer}
       <RequestInspectorModal record={inspectedRecord} onClose={() => setInspectedRecord(null)} />
-      <PortraitUploader target={portraitTarget} overrides={portraitOverrides} onClose={() => setPortraitTarget(null)} onAssign={(portraitId, fit) => {
-        if (!portraitTarget) return;
-        dispatch({ type: 'SET_PORTRAIT', targetKind: portraitTarget.targetKind, targetId: portraitTarget.targetId, portraitId, fit });
-      }} />
-      {campaignOpen && <CampaignManager campaigns={savedCopies} activeCampaignId={state.campaignId} pack={pack} onClose={closeCampaigns} onStart={async (setup) => { await startCampaign(setup); setCampaignOpen(false); }} onSwitch={switchCampaign} onDelete={deleteCampaign} onReset={resetCurrentCampaign} onDuplicate={saveManualCopy} onImport={importZipBundle} />}
+      <PortraitUploader
+        target={portraitTarget}
+        overrides={portraitOverrides}
+        novelAi={llmSettings.novelAi}
+        worldGenre={state.worldConfig?.genre}
+        onOpenImageSettings={() => openSettings('image_gen')}
+        onClose={() => setPortraitTarget(null)}
+        onAssign={(portraitId, fit) => {
+          if (!portraitTarget) return;
+          dispatch({ type: 'SET_PORTRAIT', targetKind: portraitTarget.targetKind, targetId: portraitTarget.targetId, portraitId, fit });
+        }}
+      />
+      <BackgroundPickerModal
+        target={bgTarget}
+        novelAi={llmSettings.novelAi}
+        onOpenImageSettings={() => openSettings('image_gen')}
+        onClose={() => setBgTarget(null)}
+        onAssign={(backgroundId) => {
+          if (!bgTarget) return;
+          dispatch({ type: 'SET_NODE_BACKGROUND', nodeId: bgTarget.nodeId, backgroundId });
+          setBgTarget((prev) => (prev ? { ...prev, currentBackgroundId: backgroundId } : null));
+        }}
+      />
+      {campaignOpen && (
+        <CampaignManager
+          campaigns={savedCopies}
+          activeCampaignId={state.campaignId}
+          onClose={closeCampaigns}
+          onCreateNewWorld={() => setStudioMode('new')}
+          onReturnHome={returnToLanding}
+          onSwitch={switchCampaign}
+          onDelete={deleteCampaign}
+          onReset={resetCurrentCampaign}
+          onDuplicate={saveManualCopy}
+          onImport={importZipBundle}
+        />
+      )}
     </div>
   );
 }

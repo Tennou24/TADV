@@ -37,6 +37,7 @@ const RARE_ONE_SHOT_TASKS = new Set<LlmTaskKind>([
   'director_beat',
   'npc_sheet_gen',
   'world_expansion',
+  'world_builder',
 ]);
 
 export function escapeXml(value: string): string {
@@ -95,6 +96,12 @@ export function buildCharacterStaticXml(
         `<character id="${escapeXml(ent.id)}" name="${escapeXml(ent.name)}" role="${escapeXml(ent.role)}">`,
         `  <blurb>${escapeXml(ent.blurb)}</blurb>`,
       ];
+      if (ent.race) lines.push(`  <race>${escapeXml(ent.race)}</race>`);
+      if (ent.className) lines.push(`  <class>${escapeXml(ent.className)}</class>`);
+      if (ent.age) lines.push(`  <age>${escapeXml(ent.age)}</age>`);
+      if (ent.pronouns) lines.push(`  <pronouns>${escapeXml(ent.pronouns)}</pronouns>`);
+      if (ent.appearance) lines.push(`  <appearance>${escapeXml(ent.appearance)}</appearance>`);
+      if (ent.background) lines.push(`  <background>${escapeXml(ent.background)}</background>`);
       for (const field of staticFields) {
         const val = getEntityFieldValue(ent, field.key, field.defaultValue).trim();
         if (!val) continue;
@@ -172,7 +179,23 @@ function buildRulesetSummary(ruleset: Ruleset): string {
   ].join('\n');
 }
 
-function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack): string {
+function buildWorldBibleText(state: GameStateSnapshot, pack: WorldPack): string {
+  const cfg = state.worldConfig;
+  if (!cfg) return `${pack.name} — ${pack.description}`;
+  const parts: string[] = [
+    `${state.campaignName} (${cfg.genre}${cfg.tone ? ` · ${cfg.tone}` : ''})`,
+    cfg.worldBible || pack.description,
+  ];
+  if (cfg.races.length > 0) {
+    parts.push(`Playable Origins/Races: ${cfg.races.map((r) => `${r.name}${r.description ? ` (${r.description})` : ''}`).join('; ')}`);
+  }
+  if (cfg.classes.length > 0) {
+    parts.push(`Classes/Archetypes: ${cfg.classes.map((c) => `${c.name} [${c.role}]${c.description ? ` (${c.description})` : ''}`).join('; ')}`);
+  }
+  return parts.filter(Boolean).join('\n');
+}
+
+function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?: Ruleset): string {
   const node = findWorldNode(pack, state, state.currentNodeId);
   const exits = node?.exits.map((e) => `${e.label} (id: ${e.toNodeId}, ${e.travelMinutes}m${e.uncharted ? ', uncharted' : ''})`).join('; ') ?? 'none';
   const npcs = node?.ambientNpcs.map((n) => `${n.name} (id: ${n.id})`).join('; ') ?? 'none';
@@ -205,8 +228,9 @@ function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack): string {
         .join(', ')}`
     : 'Out of combat.';
 
+  const currShort = ruleset?.currencies[0]?.shortLabel ?? 'g';
   return [
-    `Clock: Day ${state.clock.day} ${String(state.clock.hour).padStart(2, '0')}:${String(state.clock.minute).padStart(2, '0')} | Gold: ${state.currencies.gold ?? 0}g`,
+    `Clock: Day ${state.clock.day} ${String(state.clock.hour).padStart(2, '0')}:${String(state.clock.minute).padStart(2, '0')} | Funds: ${state.currencies.gold ?? 0}${currShort}`,
     `Location: ${node?.name ?? state.currentNodeId} (id: ${state.currentNodeId}) — ${node?.description ?? ''}`,
     `Exits: ${exits}`,
     `NPCs in room: ${npcs}`,
@@ -332,7 +356,7 @@ export function buildCacheFirstMessages(options: {
 
   const vars: Record<string, string> = {
     ruleset_summary: buildRulesetSummary(ruleset),
-    world_bible: `${pack.name} — ${pack.description}`,
+    world_bible: buildWorldBibleText(state, pack),
     pinned_codex:
       matchedCodex.pinned.map((c) => `- ${c.title}: ${c.summary}`).join('\n') || '(none)',
     cast_xml: buildCharacterStaticXml(castEntities, settings.npcSheetSchema),
@@ -344,7 +368,7 @@ export function buildCacheFirstMessages(options: {
       settings.npcSheetSchema,
       state.currentNodeId,
     ),
-    scene_snapshot: buildSceneSnapshot(state, pack),
+    scene_snapshot: buildSceneSnapshot(state, pack, ruleset),
     relevant_codex:
       matchedCodex.relevant.map((c) => `- ${c.title} [${c.category}]: ${c.summary}`).join('\n') ||
       '(none matched)',

@@ -1,6 +1,46 @@
 # Changelog
 
-Notable TADV releases and frontend milestones are documented here.
+Notable Maverick (formerly TADV) releases and milestones are documented here.
+
+## 0.3.0 — Maverick World-First Sandbox, 3-Stage Studio & NovelAI
+
+**Date:** 2026-12-28
+**Milestone:** Milestone 6 — Maverick rebrand, Landing Page, 3-Stage World Creation Studio, Live `/models` Picker & NovelAI Art
+
+This release transforms the app from the Oakhaven demo wrapper into **Maverick**, a genre-agnostic, AI-powered RP & world-sim frontend that always greets the user on an empty-sandbox **Your Worlds** Landing Page.
+
+### Rebrand, Landing Page & AI-First Play
+
+- Rebranded the frontend and Capacitor display name to **Maverick** while preserving the local IndexedDB database name and Android package ID (`com.tadv.worldsim`) so existing saves stay safe.
+- Removed the forced Oakhaven demo world from the user-facing creation flow; opening Maverick now always lands on the **Your Worlds** Landing Page.
+- Added Landing Page shortcuts to **Create New World**, **Resume Draft**, **Import `.zip`**, live **Narrator connection status**, and global **Settings** before entering any World.
+- Removed **Terse mode** from the composer and settings in favor of a focused, AI-powered TADV workflow.
+- Replaced silent offline fallback with a clear **Connect AI Narrator** banner/card linking directly to Settings → Narrator.
+- Updated **Test Connection** to validate the returned JSON RP envelope rather than treating any HTTP 2xx response as valid.
+- Added a **Home** button in World management and Settings to return to the Landing Page anytime.
+
+### 3-Stage World Creation Studio (Manual + AI-Assisted)
+
+- **Stage 1 — Choose Game Mode:** Select **Tabletop RPG (DnD)** now, with modular expansion slots visible for **Slice-of-Life** (bonds & emotion trackers) and **1-on-1 Chat** (*Coming Soon*).
+- **Stage 2 — World Builder:** Tabbed studio (`Overview`, `Lore`, `Races & Classes`, `People`, `Mechanics`) with auto-saved local drafts so configuring API keys mid-creation never loses progress.
+  - Added the **AI World Assistant** (`world_builder` task): **Organize Lore Dump** parses unstructured user notes into structured tabs, and **Autocomplete Idea** fills blank sections non-destructively with 1-tap Undo.
+  - Added safe **Mechanics presets** (*Classic Fantasy*, *Sci-Fi / Cyber*, *Modern / Supernatural*, *Custom*) to rename attributes, resource pools (HP/MP equivalents), and currency without breaking deterministic dice or combat math.
+- **Stage 3 — Protagonist Creation:** Identity (`Name`, `Age`, `Pronouns`, `Appearance`, `Background`, `Voice`, accent color, portrait), dynamic **Race/Origin** & **Class/Archetype** pickers driven by Stage 2, attribute allocation with live derived-stat preview, and optional **AI Protagonist Polish**.
+
+### Live Model Discovery & Optional NovelAI Art
+
+- Added **Fetch Models (`GET /models`)** in Narrator API settings with a searchable model list (showing context length and OpenRouter pricing hints) while keeping manual model ID entry as a fallback.
+- Added optional **NovelAI Image Generation** (`Settings → Image Gen`) supporting V4.5, V4, and V3 models, editable default style/negative tags, steps/guidance/sampler controls, and direct Capacitor native HTTP on Android (with editable Base URL for browser proxies).
+- Extended the Global Asset Vault (`db.assets`) and `.zip` export/import to store both `portrait` (`512×512` WebP) and `background` (`832×512` WebP) assets.
+- Integrated **Generate with NovelAI** and Gallery upload into Stage 3 Protagonist Creation, `PortraitUploader`, Stage 2 Starting Scene, and live `SceneCard` backdrops.
+
+### Engine Decoupling & Verification
+
+- Decoupled per-World `WorldPack` and `Ruleset` resolution (`resolveWorldPackForState` / `resolveRulesetForState`), fixed dynamic-node lookups in `codex.ts`, `llmValidator.ts`, and `CodexPanel.tsx`, and scrubbed hardcoded Oakhaven fallback strings.
+- Updated [design.md](design.md) for Milestone 6 and bumped package version to `0.3.0`.
+- **39/39 automated tests pass** across 10 test files (including new `maverickStudio.test.ts` coverage for custom Cyberpunk sandbox creation, AI lore-organizer JSON parsing/merging, and NovelAI V4.5/V3 payloads).
+- `npm run typecheck`, `npm run build`, and `npm run cap:sync` pass with zero chunk-size warnings.
+- A clean `gradlew clean assembleDebug` build passes with JDK 21 and Android SDK 35. The 4,691,933-byte `0.3.0` (`versionCode 3`) debug APK was checked with `aapt`, `apksigner`, and `zipalign`; package `com.tadv.worldsim`, display name Maverick, API 23 minimum, API 35 target, launcher activity, v1/v2 signatures, alignment, and bundled production web assets were verified. Its SHA-256 checksum is included beside the artifact. Physical-phone testing of this version remains pending.
 
 ## 0.2.0 — Production RP Frontend
 
@@ -92,7 +132,14 @@ This release turns the deterministic engine and milestone scaffold into a cohesi
 - `git diff --check` passes.
 - Browser smoke tests covered first launch, custom campaign creation, save persistence, campaign switching/duplication/deletion/restart, freeform notes, travel, primary panels, preferences, combat, target selection, advantage rolls, and stage/feed switching.
 - Verified the final-campaign deletion flow returns to onboarding and a new campaign starts without a stuck overlay.
+- A physical Android phone subsequently launched the debug APK and completed hosted OpenAI-compatible narrator requests end to end. Both Test Connection and real Narrative RP lines appeared in provider logs after the tested profile was assigned as Main RP. The device model, Android version, and full phone smoke-test checklist were not recorded.
+
+### Android narrator troubleshooting and follow-up
+
+- Documented the difference between testing the selected Narrator profile and sending RP through the active Main RP profile in `docs/ANDROID_TESTING.md`.
+- Confirmed that the reported phone issue was configuration rather than missing Android network capability: the composer showed Offline, so the app saved RP lines locally and returned before making a request. Setting the working profile as Main restored provider traffic without rebuilding the APK.
+- Code review during diagnosis identified three UX/routing improvements for a future patch: make the no-Main-profile offline fallback visible instead of silent, validate the returned RP envelope during Test Connection rather than reporting success for every 2xx response, and make Terse mode actually bypass narrator calls to match its “zero API calls” label. These code changes are not part of the `0.2.0` APK.
 
 ### Known verification boundary
 
-The production preview was exercised in Chromium, and the debug APK was successfully generated and statically verified through command-line Gradle. Physical-device installation and runtime testing remain pending; no Android Studio IDE or emulator run was performed. The full development-only audit still reports a transitive `tar` advisory under Capacitor CLI; no forced breaking override was applied.
+The production preview was exercised in Chromium, and the debug APK was successfully generated and statically verified through command-line Gradle. A physical phone confirmed launch and hosted narrator connectivity, but comprehensive physical-device smoke testing and a device/Android-version matrix remain pending. No Android Studio IDE or emulator run was performed. The full development-only audit still reports a transitive `tar` advisory under Capacitor CLI; no forced breaking override was applied.

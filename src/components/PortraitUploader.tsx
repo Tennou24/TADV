@@ -1,5 +1,10 @@
 import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import {
+  buildPortraitPromptFromCharacter,
+  generateNovelAiAsset,
+  isNovelAiConfigured,
+} from '../engine';
+import {
   deletePortraitAsset,
   listPortraitAssets,
   processAndSavePortrait,
@@ -8,9 +13,10 @@ import {
 } from '../store/assets';
 import { GlobalAssetRecord } from '../store/db';
 import { PortraitRef, Role } from '../types/game';
+import { NovelAiSettings } from '../types/llm';
 import { PortraitFrame } from './PortraitFrame';
 import { BottomSheet, ConfirmDialog } from './ui/AppUI';
-import { Camera, Trash2 } from 'lucide-react';
+import { Camera, LoaderCircle, Sparkles, Trash2 } from 'lucide-react';
 
 export interface PortraitTargetInfo {
   targetKind: 'entity' | 'ambient' | 'mob';
@@ -22,11 +28,18 @@ export interface PortraitTargetInfo {
   portraitId?: string;
   portraitFit?: 'cover' | 'contain';
   isEnemy?: boolean;
+  appearance?: string;
+  race?: string;
+  className?: string;
+  age?: string;
 }
 
 interface PortraitUploaderProps {
   target: PortraitTargetInfo | null;
   overrides: Record<string, PortraitRef>;
+  novelAi?: NovelAiSettings;
+  worldGenre?: string;
+  onOpenImageSettings?: () => void;
   onClose: () => void;
   onAssign: (portraitId: string | undefined, fit: 'cover' | 'contain') => void;
 }
@@ -75,7 +88,15 @@ function VaultThumb({
   );
 }
 
-export function PortraitUploader({ target, overrides, onClose, onAssign }: PortraitUploaderProps) {
+export function PortraitUploader({
+  target,
+  overrides,
+  novelAi,
+  worldGenre,
+  onOpenImageSettings,
+  onClose,
+  onAssign,
+}: PortraitUploaderProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const currentRef = target
     ? resolvePortraitRef(
@@ -88,9 +109,12 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
   );
   const [assets, setAssets] = useState<GlobalAssetRecord[]>([]);
   const [busy, setBusy] = useState(false);
+  const [genBusy, setGenBusy] = useState(false);
+  const [naiPrompt, setNaiPrompt] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<GlobalAssetRecord | null>(null);
+  const naiReady = isNovelAiConfigured(novelAi);
 
   useEffect(() => {
     if (!target) return;
@@ -99,10 +123,21 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
       overrides,
     );
     setFit(resolved?.fit ?? (target.targetKind === 'mob' ? 'contain' : 'cover'));
+    setNaiPrompt(
+      buildPortraitPromptFromCharacter({
+        name: target.name,
+        race: target.race,
+        className: target.className,
+        role: target.role,
+        age: target.age,
+        appearance: target.appearance,
+        genre: worldGenre,
+      }),
+    );
     setError(null);
     setStatus(null);
     listPortraitAssets().then(setAssets).catch(() => setAssets([]));
-  }, [target, overrides]);
+  }, [target, overrides, worldGenre]);
 
   if (!target) return null;
 
@@ -137,6 +172,28 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleGenerateNovelAi() {
+    if (!novelAi || !naiPrompt.trim() || genBusy) return;
+    setGenBusy(true);
+    setError(null);
+    setStatus(null);
+    const res = await generateNovelAiAsset({
+      settings: novelAi,
+      prompt: naiPrompt,
+      kind: 'portrait',
+      fit,
+    });
+    setGenBusy(false);
+    if (!res.ok || !res.assetId) {
+      setError(res.error ?? 'NovelAI portrait generation failed.');
+      return;
+    }
+    onAssign(res.assetId, fit);
+    setAssets(await listPortraitAssets());
+    const kb = Math.max(1, Math.round((res.sizeBytes ?? 0) / 1024));
+    setStatus(`Generated & saved NovelAI portrait (${kb} KB WebP) to Global Vault.`);
   }
 
   async function handleDeleteAsset(assetId: string) {
@@ -239,6 +296,45 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
             </button>
           )}
         </div>
+
+        {/* Optional NovelAI Generation */}
+        {novelAi && (
+          <div className="rounded-2xl border border-violet-400/20 bg-violet-950/15 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-violet-100">
+                <Sparkles size={13} className="text-violet-300" />Generate with NovelAI
+              </span>
+              {!naiReady && onOpenImageSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenImageSettings();
+                  }}
+                  className="text-[10px] font-semibold text-violet-300 underline"
+                >
+                  Configure Token
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={naiPrompt}
+              onChange={(e) => setNaiPrompt(e.target.value)}
+              placeholder="Portrait visual tags…"
+              className="w-full rounded-xl border border-white/10 bg-black/30 p-2 text-[11px] leading-4 text-slate-100"
+            />
+            <button
+              type="button"
+              disabled={genBusy || busy || !naiReady || !naiPrompt.trim()}
+              onClick={() => void handleGenerateNovelAi()}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-400/30 bg-violet-500/20 py-2 text-xs font-bold text-violet-100 disabled:opacity-40"
+            >
+              {genBusy ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              {genBusy ? 'Generating portrait…' : naiReady ? 'Generate NovelAI Portrait' : 'Add NovelAI Token in Settings'}
+            </button>
+          </div>
+        )}
 
         {error && <div className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-[11px] text-rose-200">{error}</div>}
         {status && <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1.5 text-[11px] text-emerald-200">{status}</div>}

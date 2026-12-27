@@ -15,6 +15,7 @@ import {
 } from '../types/llm';
 import { Ruleset } from '../types/ruleset';
 import { createCodexEntry } from './codex';
+import { findWorldNode } from './worldNodes';
 import {
   appendFeed,
   executeBoundedAdHocAction,
@@ -224,7 +225,7 @@ function findEntityForSpeaker(
         portraitFit: matchEnt.portraitFit,
       };
     }
-    const node = pack.nodes.find((n) => n.id === state.currentNodeId);
+    const node = findWorldNode(pack, state, state.currentNodeId);
     const matchAmb = node?.ambientNpcs.find(
       (a) => a.id === speakerId || a.name.toLowerCase() === lower || a.name.toLowerCase().includes(lower),
     );
@@ -264,7 +265,7 @@ export function applyValidatedEnvelopeExtras(
   let next = state;
   const warnings: string[] = [...envelope.warnings];
   const appliedNotes: string[] = [];
-  const node = pack.nodes.find((n) => n.id === next.currentNodeId);
+  const node = findWorldNode(pack, next, next.currentNodeId);
   const presentIds = new Set([
     ...next.partyIds,
     ...(node?.ambientNpcs.map((a) => a.id) ?? []),

@@ -16,6 +16,7 @@ export default defineConfig({
           if (id.includes('node_modules/zod')) return 'validation';
           if (id.includes('node_modules/dexie')) return 'storage';
           if (id.includes('node_modules/fflate') || id.includes('node_modules/jsonrepair')) return 'data-utils';
+          if (id.includes('node_modules/lucide-react')) return 'icons';
           if (id.includes('node_modules/@capacitor')) return 'native';
           return undefined;
         },

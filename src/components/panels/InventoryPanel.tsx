@@ -47,7 +47,7 @@ export function InventoryPanel(props: DrawerProps) {
     <div className="space-y-4">
       <div className="surface flex items-center gap-3 rounded-2xl p-3.5">
         <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-200/15 bg-amber-200/[0.06] text-amber-200"><Coins size={18} /></span>
-        <div className="flex-1"><div className="text-[9px] font-extrabold uppercase tracking-widest text-slate-600">Party funds</div><div className="text-lg font-extrabold text-amber-100">{state.currencies.gold ?? 0} <span className="text-xs text-amber-200/50">gold</span></div></div>
+        <div className="flex-1"><div className="text-[9px] font-extrabold uppercase tracking-widest text-slate-600">Party funds</div><div className="text-lg font-extrabold text-amber-100">{state.currencies.gold ?? 0} <span className="text-xs text-amber-200/50">{props.ruleset.currencies[0]?.label.toLowerCase() ?? 'gold'}</span></div></div>
         <Badge>{state.inventory.reduce((sum, entry) => sum + entry.qty, 0)} items</Badge>
       </div>
       <PanelTabs value={section} onChange={setSection} options={[{ id: 'inventory', label: 'Inventory' }, { id: 'shop', label: 'Shop & crafting' }]} />
@@ -90,7 +90,7 @@ export function InventoryPanel(props: DrawerProps) {
           )}
         </>
       ) : !node?.hasShop ? (
-        <EmptyState icon={<ShoppingBag size={20} />} title="No merchant here" description="Visit Ironworks & Apothecary in Oakhaven to trade. Your inventory remains available anywhere." action={<ActionButton onClick={setInventorySection}>Return to inventory</ActionButton>} />
+        <EmptyState icon={<ShoppingBag size={20} />} title="No merchant here" description="There is no shop in this location. Your inventory remains available anywhere." action={<ActionButton onClick={setInventorySection}>Return to inventory</ActionButton>} />
       ) : (
         <>
           <PanelCard><PanelSectionTitle title="Merchant stock" detail={`${node.name} · restocks each morning`} /><div className="space-y-2">{shopStock.map((entry) => {

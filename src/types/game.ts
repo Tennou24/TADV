@@ -5,7 +5,42 @@ import { RangeBandSchema } from './ruleset';
 export type Role = 'Tank' | 'Healer' | 'DPS' | 'Support' | 'Mob' | 'Merchant' | 'NPC';
 export type NpcTier = 0 | 1 | 2;
 export type PlayMode = 'terse' | 'narrative';
+export type GameMode = 'rpg' | 'slice_of_life' | 'chat';
 export type AdvantageMode = 'normal' | 'advantage' | 'disadvantage';
+
+export interface WorldRaceDef {
+  id: string;
+  name: string;
+  description: string;
+  statBonuses?: Record<string, number>;
+}
+
+export interface WorldClassDef {
+  id: string;
+  name: string;
+  role: Role;
+  description: string;
+  statBonuses?: Record<string, number>;
+  startingTraits?: string[];
+}
+
+export interface WorldRulesetOverrides {
+  presetId?: 'classic_fantasy' | 'scifi_cyber' | 'modern_supernatural' | 'custom';
+  genreLabel?: string;
+  currencyName?: string;
+  currencyShortLabel?: string;
+  attributeLabels?: Record<string, { label: string; shortLabel: string; description?: string }>;
+  poolLabels?: { hp?: string; mp?: string };
+}
+
+export interface WorldConfig {
+  genre: string;
+  tone?: string;
+  worldBible: string;
+  races: WorldRaceDef[];
+  classes: WorldClassDef[];
+  rulesetOverrides?: WorldRulesetOverrides;
+}
 
 export interface ActiveStatus {
   key: string;
@@ -167,6 +202,13 @@ export interface Entity {
   never?: string;
   samples?: string[];
   mood?: string;
+  /** Optional rich character creation fields (protagonist & custom cast) */
+  age?: string;
+  pronouns?: string;
+  race?: string;
+  className?: string;
+  appearance?: string;
+  background?: string;
   /** Single-source-of-truth custom sheet fields defined in Editable NPC Sheet Schema */
   customFields?: Record<string, string>;
   /** Location-scoped NPC memory notes (only NPCs present receive events there) */
@@ -205,6 +247,8 @@ export interface WorldNode {
   hasBountyBoard?: boolean;
   hasShop?: boolean;
   hasCrafting?: boolean;
+  /** Optional scene background image stored in global db.assets (kind: 'background') */
+  backgroundId?: string;
 }
 
 export type BountyObjectiveType =
@@ -472,6 +516,10 @@ export interface GameStateSnapshot {
   campaignId: string;
   campaignName: string;
   rulesetId: string;
+  gameMode?: GameMode;
+  worldPackId?: string;
+  startNodeId?: string;
+  worldConfig?: WorldConfig;
   playMode: PlayMode;
   autoRoll: boolean;
   rngSeed: number;
@@ -495,6 +543,8 @@ export interface GameStateSnapshot {
   codex: CodexEntry[];
   /** Maps entityId, ambientNpcId, or mob templateId -> portrait reference in global db.assets */
   portraitOverrides: Record<string, PortraitRef>;
+  /** Maps nodeId -> background assetId in global db.assets */
+  nodeBackgroundOverrides?: Record<string, string>;
   uiPrefs: UiPrefs;
   chapterSummaries: string[];
   campaignUsage: UsageTotals;

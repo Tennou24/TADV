@@ -4,12 +4,14 @@ import {
   Building2,
   Castle,
   ChevronDown,
+  ImagePlus,
   LoaderCircle,
   Mountain,
   ShieldCheck,
   Store,
   Trees,
 } from 'lucide-react';
+import { useAssetUrl } from '../../store/assets';
 import { FeedEntry, PortraitRef, SpeechStyle, StoryArc, WorldNode } from '../../types/game';
 import { FeedMessage } from '../FeedMessage';
 import { Badge } from '../ui/AppUI';
@@ -30,30 +32,61 @@ const nodeGlows = {
   dungeon: 'rgba(45, 123, 105, 0.42)',
 };
 
-function SceneCard({ node, day, activeArc }: { node?: WorldNode; day: number; activeArc?: StoryArc }) {
+function SceneCard({
+  node,
+  day,
+  activeArc,
+  backgroundId,
+  onEditBackground,
+}: {
+  node?: WorldNode;
+  day: number;
+  activeArc?: StoryArc;
+  backgroundId?: string;
+  onEditBackground?: () => void;
+}) {
+  const bgUrl = useAssetUrl(backgroundId ?? node?.backgroundId);
   if (!node) return null;
   const Icon = nodeIcons[node.nodeType];
   return (
-    <section className="scene-vignette fade-enter relative mb-5 mt-4 overflow-hidden rounded-[22px] border border-white/10 shadow-[0_18px_45px_rgba(0,0,0,0.25)]" style={{ '--scene-glow': nodeGlows[node.nodeType] } as CSSProperties}>
-      <div className="relative z-10 flex min-h-[176px] flex-col justify-end p-4">
-        <div className="absolute left-4 top-4 flex items-center gap-2">
-          <Badge tone={node.safeZone ? 'gold' : 'red'}>
-            {node.safeZone ? <ShieldCheck size={10} /> : <Mountain size={10} />}
-            {node.safeZone ? 'Safe haven' : 'Danger zone'}
-          </Badge>
-          <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-white/45">Day {day}</span>
+    <section className="scene-vignette fade-enter relative mb-5 mt-4 overflow-hidden rounded-[22px] border border-white/10 shadow-[0_18px_45px_rgba(0,0,0,0.28)]" style={{ '--scene-glow': nodeGlows[node.nodeType] } as CSSProperties}>
+      {bgUrl && (
+        <>
+          <img src={bgUrl} alt={node.name} className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080b11]/95 via-[#090d14]/65 to-[#090d14]/25" />
+        </>
+      )}
+      <div className="relative z-10 flex min-h-[184px] flex-col justify-end p-4">
+        <div className="absolute left-4 right-4 top-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Badge tone={node.safeZone ? 'gold' : 'red'}>
+              {node.safeZone ? <ShieldCheck size={10} /> : <Mountain size={10} />}
+              {node.safeZone ? 'Safe haven' : 'Danger zone'}
+            </Badge>
+            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/60">Day {day}</span>
+          </div>
+          {onEditBackground && (
+            <button
+              type="button"
+              onClick={onEditBackground}
+              aria-label="Set or generate scene background"
+              className="pressable inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-black/45 px-2 text-[10px] font-semibold text-slate-200 backdrop-blur-sm hover:border-amber-200/35"
+            >
+              <ImagePlus size={12} />{bgUrl ? 'Art' : 'Backdrop'}
+            </button>
+          )}
         </div>
-        <Icon size={44} strokeWidth={1} className="absolute right-5 top-6 text-white/15" />
-        <div className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-100/55">{node.region}</div>
+        {!bgUrl && <Icon size={44} strokeWidth={1} className="absolute right-5 top-12 text-white/15" />}
+        <div className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-100/70">{node.region}</div>
         <h2 className="mt-1 font-serif text-[27px] font-semibold leading-8 tracking-[-0.025em] text-white">{node.name}</h2>
-        <p className="mt-2 line-clamp-3 font-serif text-[14px] leading-[1.5] text-slate-300/85">{node.description}</p>
+        <p className="mt-2 line-clamp-3 font-serif text-[14px] leading-[1.55] text-slate-200/90">{node.description}</p>
       </div>
       {activeArc?.currentStage && (
-        <div className="relative z-10 flex items-center gap-2.5 border-t border-white/[0.08] bg-black/25 px-4 py-2.5">
-          <BookOpenText size={14} className="shrink-0 text-amber-200/70" />
+        <div className="relative z-10 flex items-center gap-2.5 border-t border-white/[0.08] bg-black/35 px-4 py-2.5 backdrop-blur-sm">
+          <BookOpenText size={14} className="shrink-0 text-amber-200/75" />
           <div className="min-w-0">
-            <div className="truncate text-[9px] font-extrabold uppercase tracking-[0.14em] text-amber-200/55">{activeArc.title}</div>
-            <div className="truncate text-[10px] font-semibold text-slate-300">{activeArc.currentStage.objective}</div>
+            <div className="truncate text-[9px] font-extrabold uppercase tracking-[0.14em] text-amber-200/65">{activeArc.title}</div>
+            <div className="truncate text-[10px] font-semibold text-slate-200">{activeArc.currentStage.objective}</div>
           </div>
         </div>
       )}
@@ -66,6 +99,8 @@ interface StoryFeedProps {
   node?: WorldNode;
   day: number;
   activeArc?: StoryArc;
+  sceneBackgroundId?: string;
+  onEditSceneBackground?: () => void;
   speechStyle: SpeechStyle;
   portraitOverrides: Record<string, PortraitRef>;
   playerId?: string;
@@ -82,6 +117,8 @@ export function StoryFeed({
   node,
   day,
   activeArc,
+  sceneBackgroundId,
+  onEditSceneBackground,
   speechStyle,
   portraitOverrides,
   playerId,
@@ -128,7 +165,13 @@ export function StoryFeed({
           if (nearBottom) setNewMessages(0);
         }}
       >
-        <SceneCard node={node} day={day} activeArc={activeArc} />
+        <SceneCard
+          node={node}
+          day={day}
+          activeArc={activeArc}
+          backgroundId={sceneBackgroundId}
+          onEditBackground={onEditSceneBackground}
+        />
         <div className="mb-1 flex items-center gap-3">
           <span className="gold-rule h-px flex-1" />
           <span className="text-[9px] font-extrabold uppercase tracking-[0.22em] text-slate-600">Story log</span>

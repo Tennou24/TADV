@@ -44,11 +44,12 @@ export async function buildCampaignExportZip(
 
   let portraitCount = 0;
   try {
-    const assets = await db.assets.where('kind').equals('portrait').toArray();
+    const assets = await db.assets.toArray();
     for (const asset of assets) {
       const ext = asset.mimeType.includes('png') ? 'png' : 'webp';
       const buf = new Uint8Array(await asset.blob.arrayBuffer());
-      files[`portraits/${asset.assetId}.${ext}`] = buf;
+      const folder = asset.kind === 'background' ? 'backgrounds' : 'portraits';
+      files[`${folder}/${asset.assetId}.${ext}`] = buf;
       portraitCount++;
     }
   } catch {
@@ -56,7 +57,7 @@ export async function buildCampaignExportZip(
   }
 
   const bytes = zipSync(files, { level: 6 });
-  const safeName = options.state.campaignName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'tadv-save';
+  const safeName = options.state.campaignName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'maverick-world';
   const filename = `${safeName}-day${options.state.clock.day}.zip`;
   return { bytes, filename, portraitCount };
 }
@@ -80,8 +81,11 @@ export async function importCampaignFromZipBytes(
 
   let importedPortraits = 0;
   for (const [path, content] of Object.entries(files)) {
-    if (!path.startsWith('portraits/')) continue;
-    const filename = path.slice('portraits/'.length);
+    const isPortrait = path.startsWith('portraits/');
+    const isBackground = path.startsWith('backgrounds/');
+    if (!isPortrait && !isBackground) continue;
+    const prefix = isPortrait ? 'portraits/' : 'backgrounds/';
+    const filename = path.slice(prefix.length);
     const dot = filename.lastIndexOf('.');
     if (dot <= 0) continue;
     const assetId = filename.slice(0, dot);
@@ -90,7 +94,7 @@ export async function importCampaignFromZipBytes(
     const blob = new Blob([content.slice()], { type: mimeType });
     const rec: GlobalAssetRecord = {
       assetId,
-      kind: 'portrait',
+      kind: isBackground ? 'background' : 'portrait',
       mimeType,
       blob,
       createdAt: Date.now(),

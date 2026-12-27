@@ -6,7 +6,7 @@ import { Ruleset } from '../../types/ruleset';
 import { PortraitTargetInfo } from '../PortraitUploader';
 
 export type DrawerTab = 'character' | 'party' | 'bag' | 'quests' | 'map' | 'shop' | 'codex' | 'settings' | null;
-export type SettingsSection = 'general' | 'apis' | 'prompts' | 'schema' | 'usage' | 'backups';
+export type SettingsSection = 'general' | 'apis' | 'image_gen' | 'prompts' | 'schema' | 'usage' | 'backups';
 
 export interface DrawerProps {
   tab: DrawerTab;
@@ -39,6 +39,8 @@ export interface DrawerProps {
   onSaveManualCopy: (label?: string) => Promise<string>;
   onRestoreBackup: (snapshot: GameState | AutoBackupEntry['state']) => void;
   onOpenCampaigns: () => void;
+  onReturnHome?: () => void;
+  isLandingSettings?: boolean;
   onTravelExit: (exit: NodeExit) => void;
   textScale: 'small' | 'normal' | 'large';
   onTextScaleChange: (scale: 'small' | 'normal' | 'large') => void;

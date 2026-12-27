@@ -19,6 +19,9 @@ interface GameHeaderProps {
   player?: Entity;
   clock: GameState['clock'];
   gold: number;
+  currencyLabel?: string;
+  hpLabel?: string;
+  mpLabel?: string;
   contextPct: number;
   saveStatus: 'saving' | 'saved' | 'error';
   canUndo: boolean;
@@ -34,6 +37,9 @@ export function GameHeader({
   player,
   clock,
   gold,
+  currencyLabel = 'gold',
+  hpLabel = 'Health',
+  mpLabel = 'Focus',
   contextPct,
   saveStatus,
   canUndo,
@@ -69,15 +75,15 @@ export function GameHeader({
           <h1 className="mt-0.5 truncate font-serif text-[23px] font-semibold leading-7 tracking-[-0.02em] text-slate-50">{node?.name ?? 'Uncharted'}</h1>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-200"><Coins size={13} />{gold}<span className="text-[9px] uppercase text-amber-200/50">gold</span></span>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-200"><Coins size={13} />{gold}<span className="text-[10px] uppercase text-amber-200/55">{currencyLabel}</span></span>
           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold text-slate-400"><Clock3 size={11} />{formatClockShort(clock)}</span>
         </div>
       </div>
 
       <div className="mt-3 flex items-end gap-3 pb-3">
         <div className="flex min-w-0 flex-1 gap-3">
-          <ResourceBar label="Health" value={player?.pools.hp ?? 0} max={player?.derived.max_hp ?? 1} tone="hp" />
-          <ResourceBar label="Focus" value={player?.pools.mp ?? 0} max={player?.derived.max_mp ?? 1} tone="mp" />
+          <ResourceBar label={hpLabel} value={player?.pools.hp ?? 0} max={player?.derived.max_hp ?? 1} tone="hp" />
+          <ResourceBar label={mpLabel} value={player?.pools.mp ?? 0} max={player?.derived.max_mp ?? 1} tone="mp" />
         </div>
         <button type="button" onClick={onOpenUsage} className={cn('pressable flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2', contextTone)} title="Context and cache usage">
           <ShieldCheck size={12} />

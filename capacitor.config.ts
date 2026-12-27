@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.tadv.worldsim',
-  appName: 'TADV',
+  appName: 'Maverick',
   webDir: 'dist',
   plugins: {
     CapacitorHttp: {

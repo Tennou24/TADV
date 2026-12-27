@@ -1,4 +1,5 @@
 import { CodexCategory, CodexEntry, CodexVisibility, GameStateSnapshot, WorldPack } from '../types/game';
+import { findWorldNode } from './worldNodes';
 
 export interface CodexDraftInput {
   title: string;
@@ -126,7 +127,7 @@ export function estimateContextTokens(
   historyTokens: number;
   volatileTokens: number;
 } {
-  const node = pack.nodes.find((n) => n.id === state.currentNodeId);
+  const node = findWorldNode(pack, state, state.currentNodeId);
   const pinnedChars = state.codex
     .filter((c) => c.pinned)
     .reduce((sum, c) => sum + c.title.length + c.summary.length + 32, 0);

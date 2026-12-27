@@ -289,12 +289,12 @@ export function createOfflineDirectorBeat(
     consequenceFlags: { [`stage_${stageNum}`]: 'resolved' },
     arcCompleted: false,
     nextStage: {
-      title: stageNum === 1 ? 'Echoes Below the Arch' : 'Heart of the Frontier Mystery',
-      summary: `Your choice ("${trimmed.slice(0, 72)}") uncovered fresh incense markings leading deeper into Oakhaven’s roots.`,
+      title: stageNum === 1 ? 'The Trail Deepens' : 'Heart of the Mystery',
+      summary: `Your choice ("${trimmed.slice(0, 72)}") opened a new lead in the ongoing story.`,
       objective:
         stageNum === 1
-          ? 'Reach Mossy Cavern and inspect the Collapsed Archway.'
-          : 'Confront the guardian beyond the archway and decide the relic’s fate.',
+          ? 'Follow the newly uncovered lead to its source.'
+          : 'Confront the turning point and decide what happens next.',
       resolutionHint: 'Use the Resolve Stage button once you decide how it plays out.',
     },
   };
@@ -526,7 +526,7 @@ export function buildCompactionPrompt(params: {
     'Summarize these oldest RP log messages into 1 compact chapter bullet + propose durable Codex facts and location-scoped NPC memory notes.',
     `Eligible present NPC IDs: ${cast}`,
     'Return STRICT JSON ONLY:',
-    '{ "chapter_summary": "concise 2-4 sentence summary", "proposed_codex_facts": [{"title":"...","category":"lore|location|npc|faction|item|rumor|event","summary":"...","keywords":["..."],"linkedEntityIds":[],"visibility":"player","pinned":false}], "proposed_npc_memories": [{"entityId":"npc_garrick","note":"short memory"}] }',
+    '{ "chapter_summary": "concise 2-4 sentence summary", "proposed_codex_facts": [{"title":"...","category":"lore|location|npc|faction|item|rumor|event","summary":"...","keywords":["..."],"linkedEntityIds":[],"visibility":"player","pinned":false}], "proposed_npc_memories": [{"entityId":"npc_id","note":"short memory"}] }',
     '',
     'MESSAGES TO COMPACT:',
     transcript,

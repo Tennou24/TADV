@@ -9,10 +9,10 @@ export interface SavedCampaignRecord {
   state: GameState;
 }
 
-/** Global asset store separated from campaign JSON (WebP portraits). */
+/** Global asset store separated from campaign JSON (WebP portraits & scene backgrounds). */
 export interface GlobalAssetRecord {
   assetId: string;
-  kind: 'portrait';
+  kind: 'portrait' | 'background';
   mimeType: string;
   blob: Blob;
   createdAt: number;

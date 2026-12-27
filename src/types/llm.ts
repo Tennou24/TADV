@@ -12,6 +12,7 @@ export type LlmTaskKind =
   | 'director_beat'
   | 'npc_sheet_gen'
   | 'world_expansion'
+  | 'world_builder'
   | 'compaction';
 
 export const LLM_TASK_LABELS: Record<LlmTaskKind, string> = {
@@ -20,8 +21,32 @@ export const LLM_TASK_LABELS: Record<LlmTaskKind, string> = {
   director_beat: 'Director Beat',
   npc_sheet_gen: 'NPC Sheet Gen',
   world_expansion: 'World Expansion',
+  world_builder: 'World Builder & Lore Organizer',
   compaction: 'Compaction / Summary',
 };
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  contextLength?: number;
+  pricingHint?: string;
+}
+
+export interface NovelAiSettings {
+  enabled: boolean;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  defaultPositiveTags: string;
+  defaultNegativePrompt: string;
+  steps: number;
+  scale: number;
+  sampler: string;
+  portraitWidth: number;
+  portraitHeight: number;
+  backgroundWidth: number;
+  backgroundHeight: number;
+}
 
 export interface OpenRouterCacheSettings {
   cachingMode: OpenRouterCacheMode;
@@ -174,6 +199,7 @@ export interface LlmGlobalSettings {
   rollingAutoBackupEnabled: boolean;
   promptBlocksByTask: Record<LlmTaskKind, PromptBlock[]>;
   npcSheetSchema: NpcSheetFieldDef[];
+  novelAi: NovelAiSettings;
   allTimeUsage: UsageTotals;
 }
 

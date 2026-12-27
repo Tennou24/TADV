@@ -13,5 +13,7 @@ export * from './promptBuilder';
 export * from './llmValidator';
 export * from './llmClient';
 export * from './livingWorld';
+export * from './worldBuilder';
+export * from './novelaiClient';
 export * from './backup';
 export * from './gameEngine';

@@ -52,6 +52,7 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
       Array.isArray(raw.npcSheetSchema) && raw.npcSheetSchema.length > 0
         ? raw.npcSheetSchema
         : defaults.npcSheetSchema,
+    novelAi: { ...defaults.novelAi, ...(raw.novelAi ?? {}) },
     allTimeUsage: { ...EMPTY_USAGE_TOTALS, ...(raw.allTimeUsage ?? {}) },
   };
 }

@@ -3,14 +3,23 @@ import {
   AVAILABLE_TEMPLATE_VARS,
   createDefaultNpcSchemaCopy,
   createDefaultPromptBlocksByTask,
+  DEFAULT_NOVELAI_SETTINGS,
 } from '../data/llmDefaults';
-import { estimateContextTokens, GameAction } from '../engine';
+import {
+  estimateContextTokens,
+  fetchAvailableModels,
+  GameAction,
+  generateNovelAiAsset,
+} from '../engine';
+import { useAssetUrl } from '../store/assets';
 import { GameState, WorldPack } from '../types/game';
 import {
   ApiProfile,
   LLM_TASK_LABELS,
   LlmGlobalSettings,
   LlmTaskKind,
+  ModelOption,
+  NovelAiSettings,
   NpcFieldType,
   NpcSheetFieldDef,
   NpcUiPlacement,
@@ -20,7 +29,7 @@ import {
 } from '../types/llm';
 
 interface LlmSettingsPanelsProps {
-  section: 'apis' | 'prompts' | 'schema' | 'usage';
+  section: 'apis' | 'image_gen' | 'prompts' | 'schema' | 'usage';
   state: GameState;
   pack: WorldPack;
   dispatch: (action: GameAction) => void;
@@ -112,6 +121,17 @@ export function LlmSettingsPanels({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
+  const [fetchedModels, setFetchedModels] = useState<ModelOption[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelSearch, setModelSearch] = useState('');
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+
+  const [naiTesting, setNaiTesting] = useState(false);
+  const [naiTestMsg, setNaiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [naiPreviewAssetId, setNaiPreviewAssetId] = useState<string | undefined>(undefined);
+  const naiPreviewUrl = useAssetUrl(naiPreviewAssetId);
+
   const [selectedTask, setSelectedTask] = useState<LlmTaskKind>('main_rp');
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
 
@@ -157,6 +177,225 @@ export function LlmSettingsPanels({
         mainProfileId: nextMain,
       };
     });
+  }
+
+  function patchNovelAi(patch: Partial<NovelAiSettings>) {
+    onUpdateLlmSettings((prev) => ({
+      ...prev,
+      novelAi: { ...(prev.novelAi ?? DEFAULT_NOVELAI_SETTINGS), ...patch },
+    }));
+  }
+
+  async function handleFetchModels() {
+    setModelsLoading(true);
+    setModelsError(null);
+    const res = await fetchAvailableModels(profile);
+    setModelsLoading(false);
+    if (!res.ok) {
+      setModelsError(res.error);
+      return;
+    }
+    setFetchedModels(res.models);
+    setModelPickerOpen(true);
+  }
+
+  if (section === 'image_gen') {
+    const nai = llmSettings.novelAi ?? DEFAULT_NOVELAI_SETTINGS;
+    const NAI_MODEL_PRESETS = [
+      { id: 'nai-diffusion-4-5-full', label: 'NAI 4.5 Full' },
+      { id: 'nai-diffusion-4-full', label: 'NAI 4 Full' },
+      { id: 'nai-diffusion-3', label: 'NAI 3 Anime' },
+    ];
+    const NAI_SAMPLERS = [
+      'k_euler_ancestral',
+      'k_euler',
+      'k_dpmpp_2s_ancestral',
+      'k_dpmpp_2m_sde',
+      'ddim_v3',
+    ];
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="rounded-2xl border border-violet-400/20 bg-violet-950/15 p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-violet-100">NovelAI Image Generation</div>
+              <div className="mt-0.5 text-[10px] leading-4 text-slate-400">
+                Optional portrait &amp; scene background art saved directly to your Global Asset Vault as WebP.
+              </div>
+            </div>
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
+              <input
+                type="checkbox"
+                checked={nai.enabled}
+                onChange={(e) => patchNovelAi({ enabled: e.target.checked })}
+                className="h-4 w-4 accent-violet-400"
+              />
+              Enabled
+            </label>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Persistent API Token (stripped from .zip exports)
+            </span>
+            <input
+              type="password"
+              value={nai.apiKey}
+              onChange={(e) => patchNovelAi({ apiKey: e.target.value })}
+              placeholder="pst-..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Model
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {NAI_MODEL_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => patchNovelAi({ model: preset.id })}
+                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold ${
+                    nai.model === preset.id
+                      ? 'border-violet-400 bg-violet-500/20 text-violet-100'
+                      : 'border-slate-700 bg-slate-950 text-slate-400'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <input
+              value={nai.model}
+              onChange={(e) => patchNovelAi({ model: e.target.value })}
+              placeholder="nai-diffusion-4-5-full"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+            />
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Endpoint Base URL (Android connects directly; browser may use proxy)
+            </span>
+            <input
+              value={nai.baseUrl}
+              onChange={(e) => patchNovelAi({ baseUrl: e.target.value })}
+              placeholder="https://image.novelai.net"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Default Style / Quality Tags (appended to prompts)
+            </span>
+            <textarea
+              rows={2}
+              value={nai.defaultPositiveTags}
+              onChange={(e) => patchNovelAi({ defaultPositiveTags: e.target.value })}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Default Negative Prompt (UC)
+            </span>
+            <textarea
+              rows={2}
+              value={nai.defaultNegativePrompt}
+              onChange={(e) => patchNovelAi({ defaultNegativePrompt: e.target.value })}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100"
+            />
+          </label>
+
+          <div className="grid grid-cols-3 gap-2 text-[10px]">
+            <label className="space-y-1">
+              <span className="text-slate-400">Steps</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={nai.steps}
+                onChange={(e) => patchNovelAi({ steps: Number(e.target.value) || 23 })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Guidance</span>
+              <input
+                type="number"
+                step="0.5"
+                min={1}
+                max={15}
+                value={nai.scale}
+                onChange={(e) => patchNovelAi({ scale: Number(e.target.value) || 5.5 })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Sampler</span>
+              <select
+                value={nai.sampler}
+                onChange={(e) => patchNovelAi({ sampler: e.target.value })}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[10px] text-white"
+              >
+                {NAI_SAMPLERS.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              disabled={naiTesting || !nai.apiKey.trim()}
+              onClick={async () => {
+                setNaiTesting(true);
+                setNaiTestMsg(null);
+                const res = await generateNovelAiAsset({
+                  settings: { ...nai, enabled: true },
+                  prompt: 'portrait, fantasy traveler in a lantern-lit alley, warm rim lighting',
+                  kind: 'portrait',
+                });
+                setNaiTesting(false);
+                if (res.ok && res.assetId) {
+                  setNaiPreviewAssetId(res.assetId);
+                  setNaiTestMsg({ ok: true, text: `Generated & saved test portrait (${Math.max(1, Math.round((res.sizeBytes ?? 0) / 1024))} KB WebP).` });
+                } else {
+                  setNaiTestMsg({ ok: false, text: res.error ?? 'Generation failed.' });
+                }
+              }}
+              className="flex-1 rounded-xl bg-violet-500 py-2 text-xs font-bold text-slate-950 disabled:opacity-40"
+            >
+              {naiTesting ? 'Generating test…' : 'Generate Test Portrait'}
+            </button>
+            <button
+              type="button"
+              onClick={() => patchNovelAi({ ...DEFAULT_NOVELAI_SETTINGS, apiKey: nai.apiKey, enabled: nai.enabled })}
+              className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] font-semibold text-slate-300"
+            >
+              Reset Defaults
+            </button>
+          </div>
+
+          {naiTestMsg && (
+            <div className={`rounded-xl border px-3 py-2 text-[11px] ${naiTestMsg.ok ? 'border-emerald-500/30 bg-emerald-950/40 text-emerald-200' : 'border-rose-500/30 bg-rose-950/40 text-rose-200'}`}>
+              {naiTestMsg.text}
+            </div>
+          )}
+          {naiPreviewUrl && (
+            <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-black/30 p-2">
+              <img src={naiPreviewUrl} alt="NovelAI test preview" className="h-20 w-20 rounded-lg object-cover object-top" />
+              <div className="text-[11px] text-slate-300">Saved to your Global Portrait Vault and ready to assign to any character.</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
   }
 
   if (section === 'apis') {
@@ -286,13 +525,92 @@ export function LlmSettingsPanels({
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
           />
 
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={profile.model}
-              onChange={(e) => patchProfile({ model: e.target.value })}
-              placeholder="Model slug"
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
-            />
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <input
+                value={profile.model}
+                onChange={(e) => patchProfile({ model: e.target.value })}
+                placeholder="Model ID (fetch list or type manually)"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={modelsLoading || !profile.baseUrl.trim()}
+                onClick={() => void handleFetchModels()}
+                className="shrink-0 rounded-lg border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 disabled:opacity-40"
+              >
+                {modelsLoading ? 'Loading…' : fetchedModels.length > 0 ? 'Refresh Models' : 'Fetch Models'}
+              </button>
+            </div>
+
+            {modelsError && (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-[10px] text-rose-200">
+                {modelsError} — you can still enter any model slug manually above.
+              </div>
+            )}
+
+            {fetchedModels.length > 0 && (
+              <div className="rounded-xl border border-slate-700/80 bg-slate-950/80 p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    value={modelSearch}
+                    onChange={(e) => {
+                      setModelSearch(e.target.value);
+                      setModelPickerOpen(true);
+                    }}
+                    placeholder={`Search ${fetchedModels.length} models…`}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-100 placeholder:text-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setModelPickerOpen((open) => !open)}
+                    className="shrink-0 text-[10px] font-semibold text-slate-400 hover:text-slate-200"
+                  >
+                    {modelPickerOpen ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+                {modelPickerOpen && (
+                  <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                    {fetchedModels
+                      .filter((m) => {
+                        const q = modelSearch.trim().toLowerCase();
+                        return !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+                      })
+                      .slice(0, 60)
+                      .map((m) => {
+                        const selected = m.id === profile.model;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              patchProfile({ model: m.id });
+                              setModelPickerOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
+                              selected
+                                ? 'border-amber-400/50 bg-amber-400/15 text-amber-100'
+                                : 'border-transparent bg-slate-900/60 text-slate-200 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[11px] font-semibold">{m.name}</div>
+                              {m.name !== m.id && (
+                                <div className="truncate font-mono text-[9px] text-slate-500">{m.id}</div>
+                              )}
+                            </div>
+                            <div className="shrink-0 text-right font-mono text-[9px] text-slate-400">
+                              {m.contextLength ? <div>{Math.round(m.contextLength / 1000)}k ctx</div> : null}
+                              {m.pricingHint ? <div className="text-emerald-300/80">{m.pricingHint}</div> : null}
+                            </div>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <select
               value={profile.structuredOutputMode}
               onChange={(e) =>
@@ -300,11 +618,11 @@ export function LlmSettingsPanels({
                   structuredOutputMode: e.target.value as ApiProfile['structuredOutputMode'],
                 })
               }
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[11px] text-slate-100"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-100"
             >
-              <option value="json_object">JSON Object Mode</option>
-              <option value="json_schema">JSON Schema Mode</option>
-              <option value="prompt_only_repair">Prompt + Repair</option>
+              <option value="json_object">Structured Output: JSON Object Mode</option>
+              <option value="json_schema">Structured Output: JSON Schema Mode</option>
+              <option value="prompt_only_repair">Structured Output: Prompt + Repair</option>
             </select>
           </div>
 

@@ -1,19 +1,20 @@
-# TADV — Living World RP
+# Maverick — Living World RP
 
-TADV is an Android-first, local-first roleplaying and world-simulation frontend. A deterministic text-adventure engine owns game state, dice, combat, inventory, quests, and the world clock; an optional OpenAI-compatible narrator adds rich roleplay and improvisation.
+Maverick (formerly TADV) is an Android-first, local-first roleplaying and world-simulation frontend. A deterministic text-adventure engine owns game state, dice, combat, inventory, quests, and the world clock; an optional OpenAI-compatible narrator adds rich roleplay and improvisation.
 
 The app is fully playable offline. No account, API key, or cloud database is required.
 
 ## Highlights
 
 - Cinematic, thumb-first Android interface with responsive sheets and accessible touch controls
-- Narrative RP and instant Terse play modes
+- World-first landing page and three-stage manual/AI-assisted World Creation Studio
+- Narrative RP with configurable OpenRouter and custom OpenAI-compatible narrators
+- Live model discovery, prompt blocks, cache inspection, and token accounting
+- Optional NovelAI portrait and scene-background generation with a local WebP asset vault
 - Unified story feed with distinct dialogue, narration, dice, combat, loot, and quest presentation
 - JRPG battle stage with turn order, range bands, target selection, interactive dice, and reduced-motion support
 - Character, party, inventory, crafting, contracts, dynamic story arcs, world map, and living Codex
-- Multiple local campaigns with custom hero names, switching, duplication, import, restart, and safe deletion
-- Global WebP portrait vault stored separately from campaign saves
-- Configurable OpenRouter and custom OpenAI-compatible narrators, prompt blocks, cache inspection, and token accounting
+- Multiple local worlds with custom protagonists, switching, duplication, import, restart, and safe deletion
 - Portable `.zip` campaign backups with API-key stripping enabled by default
 
 ## Run locally
@@ -38,7 +39,7 @@ npm run preview
 
 ## Android
 
-An installable debug APK is included at [`artifacts/android/TADV-0.2.0-debug.apk`](./artifacts/android/TADV-0.2.0-debug.apk) for phone testing. It supports **Android 6.0 and newer** and is debug-signed, not production-signed. See the [Android phone-testing guide](./docs/ANDROID_TESTING.md) for installation steps, update warnings, and a smoke-test checklist.
+An installable `0.3.0` debug APK is included at [`artifacts/android/TADV-0.3.0-debug.apk`](./artifacts/android/TADV-0.3.0-debug.apk) for phone testing. It supports **Android 6.0 and newer** and is debug-signed, not production-signed. See the [Android phone-testing guide](./docs/ANDROID_TESTING.md) for installation steps, update warnings, checksum verification, troubleshooting, and a smoke-test checklist.
 
 The native `android/` project is committed. After changing the web app, rebuild and synchronize it with Capacitor:
 
@@ -94,4 +95,4 @@ Fonts are bundled locally, so typography also works offline.
 
 ## Release notes
 
-See [CHANGELOG.md](./CHANGELOG.md) for the complete Milestone 5 / `0.2.0` implementation and verification record. The original product and engine blueprint remains in [design.md](./design.md).
+See [CHANGELOG.md](./CHANGELOG.md) for the complete Milestone 6 / `0.3.0` implementation and verification record, plus earlier releases. The product and engine blueprint remains in [design.md](./design.md).
