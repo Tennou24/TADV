@@ -1,0 +1,96 @@
+# TADV — Living World RP
+
+TADV is an Android-first, local-first roleplaying and world-simulation frontend. A deterministic text-adventure engine owns game state, dice, combat, inventory, quests, and the world clock; an optional OpenAI-compatible narrator adds rich roleplay and improvisation.
+
+The app is fully playable offline. No account, API key, or cloud database is required.
+
+## Highlights
+
+- Cinematic, thumb-first Android interface with responsive sheets and accessible touch controls
+- Narrative RP and instant Terse play modes
+- Unified story feed with distinct dialogue, narration, dice, combat, loot, and quest presentation
+- JRPG battle stage with turn order, range bands, target selection, interactive dice, and reduced-motion support
+- Character, party, inventory, crafting, contracts, dynamic story arcs, world map, and living Codex
+- Multiple local campaigns with custom hero names, switching, duplication, import, restart, and safe deletion
+- Global WebP portrait vault stored separately from campaign saves
+- Configurable OpenRouter and custom OpenAI-compatible narrators, prompt blocks, cache inspection, and token accounting
+- Portable `.zip` campaign backups with API-key stripping enabled by default
+
+## Run locally
+
+Requirements: Node.js and npm.
+
+```sh
+npm install
+npm run dev
+```
+
+Vite serves the app at `http://localhost:5173`.
+
+## Verify a production build
+
+```sh
+npm test
+npm run typecheck
+npm run build
+npm run preview
+```
+
+## Android
+
+The project uses Capacitor. Generate the Android project once, then build and sync changes:
+
+```sh
+npm run cap:add:android
+npm run cap:sync
+```
+
+Open the generated `android/` project in Android Studio to run on a device or emulator. The interface includes safe-area handling, Capacitor haptics, native-compatible HTTP support, and Android back-button behavior for sheets and dialogs.
+
+## Narrator setup
+
+Offline play works immediately. To enable generated narration, open **Settings → Narrator** and configure an OpenRouter or custom OpenAI-compatible profile. Tasks such as narration, intent parsing, world expansion, companion generation, Director Beats, and compaction can use separate routes.
+
+API profiles are global to the device, not embedded in campaign JSON. Exported bundles strip API keys by default.
+
+## Saves and privacy
+
+- Campaigns, portraits, preferences, and backups are stored locally with IndexedDB.
+- The active campaign is remembered between launches.
+- Autosaves are serialized per campaign to prevent stale writes from replacing newer turns.
+- Destructive campaign, snapshot, Codex, and portrait actions require confirmation.
+- The interface includes a recovery boundary that reloads without clearing user data.
+
+Use **Settings → Data** to export a portable backup before moving devices or making risky changes.
+
+## Project structure
+
+```text
+src/
+  components/
+    campaign/   First launch and campaign manager
+    combat/     Classic-feed encounter presentation
+    composer/   RP input, exploration, and shared combat actions
+    feed/       Story timeline and current-scene presentation
+    layout/     HUD, active cast, and primary navigation
+    overlays/   NPC, expansion, failure, and recovery dialogs
+    panels/     Character, party, inventory, journal, world, and settings
+    ui/         Shared accessible UI primitives
+  data/         Editable ruleset, world pack, and LLM defaults
+  engine/       Deterministic game and validation logic
+  platform/     Capacitor integration
+  store/        Dexie persistence and React game store
+  types/        Game, ruleset, and LLM contracts
+```
+
+`src/App.tsx` coordinates the experience. Game rules remain independent from the presentation layer.
+
+## Tech
+
+React · TypeScript · Vite · Tailwind CSS · Capacitor · Dexie · Zod · Vitest · Lucide icons
+
+Fonts are bundled locally, so typography also works offline.
+
+## Release notes
+
+See [CHANGELOG.md](./CHANGELOG.md) for the complete Milestone 5 / `0.2.0` implementation and verification record. The original product and engine blueprint remains in [design.md](./design.md).

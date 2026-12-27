@@ -3,6 +3,7 @@ import { GameAction } from '../engine';
 import { SavedCampaignRecord } from '../store/db';
 import { AutoBackupEntry, GameState } from '../types/game';
 import { LlmGlobalSettings } from '../types/llm';
+import { ConfirmDialog } from './ui/AppUI';
 
 interface BackupsPanelProps {
   state: GameState;
@@ -35,6 +36,7 @@ export function BackupsPanel({
   const [copyLabel, setCopyLabel] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{ label: string; snapshot: GameState | AutoBackupEntry['state'] } | null>(null);
 
   async function handleExport() {
     setBusy(true);
@@ -67,6 +69,7 @@ export function BackupsPanel({
   }
 
   return (
+    <>
     <div className="space-y-3 text-xs">
       {/* .zip Export / Import */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3 space-y-2.5">
@@ -115,7 +118,7 @@ export function BackupsPanel({
             onClick={() => void handleExport()}
             className="flex-1 rounded-xl bg-amber-500 py-2 font-bold text-slate-950 disabled:opacity-40"
           >
-            ⬇ Export .zip
+            Export .zip
           </button>
           <button
             type="button"
@@ -123,7 +126,7 @@ export function BackupsPanel({
             onClick={() => fileRef.current?.click()}
             className="flex-1 rounded-xl border border-slate-600 bg-slate-800 py-2 font-semibold text-slate-100 disabled:opacity-40"
           >
-            ⬆ Import .zip
+            Import .zip
           </button>
         </div>
 
@@ -196,10 +199,7 @@ export function BackupsPanel({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    onRestoreBackup(bak.state);
-                    setStatusMsg({ ok: true, text: `Restored "${bak.label}".` });
-                  }}
+                  onClick={() => setPendingRestore({ label: bak.label, snapshot: bak.state })}
                   className="shrink-0 rounded bg-slate-800 px-2 py-1 text-amber-200 hover:bg-slate-700"
                 >
                   Restore
@@ -228,13 +228,10 @@ export function BackupsPanel({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      onRestoreBackup(copy.state);
-                      setStatusMsg({ ok: true, text: `Loaded "${copy.name}".` });
-                    }}
+                    onClick={() => setPendingRestore({ label: copy.name, snapshot: copy.state })}
                     className="shrink-0 rounded bg-slate-800 px-2 py-1 text-sky-200 hover:bg-slate-700"
                   >
-                    Load
+                    Restore
                   </button>
                 </div>
               ))}
@@ -242,7 +239,7 @@ export function BackupsPanel({
         )}
 
         <div className="text-[9px] text-slate-500">
-          On Android APK, pair this with Capacitor Filesystem to mirror rolling <code>.zip</code> backups to a user-chosen folder.
+          Snapshots stay on this device. Export a portable <code>.zip</code> bundle for off-device backups or sharing.
         </div>
       </div>
 
@@ -276,5 +273,7 @@ export function BackupsPanel({
         </div>
       </div>
     </div>
+    {pendingRestore && <ConfirmDialog title={`Restore “${pendingRestore.label}”?`} description="This replaces the current campaign’s progress with the selected snapshot. The existing rolling backups and other saved adventures are preserved." confirmLabel="Restore snapshot" danger onClose={() => setPendingRestore(null)} onConfirm={() => { onRestoreBackup(pendingRestore.snapshot); setStatusMsg({ ok: true, text: `Restored “${pendingRestore.label}”.` }); }} />}
+    </>
   );
 }

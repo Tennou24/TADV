@@ -247,7 +247,7 @@ export function createInitialGameState(
         currentStage: {
           title: 'Rumor at the Frontier',
           summary: 'Town watch and Guild Hall speak of strange incense drifting out of the old cavern masonry.',
-          objective: 'Investigate the Collapsed Archway in Mossy Cavern (Fog-of-War exit).',
+          objective: 'Investigate the Collapsed Archway beyond Mossy Cavern.',
           resolutionHint: 'Travel to Mossy Cavern and enter the uncharted exit, or advance this arc manually.',
         },
       },
@@ -259,8 +259,8 @@ export function createInitialGameState(
   const withIntro = appendFeed(
     snapshot,
     'narration',
-    `Welcome to ${pack.name}. You stand in ${startNode?.name ?? pack.startNodeId} with Garrick (Tank) and Mira (Healer). Zero API keys required — use the action chips or type a line below!`,
-    { pills: ['Offline Core', 'Terse/MUD'] },
+    `After days on the frontier road, you reach ${startNode?.name ?? pack.startNodeId} with Garrick, a steadfast tank, and Mira, a resourceful healer.\n\nBeyond the town lanterns, old roads lead into wild country—and something beneath the hills is stirring. Your story is yours to shape.`,
+    { pills: ['Your story begins', 'Offline ready'] },
   );
 
   return {
@@ -795,7 +795,7 @@ export function dispatchGameAction(
           portraitFit: pRef?.fit ?? player.portraitFit,
         },
         targetLabel,
-        pills: [targetLabel, 'Offline Note (LLM M3)'],
+        pills: [targetLabel],
       });
       return withSnapshot(state, next, false);
     }
@@ -834,7 +834,7 @@ export function dispatchGameAction(
           appendFeed(
             base,
             'warning',
-            `${exit.label}: ${exit.rumorHook ?? 'Uncharted exit reserved for Fog-of-War LLM expansion (Milestone 4).'}`,
+            `${exit.label}: ${exit.rumorHook ?? 'An uncharted path waits beyond the known map. Expand it to reveal a persistent new location.'}`,
             { pills: ['Uncharted Hook'] },
           ),
           false,

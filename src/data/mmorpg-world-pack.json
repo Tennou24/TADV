@@ -1,7 +1,7 @@
 {
   "id": "oakhaven_slice_v1",
   "name": "Oakhaven Frontier",
-  "description": "Starter MMORPG vertical slice: hub town, guild hall, smithy, sunlit meadows, and mossy cavern.",
+  "description": "A lantern-lit frontier of guild contracts, wild meadows, and secrets buried beneath old stone.",
   "startNodeId": "node_town_square",
   "startClock": {
     "day": 1,

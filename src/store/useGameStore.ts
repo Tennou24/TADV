@@ -36,6 +36,7 @@ import {
   GameState,
   NodeExit,
   PendingRollRequest,
+  PlayMode,
   Role,
   StoryArc,
   WorldPack,
@@ -52,9 +53,13 @@ import {
 } from '../types/llm';
 import { Ruleset, RulesetSchema } from '../types/ruleset';
 import {
+  ACTIVE_CAMPAIGN_ID_SETTING_KEY,
+  deleteCampaignState,
   listSavedCampaignCopies,
   loadCampaignState,
+  loadGlobalSetting,
   saveCampaignState,
+  saveGlobalSetting,
   SavedCampaignRecord,
 } from './db';
 import {
@@ -71,6 +76,34 @@ export const ACTIVE_RULESET: Ruleset = RulesetSchema.parse(rawRuleset);
 export const ACTIVE_WORLD_PACK: WorldPack = WorldPackSchema.parse(rawWorldPack) as WorldPack;
 
 const DEFAULT_CAMPAIGN_ID = 'camp_oakhaven_1';
+
+export type SaveStatus = 'saving' | 'saved' | 'error';
+
+export interface StartCampaignOptions {
+  campaignName: string;
+  heroName?: string;
+  playMode: PlayMode;
+}
+
+function isCompatibleCampaignState(state: GameState | null | undefined): state is GameState {
+  return Boolean(
+    state &&
+      state.campaignId &&
+      state.rulesetId === ACTIVE_RULESET.id &&
+      state.version === 1,
+  );
+}
+
+function migrateLoadedCampaign(state: GameState | null | undefined, campaignId: string): GameState | null {
+  if (!isCompatibleCampaignState(state)) return null;
+  try {
+    // Keep every save field (including portrait references) while canonicalizing the record ID.
+    return migrateGameState({ ...state, campaignId });
+  } catch (err) {
+    console.warn(`Could not migrate campaign "${campaignId}":`, err);
+    return null;
+  }
+}
 
 function getEventDurationMs(event: CombatAnimEvent, fastForward: boolean): number {
   if (event.type === 'victory' || event.type === 'defeat') return 0;
@@ -122,7 +155,25 @@ export function useGameStore() {
   const [compactionDraft, setCompactionDraft] = useState<CompactionDraft | null>(null);
   const [rollingBackups, setRollingBackups] = useState<AutoBackupEntry[]>([]);
   const [savedCopies, setSavedCopies] = useState<SavedCampaignRecord[]>([]);
+  const savedCopiesRef = useRef<SavedCampaignRecord[]>(savedCopies);
+  savedCopiesRef.current = savedCopies;
   const [hydrated, setHydrated] = useState(false);
+  const hydratedRef = useRef(false);
+  const [showWelcome, setShowWelcome] = useState(true);
+  const showWelcomeRef = useRef(true);
+  const [activeCampaignId, setActiveCampaignId] = useState<string | null>(null);
+  const activeCampaignIdRef = useRef<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+
+  const mountedRef = useRef(false);
+  const campaignTransitionRef = useRef(0);
+  const campaignListRequestRef = useRef(0);
+  const backupRefreshRequestRef = useRef(0);
+  const saveRequestRef = useRef(0);
+  const lastSaveStateRef = useRef<GameState | null>(null);
+  const pendingCampaignWritesRef = useRef(new Map<Promise<boolean>, string>());
+  const campaignWriteChainsRef = useRef(new Map<string, Promise<boolean>>());
+  const activeCampaignIdWriteRef = useRef<Promise<void>>(Promise.resolve());
 
   // Transient JRPG combat animation queue (never persisted to IndexedDB)
   const [animQueue, setAnimQueue] = useState<CombatAnimEvent[]>([]);
@@ -132,44 +183,209 @@ export function useGameStore() {
     { entityId: string; band: 'Melee' | 'Close' | 'Far'; team: 'party' | 'enemy' }[]
   >([]);
 
-  // Hydrate saved state, global LLM settings, and inspector logs from IndexedDB
+  const commitSavedCopies = useCallback((copies: SavedCampaignRecord[]) => {
+    savedCopiesRef.current = copies;
+    if (mountedRef.current) setSavedCopies(copies);
+  }, []);
+
+  const refreshCampaignList = useCallback(async (): Promise<SavedCampaignRecord[]> => {
+    const requestId = ++campaignListRequestRef.current;
+    const copies = await listSavedCampaignCopies();
+    if (mountedRef.current && requestId === campaignListRequestRef.current) {
+      commitSavedCopies(copies);
+    }
+    return copies;
+  }, [commitSavedCopies]);
+
+  const upsertCampaignCopy = useCallback(
+    (target: GameState) => {
+      const record: SavedCampaignRecord = {
+        campaignId: target.campaignId,
+        name: target.campaignName,
+        updatedAt: Date.now(),
+        state: target,
+      };
+      const copies = [
+        record,
+        ...savedCopiesRef.current.filter((copy) => copy.campaignId !== target.campaignId),
+      ].sort((a, b) => b.updatedAt - a.updatedAt);
+      commitSavedCopies(copies);
+    },
+    [commitSavedCopies],
+  );
+
+  const invalidatePendingSaveStatus = useCallback(() => {
+    saveRequestRef.current += 1;
+    lastSaveStateRef.current = null;
+  }, []);
+
+  const clearTransientCampaignState = useCallback((next?: GameState) => {
+    setLlmBusy(false);
+    setLlmFailure(null);
+    setPendingExpansion(null);
+    setCompactionDraft(null);
+    setAnimQueue([]);
+    setActiveEvent(null);
+    setLastEnemies(next?.combat?.enemies ?? {});
+    setLastTurnOrder(next?.combat?.turnOrder ?? []);
+  }, []);
+
+  const persistActiveCampaignId = useCallback((campaignId: string): Promise<void> => {
+    const write = activeCampaignIdWriteRef.current
+      .catch(() => undefined)
+      .then(() => saveGlobalSetting(ACTIVE_CAMPAIGN_ID_SETTING_KEY, campaignId))
+      .catch((err: unknown) => {
+        console.warn('Could not persist active campaign ID:', err);
+      });
+    activeCampaignIdWriteRef.current = write;
+    return write;
+  }, []);
+
+  const activateCampaign = useCallback(
+    (next: GameState): Promise<void> => {
+      invalidatePendingSaveStatus();
+      // Update refs before React state so any render/effect observes one campaign transition.
+      activeCampaignIdRef.current = next.campaignId;
+      showWelcomeRef.current = false;
+      stateRef.current = next;
+      clearTransientCampaignState(next);
+      setActiveCampaignId(next.campaignId);
+      setShowWelcome(false);
+      setState(next);
+      return persistActiveCampaignId(next.campaignId);
+    },
+    [clearTransientCampaignState, invalidatePendingSaveStatus, persistActiveCampaignId],
+  );
+
+  const writeCampaignState = useCallback((target: GameState, reportStatus = true): Promise<boolean> => {
+    let requestId = 0;
+    if (reportStatus) {
+      requestId = ++saveRequestRef.current;
+      lastSaveStateRef.current = target;
+      if (mountedRef.current) setSaveStatus('saving');
+    }
+
+    // Serialize writes per campaign so an older, slower put cannot overwrite a newer state.
+    // Register the chain immediately; deletion waits for these before removing a record.
+    const previous = campaignWriteChainsRef.current.get(target.campaignId);
+    const request = (previous ?? Promise.resolve(true))
+      .catch(() => false)
+      .then(() => saveCampaignState(target))
+      .catch((err: unknown) => {
+        console.warn('Could not persist campaign to IndexedDB:', err);
+        return false;
+      });
+    campaignWriteChainsRef.current.set(target.campaignId, request);
+    pendingCampaignWritesRef.current.set(request, target.campaignId);
+    void request.then((saved) => {
+      pendingCampaignWritesRef.current.delete(request);
+      if (campaignWriteChainsRef.current.get(target.campaignId) === request) {
+        campaignWriteChainsRef.current.delete(target.campaignId);
+      }
+      if (
+        reportStatus &&
+        mountedRef.current &&
+        requestId === saveRequestRef.current &&
+        activeCampaignIdRef.current === target.campaignId &&
+        !showWelcomeRef.current
+      ) {
+        setSaveStatus(saved ? 'saved' : 'error');
+      }
+    });
+    return request;
+  }, []);
+
+  const waitForCampaignWrites = useCallback(async (campaignId: string) => {
+    const pending = [...pendingCampaignWritesRef.current.entries()]
+      .filter(([, id]) => id === campaignId)
+      .map(([request]) => request);
+    await Promise.allSettled(pending);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      saveRequestRef.current += 1;
+    };
+  }, []);
+
+  // Hydrate the active campaign and global data. StrictMode's discarded effect cannot commit.
   useEffect(() => {
     let active = true;
     Promise.all([
-      loadCampaignState(DEFAULT_CAMPAIGN_ID),
+      loadGlobalSetting<string>(ACTIVE_CAMPAIGN_ID_SETTING_KEY),
       loadLlmSettings(),
       loadInspectorLogs(),
       loadRollingBackups(),
       listSavedCampaignCopies(),
-    ]).then(([saved, loadedLlm, loadedLogs, loadedBackups, loadedCopies]) => {
-      if (!active) return;
-      if (saved && saved.rulesetId === ACTIVE_RULESET.id && saved.version === 1) {
-        const migrated = migrateGameState(saved);
-        stateRef.current = migrated;
-        setState(migrated);
-        if (migrated.combat) {
-          setLastEnemies(migrated.combat.enemies);
-          setLastTurnOrder(migrated.combat.turnOrder);
+    ])
+      .then(([storedActiveId, loadedLlm, loadedLogs, loadedBackups, loadedCopies]) => {
+        if (!active) return;
+
+        llmSettingsRef.current = loadedLlm;
+        setLlmSettings(loadedLlm);
+        inspectorLogsRef.current = loadedLogs;
+        setInspectorLogs(loadedLogs);
+        setRollingBackups(loadedBackups);
+        commitSavedCopies(loadedCopies);
+
+        const recordsById = new Map(loadedCopies.map((copy) => [copy.campaignId, copy]));
+        const preferredIds = [
+          ...(typeof storedActiveId === 'string' && storedActiveId ? [storedActiveId] : []),
+          DEFAULT_CAMPAIGN_ID,
+          ...loadedCopies.map((copy) => copy.campaignId),
+        ];
+        let selected: GameState | null = null;
+        for (const campaignId of new Set(preferredIds)) {
+          const record = recordsById.get(campaignId);
+          if (!record) continue;
+          selected = migrateLoadedCampaign(record.state, record.campaignId);
+          if (selected) break;
         }
-      }
-      llmSettingsRef.current = loadedLlm;
-      setLlmSettings(loadedLlm);
-      inspectorLogsRef.current = loadedLogs;
-      setInspectorLogs(loadedLogs);
-      setRollingBackups(loadedBackups);
-      setSavedCopies(loadedCopies);
-      setHydrated(true);
-    });
+
+        if (selected) {
+          // Persist the fallback choice too, so the next launch has a valid active ID.
+          void activateCampaign(selected);
+        } else {
+          activeCampaignIdRef.current = null;
+          showWelcomeRef.current = true;
+          setActiveCampaignId(null);
+          setShowWelcome(true);
+        }
+        hydratedRef.current = true;
+        setHydrated(true);
+      })
+      .catch((err: unknown) => {
+        console.warn('Could not hydrate campaign store:', err);
+        if (!active) return;
+        activeCampaignIdRef.current = null;
+        showWelcomeRef.current = true;
+        setActiveCampaignId(null);
+        setShowWelcome(true);
+        hydratedRef.current = true;
+        setHydrated(true);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [activateCampaign, commitSavedCopies]);
 
-  // Persist committed campaign state
+  // Persist committed campaign state and report the actual IndexedDB result.
   useEffect(() => {
-    if (!hydrated) return;
-    void saveCampaignState(state);
-  }, [state, hydrated]);
+    if (
+      !hydrated ||
+      showWelcome ||
+      !hydratedRef.current ||
+      showWelcomeRef.current ||
+      stateRef.current !== state ||
+      activeCampaignIdRef.current !== state.campaignId ||
+      lastSaveStateRef.current === state
+    ) {
+      return;
+    }
+    void writeCampaignState(state);
+  }, [state, hydrated, showWelcome, activeCampaignId, writeCampaignState]);
 
   // Persist global LLM settings
   useEffect(() => {
@@ -282,6 +498,12 @@ export function useGameStore() {
       setLastTurnOrder(prev.combat.turnOrder);
     }
 
+    if (next.campaignId !== activeCampaignIdRef.current) {
+      invalidatePendingSaveStatus();
+      activeCampaignIdRef.current = next.campaignId;
+      setActiveCampaignId(next.campaignId);
+      void persistActiveCampaignId(next.campaignId);
+    }
     stateRef.current = next;
     setState(next);
 
@@ -299,7 +521,7 @@ export function useGameStore() {
     if (events.length > 0) {
       setAnimQueue((q) => [...q, ...events]);
     }
-  }, []);
+  }, [invalidatePendingSaveStatus, persistActiveCampaignId]);
 
   const sendLlmTurn = useCallback(
     async (
@@ -606,14 +828,16 @@ export function useGameStore() {
   );
 
   const refreshBackups = useCallback(async () => {
-    const [rb, copies] = await Promise.all([loadRollingBackups(), listSavedCampaignCopies()]);
-    setRollingBackups(rb);
-    setSavedCopies(copies);
-  }, []);
+    const requestId = ++backupRefreshRequestRef.current;
+    const [rb] = await Promise.all([loadRollingBackups(), refreshCampaignList()]);
+    if (mountedRef.current && requestId === backupRefreshRequestRef.current) {
+      setRollingBackups(rb);
+    }
+  }, [refreshCampaignList]);
 
   const recordRollingSnapshot = useCallback(
     async (label: string, sourceState?: GameState) => {
-      if (!llmSettingsRef.current.rollingAutoBackupEnabled) return;
+      if (!llmSettingsRef.current.rollingAutoBackupEnabled || showWelcomeRef.current) return;
       const target = sourceState ?? stateRef.current;
       const entry: AutoBackupEntry = {
         id: `bak_${Date.now()}`,
@@ -624,7 +848,7 @@ export function useGameStore() {
         state: stripPrevious(target),
       };
       const updated = await pushRollingBackup(entry);
-      setRollingBackups(updated);
+      if (mountedRef.current) setRollingBackups(updated);
     },
     [],
   );
@@ -898,6 +1122,199 @@ export function useGameStore() {
     [dispatch, recordRollingSnapshot],
   );
 
+  const startCampaign = useCallback(
+    async (options: StartCampaignOptions): Promise<void> => {
+      if (!hydratedRef.current) return;
+      const transitionId = ++campaignTransitionRef.current;
+      const knownIds = new Set(savedCopiesRef.current.map((copy) => copy.campaignId));
+      if (activeCampaignIdRef.current) knownIds.add(activeCampaignIdRef.current);
+
+      let campaignId = DEFAULT_CAMPAIGN_ID;
+      if (savedCopiesRef.current.length > 0 || knownIds.has(DEFAULT_CAMPAIGN_ID)) {
+        let timestamp = Date.now();
+        campaignId = `camp_${timestamp}`;
+        while (knownIds.has(campaignId)) {
+          timestamp += 1;
+          campaignId = `camp_${timestamp}`;
+        }
+      }
+
+      const campaignName = options.campaignName.trim() || ACTIVE_WORLD_PACK.name;
+      let next = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
+        campaignId,
+        campaignName,
+        seed: Date.now(),
+      });
+      next = { ...next, playMode: options.playMode };
+
+      const heroName = options.heroName?.trim();
+      if (heroName) {
+        const player = Object.values(next.entities).find((entity) => entity.isPlayer);
+        if (player) {
+          next = {
+            ...next,
+            entities: {
+              ...next.entities,
+              [player.id]: {
+                ...player,
+                name: heroName,
+                monogram: heroName.slice(0, 1).toUpperCase(),
+              },
+            },
+          };
+        }
+      }
+
+      const activeIdWrite = activateCampaign(next);
+      upsertCampaignCopy(next);
+      await Promise.all([activeIdWrite, writeCampaignState(next)]);
+      if (mountedRef.current && transitionId === campaignTransitionRef.current) {
+        await refreshCampaignList();
+      }
+    },
+    [activateCampaign, refreshCampaignList, upsertCampaignCopy, writeCampaignState],
+  );
+
+  const switchCampaign = useCallback(
+    async (campaignId: string): Promise<void> => {
+      if (!hydratedRef.current || !campaignId) return;
+      if (activeCampaignIdRef.current === campaignId && !showWelcomeRef.current) {
+        await refreshCampaignList();
+        return;
+      }
+
+      const transitionId = ++campaignTransitionRef.current;
+      const previousCampaignId = activeCampaignIdRef.current;
+      const previousShowWelcome = showWelcomeRef.current;
+      invalidatePendingSaveStatus();
+      // Block writes from the outgoing campaign while the new record is loading.
+      activeCampaignIdRef.current = null;
+      setActiveCampaignId(null);
+
+      await waitForCampaignWrites(campaignId);
+      const saved = await loadCampaignState(campaignId);
+      if (!mountedRef.current || transitionId !== campaignTransitionRef.current) return;
+      const migrated = migrateLoadedCampaign(saved, campaignId);
+      if (!migrated) {
+        activeCampaignIdRef.current = previousCampaignId;
+        showWelcomeRef.current = previousShowWelcome;
+        setActiveCampaignId(previousCampaignId);
+        setShowWelcome(previousShowWelcome);
+        return;
+      }
+
+      const activeIdWrite = activateCampaign(migrated);
+      await Promise.all([activeIdWrite, writeCampaignState(migrated)]);
+      if (mountedRef.current && transitionId === campaignTransitionRef.current) {
+        await refreshCampaignList();
+      }
+    },
+    [
+      activateCampaign,
+      invalidatePendingSaveStatus,
+      refreshCampaignList,
+      waitForCampaignWrites,
+      writeCampaignState,
+    ],
+  );
+
+  const resetCurrentCampaign = useCallback(async (): Promise<void> => {
+    const campaignId = activeCampaignIdRef.current;
+    if (!hydratedRef.current || showWelcomeRef.current || !campaignId) return;
+    const transitionId = ++campaignTransitionRef.current;
+    const current = stateRef.current;
+    const next = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
+      campaignId,
+      campaignName: current.campaignName,
+      seed: Date.now(),
+    });
+    const activeIdWrite = activateCampaign(next);
+    upsertCampaignCopy(next);
+    await Promise.all([activeIdWrite, writeCampaignState(next)]);
+    if (mountedRef.current && transitionId === campaignTransitionRef.current) {
+      await refreshCampaignList();
+    }
+  }, [activateCampaign, refreshCampaignList, upsertCampaignCopy, writeCampaignState]);
+
+  const deleteCampaign = useCallback(
+    async (campaignId: string): Promise<void> => {
+      if (!hydratedRef.current || !campaignId) return;
+      const deletingActive = activeCampaignIdRef.current === campaignId;
+      const previousCampaignId = activeCampaignIdRef.current;
+      const previousShowWelcome = showWelcomeRef.current;
+      const transitionId = deletingActive
+        ? ++campaignTransitionRef.current
+        : campaignTransitionRef.current;
+
+      if (deletingActive) {
+        invalidatePendingSaveStatus();
+        activeCampaignIdRef.current = null;
+        showWelcomeRef.current = true;
+        clearTransientCampaignState();
+        setActiveCampaignId(null);
+        setShowWelcome(true);
+      }
+
+      // An already-started IndexedDB put cannot be cancelled; let it finish before deleting.
+      await waitForCampaignWrites(campaignId);
+      const deleted = await deleteCampaignState(campaignId);
+      if (!mountedRef.current || transitionId !== campaignTransitionRef.current) return;
+
+      if (!deleted) {
+        if (deletingActive) {
+          activeCampaignIdRef.current = previousCampaignId;
+          showWelcomeRef.current = previousShowWelcome;
+          setActiveCampaignId(previousCampaignId);
+          setShowWelcome(previousShowWelcome);
+        }
+        return;
+      }
+
+      const copies = await refreshCampaignList();
+      if (!mountedRef.current || transitionId !== campaignTransitionRef.current || !deletingActive) {
+        return;
+      }
+
+      let next: GameState | null = null;
+      for (const copy of copies) {
+        next = migrateLoadedCampaign(copy.state, copy.campaignId);
+        if (next) break;
+      }
+
+      if (next) {
+        const activeIdWrite = activateCampaign(next);
+        await Promise.all([activeIdWrite, writeCampaignState(next)]);
+        if (mountedRef.current && transitionId === campaignTransitionRef.current) {
+          await refreshCampaignList();
+        }
+        return;
+      }
+
+      invalidatePendingSaveStatus();
+      const empty = createInitialGameState(ACTIVE_RULESET, ACTIVE_WORLD_PACK, {
+        campaignId: DEFAULT_CAMPAIGN_ID,
+      });
+      activeCampaignIdRef.current = null;
+      showWelcomeRef.current = true;
+      stateRef.current = empty;
+      clearTransientCampaignState();
+      setActiveCampaignId(null);
+      setShowWelcome(true);
+      setState(empty);
+      setSaveStatus('saved');
+      await persistActiveCampaignId('');
+    },
+    [
+      activateCampaign,
+      clearTransientCampaignState,
+      invalidatePendingSaveStatus,
+      persistActiveCampaignId,
+      refreshCampaignList,
+      waitForCampaignWrites,
+      writeCampaignState,
+    ],
+  );
+
   const exportZipBundle = useCallback(
     async (options: { includeProfiles: boolean; stripApiKeys: boolean }): Promise<string> => {
       const { bytes, filename, portraitCount } = await buildCampaignExportZip({
@@ -919,14 +1336,22 @@ export function useGameStore() {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const res = await importCampaignFromZipBytes(bytes, llmSettingsRef.current.profiles);
         await recordRollingSnapshot('Before zip import');
-        dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: res.state });
+        if (!mountedRef.current) return { ok: false, message: 'Zip import cancelled.' };
+
+        const transitionId = ++campaignTransitionRef.current;
+        const imported = migrateGameState(res.state);
+        const activeIdWrite = activateCampaign(imported);
+        upsertCampaignCopy(imported);
         if (res.importedProfiles) {
           updateLlmSettings((prev) => ({
             ...prev,
             profiles: res.importedProfiles!,
           }));
         }
-        await refreshBackups();
+        await Promise.all([activeIdWrite, writeCampaignState(imported)]);
+        if (mountedRef.current && transitionId === campaignTransitionRef.current) {
+          await refreshBackups();
+        }
         return {
           ok: true,
           message: `Imported "${res.state.campaignName}" (${res.importedPortraits} portrait${res.importedPortraits === 1 ? '' : 's'}${res.importedProfiles ? ', profiles restored' : ''}).`,
@@ -935,7 +1360,14 @@ export function useGameStore() {
         return { ok: false, message: err instanceof Error ? err.message : 'Zip import failed.' };
       }
     },
-    [dispatch, recordRollingSnapshot, refreshBackups, updateLlmSettings],
+    [
+      activateCampaign,
+      recordRollingSnapshot,
+      refreshBackups,
+      updateLlmSettings,
+      upsertCampaignCopy,
+      writeCampaignState,
+    ],
   );
 
   const saveManualCopy = useCallback(
@@ -946,18 +1378,22 @@ export function useGameStore() {
         campaignId: copyId,
         campaignName: label?.trim() || `${stateRef.current.campaignName} (D${stateRef.current.clock.day} Copy)`,
       };
-      await saveCampaignState(copyState);
+      const saved = await writeCampaignState(copyState, false);
       await refreshBackups();
-      return `Saved manual copy "${copyState.campaignName}".`;
+      return saved
+        ? `Saved manual copy "${copyState.campaignName}".`
+        : `Could not save manual copy "${copyState.campaignName}".`;
     },
-    [refreshBackups],
+    [refreshBackups, writeCampaignState],
   );
 
   const restoreBackupSnapshot = useCallback(
     (snap: GameState | AutoBackupEntry['state']) => {
+      const campaignId = activeCampaignIdRef.current;
+      if (!campaignId || showWelcomeRef.current) return;
       const next: GameState = {
         ...migrateGameState({ ...snap, previousState: null } as GameState),
-        campaignId: DEFAULT_CAMPAIGN_ID,
+        campaignId,
       };
       dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: next });
     },
@@ -975,6 +1411,9 @@ export function useGameStore() {
   return {
     state,
     hydrated,
+    showWelcome,
+    activeCampaignId,
+    saveStatus,
     ruleset: ACTIVE_RULESET,
     pack: ACTIVE_WORLD_PACK,
     dispatch,
@@ -1011,7 +1450,12 @@ export function useGameStore() {
     exportZipBundle,
     importZipBundle,
     rollingBackups,
+    campaigns: savedCopies,
     savedCopies,
+    startCampaign,
+    switchCampaign,
+    deleteCampaign,
+    resetCurrentCampaign,
     saveManualCopy,
     restoreBackupSnapshot,
     refreshBackups,

@@ -1,5 +1,8 @@
 import { useState } from 'react';
+import { Dices, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AdvantageMode, PendingRollRequest } from '../types/game';
+import { cn } from '../lib/utils';
+import { ActionButton, IconButton } from './ui/AppUI';
 
 interface RollCardProps {
   request: PendingRollRequest;
@@ -8,93 +11,29 @@ interface RollCardProps {
 }
 
 export function RollCard({ request, onRoll, onCancel }: RollCardProps) {
-  const [advMode, setAdvMode] = useState<AdvantageMode>(request.advantageMode);
-  const [enabledIds, setEnabledIds] = useState<string[]>(() =>
-    request.optionalModifiers.filter((m) => m.enabled).map((m) => m.id),
-  );
-
-  const toggleMod = (id: string) => {
-    setEnabledIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
+  const [advantage, setAdvantage] = useState<AdvantageMode>(request.advantageMode);
+  const [enabledIds, setEnabledIds] = useState<string[]>(() => request.optionalModifiers.filter((modifier) => modifier.enabled).map((modifier) => modifier.id));
   const isD20 = request.formula.toLowerCase().includes('d20');
 
   return (
-    <div className="mx-3 mb-2 rounded-2xl border border-amber-500/40 bg-slate-900/95 p-3.5 shadow-xl shadow-black/40 backdrop-blur">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-            Tap-to-Roll Check
-          </div>
-          <div className="text-sm font-semibold text-white">{request.label}</div>
-          <div className="mt-0.5 text-xs text-slate-300">
-            <span className="font-mono text-amber-200">{request.formula}</span>
-            {request.dc !== undefined && (
-              <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">
-                DC {request.dc}
-              </span>
-            )}
-            <span className="ml-2 text-slate-400">Crit {request.critThreshold}+</span>
-          </div>
+    <section aria-label="Dice check" className="dialog-enter mx-3 mb-2 overflow-hidden rounded-2xl border border-amber-200/25 bg-[#171a21]/95 shadow-[0_18px_50px_rgba(0,0,0,0.45)] backdrop-blur-xl">
+      <div className="h-px bg-gradient-to-r from-transparent via-amber-200/60 to-transparent" />
+      <div className="p-4">
+        <div className="flex items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-amber-200/20 bg-amber-200/[0.07] text-amber-200"><Dices size={22} /></span>
+          <div className="min-w-0 flex-1"><div className="text-[9px] font-extrabold uppercase tracking-[0.18em] text-amber-200/60">The dice decide</div><h3 className="mt-0.5 font-serif text-xl font-semibold text-white">{request.label}</h3><div className="mt-1.5 flex flex-wrap items-center gap-2"><span className="rounded-md bg-black/30 px-2 py-1 font-mono text-[11px] font-bold text-amber-100">{request.formula}</span>{request.dc !== undefined && <span className="text-[10px] font-bold text-slate-400">Difficulty {request.dc}</span>}<span className="text-[9px] text-slate-600">Critical {request.critThreshold}+</span></div></div>
+          <IconButton label="Cancel roll" size="sm" onClick={onCancel} className="border-transparent bg-transparent"><X size={16} /></IconButton>
         </div>
-        <button
-          onClick={onCancel}
-          className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
-        >
-          Cancel
-        </button>
+
+        {isD20 && <div className="mt-4 grid grid-cols-3 gap-2">{(['normal', 'advantage', 'disadvantage'] as const).map((mode) => <button type="button" key={mode} onClick={() => setAdvantage(mode)} aria-pressed={advantage === mode} className={cn('pressable min-h-11 rounded-xl border px-2 text-[10px] font-bold capitalize', advantage === mode ? mode === 'advantage' ? 'border-emerald-300/30 bg-emerald-300/10 text-emerald-200' : mode === 'disadvantage' ? 'border-rose-300/30 bg-rose-300/10 text-rose-200' : 'border-amber-200/30 bg-amber-200/10 text-amber-100' : 'border-white/[0.08] bg-black/20 text-slate-500')}>{mode === 'normal' ? 'Normal' : mode === 'advantage' ? 'Advantage' : 'Disadvantage'}<span className="mt-0.5 block font-mono text-[8px] font-normal opacity-60">{mode === 'normal' ? '1d20' : mode === 'advantage' ? '2d20 kh1' : '2d20 kl1'}</span></button>)}</div>}
+
+        {request.optionalModifiers.length > 0 && <div className="mt-3"><div className="mb-2 flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-slate-600"><ShieldCheck size={11} />Situational modifiers</div><div className="flex flex-wrap gap-2">{request.optionalModifiers.map((modifier) => {
+          const active = enabledIds.includes(modifier.id);
+          return <button type="button" key={modifier.id} onClick={() => setEnabledIds((ids) => active ? ids.filter((id) => id !== modifier.id) : [...ids, modifier.id])} aria-pressed={active} className={cn('pressable min-h-9 rounded-lg border px-3 text-[10px] font-semibold', active ? 'border-sky-300/30 bg-sky-300/10 text-sky-200' : 'border-white/[0.08] bg-black/20 text-slate-500')}>{active ? '✓ ' : '+ '}{modifier.label}</button>;
+        })}</div></div>}
+
+        <ActionButton variant="primary" onClick={() => onRoll(advantage, enabledIds)} className="mt-4 min-h-12 w-full text-sm"><Sparkles size={17} />Roll {advantage === 'normal' ? 'the dice' : `with ${advantage}`}</ActionButton>
       </div>
-
-      {isD20 && (
-        <div className="mt-3 flex gap-1.5">
-          {(['normal', 'advantage', 'disadvantage'] as AdvantageMode[]).map((mode) => (
-            <button
-              key={mode}
-              onClick={() => setAdvMode(mode)}
-              className={`flex-1 rounded-xl border px-2 py-1.5 text-xs font-medium capitalize transition ${
-                advMode === mode
-                  ? mode === 'advantage'
-                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                    : mode === 'disadvantage'
-                      ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
-                      : 'border-amber-400/60 bg-amber-500/20 text-amber-100'
-                  : 'border-slate-700/80 bg-slate-800/60 text-slate-300'
-              }`}
-            >
-              {mode === 'advantage' ? 'Adv (2d20kh1)' : mode === 'disadvantage' ? 'Dis (2d20kl1)' : 'Normal'}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {request.optionalModifiers.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {request.optionalModifiers.map((mod) => {
-            const active = enabledIds.includes(mod.id);
-            return (
-              <button
-                key={mod.id}
-                onClick={() => toggleMod(mod.id)}
-                className={`rounded-full border px-2.5 py-1 text-xs transition ${
-                  active
-                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
-                    : 'border-slate-700 bg-slate-800/70 text-slate-400'
-                }`}
-              >
-                {active ? '✓ ' : '+ '}
-                {mod.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      <button
-        onClick={() => onRoll(advMode, enabledIds)}
-        className="mt-3 w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow active:scale-[0.99] transition hover:bg-amber-400"
-      >
-        🎲 Roll {advMode === 'advantage' ? 'with Advantage' : advMode === 'disadvantage' ? 'with Disadvantage' : 'Now'}
-      </button>
-    </div>
+    </section>
   );
 }

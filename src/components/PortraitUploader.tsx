@@ -9,6 +9,8 @@ import {
 import { GlobalAssetRecord } from '../store/db';
 import { PortraitRef, Role } from '../types/game';
 import { PortraitFrame } from './PortraitFrame';
+import { BottomSheet, ConfirmDialog } from './ui/AppUI';
+import { Camera, Trash2 } from 'lucide-react';
 
 export interface PortraitTargetInfo {
   targetKind: 'entity' | 'ambient' | 'mob';
@@ -65,9 +67,9 @@ function VaultThumb({
         type="button"
         onClick={onDelete}
         aria-label="Delete asset from vault"
-        className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full border border-slate-700 bg-slate-950 text-[10px] text-rose-400 hover:bg-rose-950"
+        className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full border border-slate-600 bg-slate-950 text-rose-300 shadow-lg hover:bg-rose-950"
       >
-        ×
+        <Trash2 size={12} />
       </button>
     </div>
   );
@@ -88,6 +90,7 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<GlobalAssetRecord | null>(null);
 
   useEffect(() => {
     if (!target) return;
@@ -156,29 +159,9 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-[2px] sm:items-center sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md rounded-t-3xl border border-slate-700 bg-[#121620] p-4 shadow-2xl sm:rounded-3xl space-y-3 pb-safe"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-white">Portrait · {target.name}</h3>
-            <p className="text-[10px] text-slate-400">
-              Auto-resized to 512×512 WebP in global vault (never bloats campaign JSON).
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
-          >
-            Done
-          </button>
-        </div>
+    <>
+    <BottomSheet title={`Portrait · ${target.name}`} subtitle="512×512 WebP · Stored in the global asset vault" onClose={onClose} zIndex={50}>
+      <div className="space-y-3">
 
         {/* Live alignment preview: Stage 4:5 + Mini Speech Tag */}
         <div className="flex items-center justify-center gap-5 rounded-2xl border border-slate-800 bg-slate-950/70 p-3">
@@ -241,7 +224,7 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
             onClick={() => fileInputRef.current?.click()}
             className="flex-1 rounded-xl bg-emerald-500 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {busy ? 'Compressing...' : '📷 Upload / Pick Image'}
+            <span className="inline-flex items-center justify-center gap-1.5"><Camera size={14} />{busy ? 'Compressing…' : 'Upload / pick image'}</span>
           </button>
           {currentRef?.portraitId && (
             <button
@@ -276,13 +259,15 @@ export function PortraitUploader({ target, overrides, onClose, onAssign }: Portr
                     onAssign(asset.assetId, fit);
                     setStatus('Assigned portrait from vault.');
                   }}
-                  onDelete={() => void handleDeleteAsset(asset.assetId)}
+                  onDelete={() => setDeleteCandidate(asset)}
                 />
               ))}
             </div>
           </div>
         )}
       </div>
-    </div>
+    </BottomSheet>
+    {deleteCandidate && <ConfirmDialog title="Delete this portrait asset?" description="This removes the image from the global vault. Characters using it will return to their monogram portraits. Campaign progress is not affected." confirmLabel="Delete portrait" danger onClose={() => setDeleteCandidate(null)} onConfirm={() => void handleDeleteAsset(deleteCandidate.assetId)} />}
+    </>
   );
 }

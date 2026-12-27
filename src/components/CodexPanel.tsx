@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CodexDraftInput, GameAction } from '../engine';
 import { CodexCategory, CodexEntry, CodexVisibility, GameState, WorldPack } from '../types/game';
+import { ConfirmDialog } from './ui/AppUI';
 
 interface CodexPanelProps {
   state: GameState;
@@ -25,6 +26,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
   const [filter, setFilter] = useState<'all' | 'pinned' | 'hidden_gm'>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [deleteCandidate, setDeleteCandidate] = useState<CodexEntry | null>(null);
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<CodexCategory>('lore');
@@ -132,6 +134,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
   }
 
   return (
+    <>
     <div className="space-y-3">
       <div className="text-[11px] text-slate-400">
         Living Lorebook (deterministic keyword match, no RAG). <strong>Pinned</strong> facts stay in static context;
@@ -318,7 +321,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
                   </span>
                   {entry.pinned && (
                     <span className="rounded bg-amber-500/20 px-1.5 py-px text-[9px] font-semibold text-amber-200">
-                      📌 Pinned
+                      Pinned
                     </span>
                   )}
                   {entry.visibility === 'hidden_gm' && (
@@ -353,7 +356,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
                 </button>
                 <button
                   type="button"
-                  onClick={() => dispatch({ type: 'DELETE_CODEX_ENTRY', id: entry.id })}
+                  onClick={() => setDeleteCandidate(entry)}
                   className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-rose-400 hover:bg-rose-950"
                 >
                   Del
@@ -390,5 +393,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill }: C
         ))}
       </div>
     </div>
+    {deleteCandidate && <ConfirmDialog title={`Delete “${deleteCandidate.title}”?`} description="This Codex entry will no longer be available to you or included in future narrator context. Campaign progress is not affected." confirmLabel="Delete entry" danger onClose={() => setDeleteCandidate(null)} onConfirm={() => dispatch({ type: 'DELETE_CODEX_ENTRY', id: deleteCandidate.id })} />}
+    </>
   );
 }

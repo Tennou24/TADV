@@ -1,4 +1,5 @@
 import { RequestInspectorRecord } from '../types/llm';
+import { BottomSheet } from './ui/AppUI';
 
 interface RequestInspectorModalProps {
   record: RequestInspectorRecord | null;
@@ -16,31 +17,8 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
   if (!record) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-[2px] sm:items-center sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[86vh] w-full max-w-xl flex-col rounded-t-3xl border border-slate-700 bg-[#0e121b] shadow-2xl sm:rounded-3xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-white">Raw Request &amp; Cache Inspector</h3>
-            <p className="truncate text-[10px] text-slate-400">
-              {record.profileName} · {record.model} · {record.task}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200"
-          >
-            Close
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-[11px] pb-safe">
+    <BottomSheet title="Request & cache inspector" subtitle={`${record.profileName} · ${record.model} · ${record.task}`} onClose={onClose} tall zIndex={50}>
+        <div className="space-y-3 text-[11px]">
           {record.usage && (
             <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-center">
               <div>
@@ -175,7 +153,6 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
             </pre>
           </div>
         </div>
-      </div>
-    </div>
+    </BottomSheet>
   );
 }

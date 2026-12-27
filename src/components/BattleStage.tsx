@@ -1,11 +1,7 @@
 import { CSSProperties, useMemo } from 'react';
-import {
-  canReachBand,
-  GameAction,
-  getItemDef,
-  getSkillDef,
-  getWeaponRange,
-} from '../engine';
+import { Dices, List, RotateCcw, SkipForward, Sparkles, Swords } from 'lucide-react';
+import { GameAction } from '../engine';
+import { CombatActionBar } from './composer/CombatActionBar';
 import {
   ActiveStatus,
   CombatAnimEvent,
@@ -469,15 +465,6 @@ export function BattleStage({
       turnOrder.find((s) => s.entityId === activeTargetId)?.band ??
       'Melee'
     : 'Melee';
-  const weaponRange = player ? getWeaponRange(player, pack) : 'Melee';
-  const basicAttackInRange =
-    !activeTargetId || canReachBand(weaponRange, playerBand, targetBand);
-
-  const consumableInBag = state.inventory.find((entry) => {
-    const def = getItemDef(pack, entry.itemId);
-    return def?.consumableEffect?.usableInCombat && def.consumableEffect.healHp;
-  });
-
   const backdrop = getZoneBackdrop(node?.nodeType);
   const beamColors = activeEvent ? getElementColors(activeEvent.element) : null;
   const showBeam =
@@ -497,7 +484,10 @@ export function BattleStage({
 
   return (
     <div
-      className="fixed inset-0 z-30 mx-auto flex h-dvh w-full max-w-2xl flex-col overflow-hidden bg-[#080b12] text-slate-100 anim-stage-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Combat stage"
+      className="fixed inset-0 z-30 mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden border-x border-white/[0.06] bg-[#080b12] text-slate-100 anim-stage-in"
       style={animVars}
     >
       {/* Top JRPG Header + Initiative Ribbon */}
@@ -505,8 +495,8 @@ export function BattleStage({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-black uppercase tracking-wider text-rose-400">
-                ⚔ Round {currentRound}
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-rose-300">
+                <Swords size={13} /> Round {currentRound}
               </span>
               <span className="truncate text-xs font-semibold text-white">{encounterLabel}</span>
               {isFastForward && isPlayingAnim && (
@@ -528,16 +518,19 @@ export function BattleStage({
               }`}
               title="Toggle Auto-Roll (Fast-Forward Battle)"
             >
-              {state.autoRoll ? 'Auto »' : 'Tap 🎲'}
+              <span className="inline-flex items-center gap-1">{state.autoRoll ? <Sparkles size={11} /> : <Dices size={11} />}{state.autoRoll ? 'Auto' : 'Roll'}</span>
             </button>
             <button
               onClick={onCloseToFeed}
               className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
               title="Switch to Classic Feed View"
             >
-              Feed
+              <span className="inline-flex items-center gap-1"><List size={11} />Feed</span>
             </button>
             <button
+              type="button"
+              aria-label="Undo last turn"
+              title="Undo last turn"
               disabled={!state.previousState}
               onClick={() => {
                 onSkipAnim();
@@ -545,7 +538,7 @@ export function BattleStage({
               }}
               className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 disabled:opacity-30"
             >
-              ↩
+              <RotateCcw size={12} />
             </button>
           </div>
         </div>
@@ -637,7 +630,7 @@ export function BattleStage({
                 onClick={onSkipAnim}
                 className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-amber-300 hover:bg-slate-700"
               >
-                Skip ⏭
+                <span className="inline-flex items-center gap-1"><SkipForward size={11} />Skip</span>
               </button>
             </div>
           ) : playerCanAct ? (
@@ -778,7 +771,7 @@ export function BattleStage({
                     }}
                     className="flex-1 rounded-xl border border-slate-700 bg-slate-800 py-2.5 text-xs font-bold text-slate-100"
                   >
-                    ↩ Undo Turn
+                    Undo Turn
                   </button>
                 )}
                 <button
@@ -818,72 +811,16 @@ export function BattleStage({
             />
           </div>
         ) : playerCanAct && player && activeTargetId ? (
-          <div className="flex flex-wrap gap-1.5 pb-1">
-            <button
-              onClick={() => dispatch({ type: 'COMBAT_ATTACK', targetId: activeTargetId })}
-              className={`rounded-xl px-3 py-2 text-xs font-bold ${
-                basicAttackInRange
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'border border-amber-500/40 bg-amber-500/10 text-amber-200'
-              }`}
-            >
-              ⚔ Attack{!basicAttackInRange ? ' (Far!)' : ''}
-            </button>
-            {player.skillIds.map((sid) => {
-              const skill = getSkillDef(pack, sid);
-              if (!skill) return null;
-              const cd = player.cooldowns[sid] ?? 0;
-              const noMp = player.pools.mp < skill.mpCost;
-              const targetId = skill.targetType === 'self' ? player.id : activeTargetId;
-              return (
-                <button
-                  key={sid}
-                  disabled={cd > 0 || noMp}
-                  onClick={() => dispatch({ type: 'COMBAT_SKILL', skillId: sid, targetId })}
-                  className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-100 disabled:opacity-35"
-                >
-                  {skill.name}
-                  {cd > 0 ? ` (${cd}t)` : ` ${skill.mpCost}MP`}
-                </button>
-              );
-            })}
-            {consumableInBag && (
-              <button
-                onClick={() => dispatch({ type: 'USE_ITEM', itemId: consumableInBag.itemId, targetId: player.id })}
-                className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200"
-              >
-                🧪 Potion ({consumableInBag.qty})
-              </button>
-            )}
-            <button
-              onClick={() => dispatch({ type: 'COMBAT_GUARD' })}
-              className="rounded-xl border border-blue-500/40 bg-blue-500/15 px-3 py-2 text-xs font-medium text-blue-200"
-            >
-              🛡 Guard
-            </button>
-            {playerBand !== 'Melee' && (
-              <button
-                onClick={() => dispatch({ type: 'COMBAT_MOVE', direction: 'advance' })}
-                className="rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-xs text-slate-100"
-              >
-                ↑ Advance
-              </button>
-            )}
-            {playerBand !== 'Far' && (
-              <button
-                onClick={() => dispatch({ type: 'COMBAT_MOVE', direction: 'retreat' })}
-                className="rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-xs text-slate-100"
-              >
-                ↓ Retreat
-              </button>
-            )}
-            <button
-              onClick={() => dispatch({ type: 'COMBAT_FLEE' })}
-              className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300"
-            >
-              Flee
-            </button>
-          </div>
+          <CombatActionBar
+            state={state}
+            pack={pack}
+            player={player}
+            targetId={activeTargetId}
+            targetName={enemiesRecord[activeTargetId]?.name}
+            playerBand={playerBand}
+            targetBand={targetBand}
+            dispatch={dispatch}
+          />
         ) : (
           <div className="flex items-center justify-center py-2.5 text-[11px] text-slate-400">
             {isVictory

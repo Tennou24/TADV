@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { BookOpenCheck, Check, UsersRound } from 'lucide-react';
 import { CompactionDraft } from '../types/llm';
+import { ActionButton, BottomSheet } from './ui/AppUI';
 
 interface CompactionModalProps {
   draft: CompactionDraft | null;
@@ -15,129 +17,23 @@ export function CompactionModal({ draft, onCancel, onConfirm }: CompactionModalP
   useEffect(() => {
     if (!draft) return;
     setSummary(draft.chapterSummary);
-    setFacts(draft.proposedCodex.map((f) => ({ ...f })));
-    setMemories(draft.proposedMemories.map((m) => ({ ...m })));
+    setFacts(draft.proposedCodex.map((fact) => ({ ...fact })));
+    setMemories(draft.proposedMemories.map((memory) => ({ ...memory })));
   }, [draft]);
 
   if (!draft) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-[2px] sm:items-center sm:p-4"
-      onClick={onCancel}
-    >
-      <div
-        className="flex max-h-[85vh] w-full max-w-md flex-col rounded-t-3xl border border-amber-500/40 bg-[#121620] p-4 shadow-2xl sm:rounded-3xl pb-safe space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-white">Compaction Sweep Review</h3>
-            <p className="text-[10px] text-slate-400">
-              Compacting oldest <strong>{draft.removeCount}</strong> messages (keeping {draft.keepCount} fresh).
-              {draft.usedOfflineFallback ? ' Offline draft — edit freely.' : ''}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg bg-slate-800 px-2 py-1 text-[10px] text-slate-300"
-          >
-            Cancel
-          </button>
-        </div>
+    <BottomSheet title="Review chapter compaction" subtitle={`${draft.removeCount} older messages · ${draft.keepCount} kept fresh${draft.usedOfflineFallback ? ' · Offline draft' : ''}`} onClose={onCancel} tall zIndex={50}>
+      <div className="space-y-5">
+        <p className="rounded-xl border border-amber-200/15 bg-amber-200/[0.045] px-3 py-2.5 text-[11px] leading-5 text-amber-100/70">Review the summary and choose which facts and memories become permanent. Nothing is committed until you confirm.</p>
+        <label className="block"><span className="mb-2 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.15em] text-amber-200/70"><BookOpenCheck size={13} />Chapter summary</span><textarea rows={6} value={summary} onChange={(event) => setSummary(event.target.value)} className="w-full resize-none rounded-2xl border border-white/10 bg-black/25 p-3.5 font-serif text-[15px] leading-7 text-slate-200 focus:border-amber-200/35 focus:outline-none" /></label>
 
-        <div className="flex-1 space-y-3 overflow-y-auto text-xs">
-          <label className="block space-y-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-              Chapter Summary
-            </span>
-            <textarea
-              rows={4}
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-[11px] text-slate-100 focus:border-amber-400 focus:outline-none"
-            />
-          </label>
+        <section><h3 className="mb-2.5 text-[10px] font-extrabold uppercase tracking-[0.15em] text-sky-300/70">Proposed Codex facts · {facts.filter((fact) => fact.accepted).length}/{facts.length}</h3>{facts.length === 0 ? <p className="text-xs text-slate-600">No new Codex facts were proposed.</p> : <div className="space-y-2">{facts.map((fact, index) => <label key={`${fact.title}-${index}`} className="flex cursor-pointer items-start gap-3 rounded-2xl border border-white/[0.08] bg-black/20 p-3"><input type="checkbox" checked={fact.accepted} onChange={(event) => setFacts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, accepted: event.target.checked } : item))} className="mt-1 h-4 w-4 shrink-0 accent-amber-300" /><span><span className="block text-xs font-bold text-slate-100">{fact.title}</span><span className="mt-1 block text-[11px] leading-5 text-slate-400">{fact.summary}</span></span></label>)}</div>}</section>
 
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-              Proposed Codex Facts ({facts.filter((f) => f.accepted).length}/{facts.length})
-            </div>
-            {facts.length === 0 ? (
-              <div className="text-[10px] text-slate-500">No new Codex facts proposed.</div>
-            ) : (
-              facts.map((fact, idx) => (
-                <label
-                  key={idx}
-                  className="flex items-start gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-2 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={fact.accepted}
-                    onChange={(e) =>
-                      setFacts((prev) =>
-                        prev.map((f, i) => (i === idx ? { ...f, accepted: e.target.checked } : f)),
-                      )
-                    }
-                    className="mt-0.5 accent-amber-500"
-                  />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-white">{fact.title}</div>
-                    <div className="text-[10px] text-slate-300">{fact.summary}</div>
-                  </div>
-                </label>
-              ))
-            )}
-          </div>
+        <section><h3 className="mb-2.5 flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.15em] text-emerald-300/70"><UsersRound size={13} />Proposed NPC memories · {memories.filter((memory) => memory.accepted).length}/{memories.length}</h3>{memories.length === 0 ? <p className="text-xs text-slate-600">No new NPC memories were proposed.</p> : <div className="space-y-2">{memories.map((memory, index) => <label key={`${memory.entityId}-${index}`} className="flex cursor-pointer items-start gap-3 rounded-2xl border border-white/[0.08] bg-black/20 p-3"><input type="checkbox" checked={memory.accepted} onChange={(event) => setMemories((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, accepted: event.target.checked } : item))} className="mt-1 h-4 w-4 shrink-0 accent-emerald-400" /><span><span className="block text-xs font-bold text-emerald-200">{memory.entityName}</span><span className="mt-1 block text-[11px] leading-5 text-slate-400">{memory.note}</span></span></label>)}</div>}</section>
 
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-              Proposed NPC Memories ({memories.filter((m) => m.accepted).length}/{memories.length})
-            </div>
-            {memories.length === 0 ? (
-              <div className="text-[10px] text-slate-500">No new NPC memories proposed.</div>
-            ) : (
-              memories.map((mem, idx) => (
-                <label
-                  key={idx}
-                  className="flex items-start gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-2 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={mem.accepted}
-                    onChange={(e) =>
-                      setMemories((prev) =>
-                        prev.map((m, i) => (i === idx ? { ...m, accepted: e.target.checked } : m)),
-                      )
-                    }
-                    className="mt-0.5 accent-emerald-500"
-                  />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-emerald-200">{mem.entityName}</div>
-                    <div className="text-[10px] text-slate-300">{mem.note}</div>
-                  </div>
-                </label>
-              ))
-            )}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() =>
-            onConfirm({
-              ...draft,
-              chapterSummary: summary,
-              proposedCodex: facts,
-              proposedMemories: memories,
-            })
-          }
-          className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
-        >
-          Confirm &amp; Compact History
-        </button>
+        <ActionButton variant="primary" className="min-h-12 w-full" onClick={() => onConfirm({ ...draft, chapterSummary: summary, proposedCodex: facts, proposedMemories: memories })}><Check size={16} />Confirm & compact history</ActionButton>
       </div>
-    </div>
+    </BottomSheet>
   );
 }

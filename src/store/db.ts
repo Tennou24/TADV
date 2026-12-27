@@ -21,7 +21,7 @@ export interface GlobalAssetRecord {
 /** Global settings store (API profiles, prompt blocks, NPC schema, all-time usage, rolling backups). */
 export interface GlobalSettingRecord {
   key: string;
-  value: LlmGlobalSettings | RequestInspectorRecord[] | AutoBackupEntry[];
+  value: LlmGlobalSettings | RequestInspectorRecord[] | AutoBackupEntry[] | string;
   updatedAt: number;
 }
 
@@ -46,7 +46,9 @@ class TadvDatabase extends Dexie {
 
 export const db = new TadvDatabase();
 
-export async function saveCampaignState(state: GameState): Promise<void> {
+export const ACTIVE_CAMPAIGN_ID_SETTING_KEY = 'active_campaign_id';
+
+export async function saveCampaignState(state: GameState): Promise<boolean> {
   try {
     await db.campaigns.put({
       campaignId: state.campaignId,
@@ -54,8 +56,10 @@ export async function saveCampaignState(state: GameState): Promise<void> {
       updatedAt: Date.now(),
       state,
     });
+    return true;
   } catch (err) {
     console.warn('Could not persist campaign to IndexedDB:', err);
+    return false;
   }
 }
 
@@ -69,11 +73,13 @@ export async function loadCampaignState(campaignId: string): Promise<GameState |
   }
 }
 
-export async function deleteCampaignState(campaignId: string): Promise<void> {
+export async function deleteCampaignState(campaignId: string): Promise<boolean> {
   try {
     await db.campaigns.delete(campaignId);
+    return true;
   } catch (err) {
     console.warn('Could not delete campaign from IndexedDB:', err);
+    return false;
   }
 }
 
