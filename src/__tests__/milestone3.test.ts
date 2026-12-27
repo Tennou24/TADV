@@ -475,4 +475,227 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
     });
     expect(seenPayloads[2].stream_options).toBeUndefined();
   });
+
+  it('keeps implicit-cache timeline byte-for-byte append-only across rollovers and captures x-request-id + rawUsage', async () => {
+    const base = createInitialGameState(RULESET, PACK, { seed: 99 });
+    const settings = createDefaultLlmSettings();
+    const customProf = settings.profiles[1];
+
+    const chunkLine = (idx: number) => ({
+      id: `f_${idx + 1}`,
+      timestampDay: 1,
+      timestampTime: '09:00',
+      kind: 'narration' as const,
+      text: `Entry ${idx + 1}: ` + 'Amber lanterns sway above the wet cobblestone square as watchmen change posts. '.repeat(2),
+    });
+
+    // Build feed right before a rollover (one chunk frozen, next chunk almost full)
+    let beforeFeed = Array.from({ length: 18 }, (_, i) => chunkLine(i));
+    while (buildHistoryChunks({ ...base, feed: beforeFeed }).frozenChunks.length < 1) {
+      beforeFeed = [...beforeFeed, chunkLine(beforeFeed.length)];
+    }
+    const frozenCountBefore = buildHistoryChunks({ ...base, feed: beforeFeed }).frozenChunks.length;
+    let afterFeed = [...beforeFeed];
+    while (buildHistoryChunks({ ...base, feed: afterFeed }).frozenChunks.length <= frozenCountBefore) {
+      afterFeed = [...afterFeed, chunkLine(afterFeed.length)];
+    }
+    // Add one extra entry after rollover so tail is non-empty too
+    afterFeed = [...afterFeed, chunkLine(afterFeed.length)];
+
+    const beforeState = { ...base, feed: beforeFeed };
+    const afterState = { ...base, feed: afterFeed };
+
+    const builtBefore = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: beforeState,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: customProf,
+      userMessage: 'Wait.',
+      targetId: 'all',
+    });
+    const builtAfter = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: afterState,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: customProf,
+      userMessage: 'Look.',
+      targetId: 'all',
+      previousBlocks: builtBefore.blockBreakdown,
+    });
+
+    // New template with custom_oai (implicit caching) must merge frozen + ongoing into ONE user message
+    const beforeHistText = String(builtBefore.messages[2].content);
+    const afterHistText = String(builtAfter.messages[2].content);
+    expect(builtBefore.messages.length).toBe(4);
+    expect(builtAfter.messages.length).toBe(4);
+    expect(afterHistText.startsWith(beforeHistText)).toBe(true);
+    expect(afterHistText).not.toContain('RECENT TIMELINE:');
+
+    // Frozen history diff must be flagged as appended (not broken/changed!)
+    const histDiff = builtAfter.prefixDiffs.find((d) => d.blockId === 'blk_history');
+    expect(histDiff?.appended).toBe(true);
+    expect(histDiff?.changed).toBe(false);
+
+    // Same byte-for-byte guarantee for legacy saved templates (no {{history_recent}})
+    const legacySettings = {
+      ...settings,
+      promptBlocksByTask: {
+        ...settings.promptBlocksByTask,
+        main_rp: settings.promptBlocksByTask.main_rp
+          .filter((b) => b.id !== 'blk_history_recent')
+          .map((b) =>
+            b.id === 'blk_history'
+              ? { ...b, content: 'CHAPTER SUMMARIES:\n{{chapter_summaries}}\n\nRECENT TIMELINE:\n{{history_log}}' }
+              : b,
+          ),
+      },
+    };
+    const legacyBefore = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: beforeState,
+      ruleset: RULESET,
+      pack: PACK,
+      settings: legacySettings,
+      profile: customProf,
+      userMessage: 'Wait.',
+      targetId: 'all',
+    });
+    const legacyAfter = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: afterState,
+      ruleset: RULESET,
+      pack: PACK,
+      settings: legacySettings,
+      profile: customProf,
+      userMessage: 'Look.',
+      targetId: 'all',
+      previousBlocks: legacyBefore.blockBreakdown,
+    });
+    expect(String(legacyAfter.messages[2].content).startsWith(String(legacyBefore.messages[2].content))).toBe(true);
+
+    // Verify x-request-id, rawUsage, and input_tokens_details.cached_tokens are captured
+    const rawUsageObj = {
+      prompt_tokens: 5212,
+      completion_tokens: 140,
+      total_tokens: 5352,
+      input_tokens_details: { cached_tokens: 4200 },
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: '{"segments":[{"type":"narration","text":"OK"}],"turn_cost":"free"}' } }],
+        usage: rawUsageObj,
+      }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-request-id': 'gw_test_12345',
+        },
+      },
+    )));
+    const res = await callLlmChatCompletion({
+      profile: customProf,
+      task: 'main_rp',
+      campaignId: 'camp_1',
+      ...builtAfter,
+    });
+    expect(res.inspector.requestId).toBe('gw_test_12345');
+    expect(res.inspector.rawUsage).toEqual(rawUsageObj);
+    expect(res.usage.cachedReadTokens).toBe(4200);
+    expect(res.usage.freshInputTokens).toBe(1012);
+  });
+
+  it('supports OpenAI Responses API (/responses) with merged instructions, accurate usage, and reasoning mapping', async () => {
+    const state = createInitialGameState(RULESET, PACK, { seed: 101 });
+    const settings = createDefaultLlmSettings();
+    const responsesProfile = {
+      ...settings.profiles[1],
+      baseUrl: 'https://api.modelgo.ai/v1',
+      apiKey: 'mgk_test',
+      model: 'gemini-helium',
+      structuredOutputMode: 'json_object' as const,
+      frequencyPenalty: 0.2,
+      presencePenalty: 0.1,
+      extraBodyJson: '{"reasoning_effort":"low"}',
+      customOai: {
+        ...settings.profiles[1].customOai,
+        apiProtocol: 'responses' as const,
+        promptCacheKey: true,
+      },
+    };
+
+    const built = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: responsesProfile,
+      userMessage: 'Look across the skybridge.',
+      targetId: 'all',
+    });
+
+    let capturedUrl = '';
+    let capturedBody: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      capturedUrl = url;
+      capturedBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(
+        JSON.stringify({
+          status: 'completed',
+          output: [
+            { type: 'reasoning', summary: [] },
+            {
+              type: 'message',
+              content: [
+                { type: 'output_text', text: '{"segments":[{"type":"narration","text":"Clear horizon."}],"turn_cost":"free"}' },
+              ],
+            },
+          ],
+          usage: {
+            input_tokens: 7200,
+            output_tokens: 450,
+            total_tokens: 7650,
+            input_tokens_details: { cached_tokens: 5100 },
+            output_tokens_details: { reasoning_tokens: 200 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'x-request-id': 'gw_resp_1' } },
+      );
+    }));
+
+    const res = await callLlmChatCompletion({
+      profile: responsesProfile,
+      task: 'main_rp',
+      campaignId: 'camp_resp',
+      ...built,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(capturedUrl).toBe('https://api.modelgo.ai/v1/responses');
+    expect(typeof capturedBody.instructions).toBe('string');
+    expect(String(capturedBody.instructions)).toContain('ACTIVE CAST');
+    expect(Array.isArray(capturedBody.input)).toBe(true);
+    expect(capturedBody.messages).toBeUndefined();
+    expect(capturedBody.max_output_tokens).toBe(responsesProfile.maxTokens);
+    expect(capturedBody.max_tokens).toBeUndefined();
+    expect(capturedBody.text).toEqual({ format: { type: 'json_object' } });
+    expect(capturedBody.response_format).toBeUndefined();
+    expect(capturedBody.frequency_penalty).toBeUndefined();
+    expect(capturedBody.presence_penalty).toBeUndefined();
+    expect(capturedBody.prompt_cache_key).toBe('camp_resp:main_rp');
+    expect(capturedBody.reasoning).toEqual({ effort: 'low' });
+    expect(capturedBody.reasoning_effort).toBeUndefined();
+
+    expect(res.rawText).toContain('Clear horizon.');
+    expect(res.usage.cachedReadTokens).toBe(5100);
+    expect(res.usage.freshInputTokens).toBe(2100); // NOT double-counted!
+    expect(res.usage.reasoningTokens).toBe(200);
+    expect(res.usage.hitRatePct).toBe(71);
+    expect(res.inspector.requestId).toBe('gw_resp_1');
+  });
 });

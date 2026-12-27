@@ -47,7 +47,11 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
             ? Math.round(p.contextBudgetTokens)
             : fallback.contextBudgetTokens,
         openrouter: { ...fallback.openrouter, ...(p.openrouter ?? {}) },
-        customOai: { ...defaults.profiles[1].customOai, ...(p.customOai ?? {}) },
+        customOai: {
+          ...defaults.profiles[1].customOai,
+          ...(p.customOai ?? {}),
+          apiProtocol: p.customOai?.apiProtocol === 'responses' ? 'responses' : 'chat_completions',
+        },
       };
     }),
     taskRoutes: { ...defaults.taskRoutes, ...(raw.taskRoutes ?? {}) },

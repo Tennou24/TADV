@@ -47,8 +47,8 @@ function extractUsageTelemetry(
   cacheableEstTokens = 0,
 ): TurnUsageRecord {
   const u = (json.usage ?? {}) as Record<string, unknown>;
-  const promptDetails = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
-  const completionDetails = (u.completion_tokens_details ?? {}) as Record<string, unknown>;
+  const promptDetails = (u.prompt_tokens_details ?? u.input_tokens_details ?? {}) as Record<string, unknown>;
+  const completionDetails = (u.completion_tokens_details ?? u.output_tokens_details ?? {}) as Record<string, unknown>;
 
   const hasPromptTokens = u.prompt_tokens !== undefined;
   const cachedReadTokens =
@@ -56,6 +56,7 @@ function extractUsageTelemetry(
       promptDetails.cached_tokens ??
         u.cache_read_input_tokens ??
         u.cached_tokens ??
+        u.cachedContentTokenCount ??
         u.prompt_cache_hit_tokens ??
         0,
     ) || 0;
@@ -66,14 +67,20 @@ function extractUsageTelemetry(
         0,
     ) || 0;
 
-  // OpenRouter/OpenAI prompt_tokens includes cached+write; Anthropic-direct input_tokens excludes them.
+  // OpenRouter/OpenAI Chat prompt_tokens and OpenAI Responses input_tokens include cached+write tokens;
+  // only Anthropic-direct Messages input_tokens excludes cache_read_input_tokens / cache_creation_input_tokens.
+  const isAnthropicDirectUsage =
+    !hasPromptTokens &&
+    u.input_tokens !== undefined &&
+    u.input_tokens_details === undefined &&
+    (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined);
   const rawInputTokens = Number(u.prompt_tokens ?? u.input_tokens ?? estInputTokens) || 0;
-  const freshInputTokens = hasPromptTokens || u.input_tokens === undefined
-    ? Math.max(0, rawInputTokens - cachedReadTokens - cacheWriteTokens)
-    : Math.max(0, rawInputTokens);
-  const promptTokens = hasPromptTokens || u.input_tokens === undefined
-    ? rawInputTokens
-    : freshInputTokens + cachedReadTokens + cacheWriteTokens;
+  const freshInputTokens = isAnthropicDirectUsage
+    ? Math.max(0, rawInputTokens)
+    : Math.max(0, rawInputTokens - cachedReadTokens - cacheWriteTokens);
+  const promptTokens = isAnthropicDirectUsage
+    ? freshInputTokens + cachedReadTokens + cacheWriteTokens
+    : rawInputTokens;
 
   const outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
   const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0) || 0;
@@ -163,7 +170,15 @@ export async function callLlmChatCompletion(options: {
   } = options;
 
   const base = profile.baseUrl.replace(/\/+$/, '');
-  const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+  const isResponsesApi =
+    profile.provider === 'custom_oai' &&
+    (profile.customOai.apiProtocol === 'responses' || base.endsWith('/responses'));
+  const normalizedBase = base.endsWith('/chat/completions')
+    ? base.slice(0, -'/chat/completions'.length)
+    : base.endsWith('/responses')
+      ? base.slice(0, -'/responses'.length)
+      : base;
+  const url = isResponsesApi ? `${normalizedBase}/responses` : `${normalizedBase}/chat/completions`;
 
   const customHeaders = safeParseJsonObject(profile.customHeadersJson);
   const headers: Record<string, string> = {
@@ -187,78 +202,141 @@ export async function callLlmChatCompletion(options: {
     typeof minMaxTokens === 'number' && minMaxTokens > 0
       ? Math.max(profile.maxTokens || 900, minMaxTokens)
       : profile.maxTokens;
-  const payload: Record<string, unknown> = {
-    model: profile.model,
-    messages,
-    temperature: profile.temperature,
-    top_p: profile.topP,
-    max_tokens: effectiveMaxTokens,
-    ...extraBody,
+  const isRpTurnTask = task === 'main_rp' || task === 'intent_parser';
+  const rpEnvelopeSchema = {
+    type: 'object',
+    properties: {
+      segments: { type: 'array' },
+      engine_ops: { type: 'array' },
+      codex_ops: { type: 'array' },
+      roll_request: { type: ['object', 'null'] },
+      turn_cost: { type: 'string', enum: ['free', 'action'] },
+    },
+    required: ['segments', 'turn_cost'],
   };
 
-  if (profile.frequencyPenalty !== 0) payload.frequency_penalty = profile.frequencyPenalty;
-  if (profile.presencePenalty !== 0) payload.presence_penalty = profile.presencePenalty;
+  let payload: Record<string, unknown>;
+  if (isResponsesApi) {
+    const extractMsgText = (msg: BuiltChatMessage): string =>
+      typeof msg.content === 'string'
+        ? msg.content
+        : msg.content.map((p) => p.text).join('\n');
 
-  const isRpTurnTask = task === 'main_rp' || task === 'intent_parser';
-  if (profile.structuredOutputMode === 'json_object') {
-    payload.response_format = { type: 'json_object' };
-  } else if (profile.structuredOutputMode === 'json_schema') {
-    if (isRpTurnTask) {
-      payload.response_format = {
-        type: 'json_schema',
-        json_schema: {
-          name: 'tadv_turn_envelope',
-          strict: false,
-          schema: {
-            type: 'object',
-            properties: {
-              segments: { type: 'array' },
-              engine_ops: { type: 'array' },
-              codex_ops: { type: 'array' },
-              roll_request: { type: ['object', 'null'] },
-              turn_cost: { type: 'string', enum: ['free', 'action'] },
-            },
-            required: ['segments', 'turn_cost'],
-          },
-        },
+    const instructionParts: string[] = [];
+    const inputItems: { role: 'user' | 'developer'; content: string }[] = [];
+    let passedLeadingSystem = false;
+    for (const msg of messages) {
+      const text = extractMsgText(msg);
+      if (!text.trim()) continue;
+      if (msg.role === 'system' && !passedLeadingSystem) {
+        instructionParts.push(text);
+      } else {
+        passedLeadingSystem = true;
+        inputItems.push({ role: msg.role === 'system' ? 'developer' : 'user', content: text });
+      }
+    }
+
+    const mappedExtra = { ...extraBody };
+    if (mappedExtra.reasoning_effort !== undefined && mappedExtra.reasoning === undefined) {
+      mappedExtra.reasoning = { effort: String(mappedExtra.reasoning_effort) };
+      delete mappedExtra.reasoning_effort;
+    }
+
+    payload = {
+      model: profile.model,
+      ...(instructionParts.length > 0 ? { instructions: instructionParts.join('\n\n') } : {}),
+      input: inputItems,
+      temperature: profile.temperature,
+      top_p: profile.topP,
+      max_output_tokens: effectiveMaxTokens,
+      ...mappedExtra,
+    };
+
+    if (profile.structuredOutputMode === 'json_object') {
+      payload.text = { format: { type: 'json_object' } };
+    } else if (profile.structuredOutputMode === 'json_schema') {
+      payload.text = {
+        format: isRpTurnTask
+          ? {
+              type: 'json_schema',
+              name: 'tadv_turn_envelope',
+              strict: false,
+              schema: rpEnvelopeSchema,
+            }
+          : { type: 'json_object' },
       };
-    } else {
-      // Non-RP tasks (World Builder, Director Beat, Sheet Gen, Compaction) use their own JSON schema,
-      // never the RP turn envelope schema.
-      payload.response_format = { type: 'json_object' };
     }
-  }
 
-  if (profile.provider === 'openrouter') {
-    if (profile.openrouter.stickySessionId && campaignId.trim()) {
-      payload.session_id = campaignId.trim().slice(0, 256);
-    }
-    // In Auto mode, Anthropic uses top-level cache_control (advances automatically each turn).
-    // Gemini 2.5+, OpenAI, DeepSeek, Grok, Moonshot, Groq, and Z.AI use free implicit caching with no marker.
-    if (useAutoCache && isAnthropicModel(profile.model) && !hasExplicitCacheBreakpoints) {
-      payload.cache_control =
-        profile.openrouter.ttl === '1h'
-          ? { type: 'ephemeral', ttl: '1h' }
-          : { type: 'ephemeral' };
-    }
-    const orderList = profile.openrouter.providerOrder
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (orderList.length > 0) {
-      payload.provider = { order: orderList };
-    }
-  } else {
-    if (profile.customOai.promptCacheKey) {
+    if (profile.customOai.promptCacheKey && campaignId.trim()) {
       payload.prompt_cache_key = `${campaignId}:${task}`;
-    }
-    // OpenAI-compatible servers reject stream_options on non-streaming requests.
-    if (profile.customOai.includeUsage && payload.stream === true) {
-      payload.stream_options = { include_usage: true };
     }
     const cacheOpts = safeParseJsonObject(profile.customOai.cacheOptionsJson);
     if (Object.keys(cacheOpts).length > 0) {
       Object.assign(payload, cacheOpts);
+    }
+  } else {
+    payload = {
+      model: profile.model,
+      messages,
+      temperature: profile.temperature,
+      top_p: profile.topP,
+      max_tokens: effectiveMaxTokens,
+      ...extraBody,
+    };
+
+    if (profile.frequencyPenalty !== 0) payload.frequency_penalty = profile.frequencyPenalty;
+    if (profile.presencePenalty !== 0) payload.presence_penalty = profile.presencePenalty;
+
+    if (profile.structuredOutputMode === 'json_object') {
+      payload.response_format = { type: 'json_object' };
+    } else if (profile.structuredOutputMode === 'json_schema') {
+      if (isRpTurnTask) {
+        payload.response_format = {
+          type: 'json_schema',
+          json_schema: {
+            name: 'tadv_turn_envelope',
+            strict: false,
+            schema: rpEnvelopeSchema,
+          },
+        };
+      } else {
+        // Non-RP tasks (World Builder, Director Beat, Sheet Gen, Compaction) use their own JSON schema,
+        // never the RP turn envelope schema.
+        payload.response_format = { type: 'json_object' };
+      }
+    }
+
+    if (profile.provider === 'openrouter') {
+      if (profile.openrouter.stickySessionId && campaignId.trim()) {
+        payload.session_id = campaignId.trim().slice(0, 256);
+      }
+      // In Auto mode, Anthropic uses top-level cache_control (advances automatically each turn).
+      // Gemini 2.5+, OpenAI, DeepSeek, Grok, Moonshot, Groq, and Z.AI use free implicit caching with no marker.
+      if (useAutoCache && isAnthropicModel(profile.model) && !hasExplicitCacheBreakpoints) {
+        payload.cache_control =
+          profile.openrouter.ttl === '1h'
+            ? { type: 'ephemeral', ttl: '1h' }
+            : { type: 'ephemeral' };
+      }
+      const orderList = profile.openrouter.providerOrder
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (orderList.length > 0) {
+        payload.provider = { order: orderList };
+      }
+    } else {
+      if (profile.customOai.promptCacheKey) {
+        payload.prompt_cache_key = `${campaignId}:${task}`;
+      }
+      // OpenAI-compatible servers reject stream_options on non-streaming requests.
+      if (profile.customOai.includeUsage && payload.stream === true) {
+        payload.stream_options = { include_usage: true };
+      }
+      const cacheOpts = safeParseJsonObject(profile.customOai.cacheOptionsJson);
+      if (Object.keys(cacheOpts).length > 0) {
+        Object.assign(payload, cacheOpts);
+      }
     }
   }
 
@@ -268,6 +346,7 @@ export async function callLlmChatCompletion(options: {
   let status = 0;
   let responseJson: Record<string, unknown> = {};
   let rawBodyText = '';
+  let requestId: string | undefined;
 
   try {
     if (Capacitor.isNativePlatform()) {
@@ -278,6 +357,12 @@ export async function callLlmChatCompletion(options: {
         data: payload,
       });
       status = nativeRes.status;
+      if (nativeRes.headers && typeof nativeRes.headers === 'object') {
+        const entry = Object.entries(nativeRes.headers).find(
+          ([k]) => k.toLowerCase() === 'x-request-id' || k.toLowerCase() === 'request-id',
+        );
+        if (entry && entry[1]) requestId = String(entry[1]);
+      }
       if (typeof nativeRes.data === 'string') {
         rawBodyText = nativeRes.data;
         responseJson = safeParseJsonObject(nativeRes.data);
@@ -292,6 +377,7 @@ export async function callLlmChatCompletion(options: {
         body: JSON.stringify(payload),
       });
       status = res.status;
+      requestId = res.headers.get('x-request-id') ?? res.headers.get('request-id') ?? undefined;
       rawBodyText = await res.text();
       responseJson = safeParseJsonObject(rawBodyText);
     }
@@ -333,6 +419,11 @@ export async function callLlmChatCompletion(options: {
     };
   }
 
+  const rawUsage =
+    responseJson.usage && typeof responseJson.usage === 'object' && !Array.isArray(responseJson.usage)
+      ? (responseJson.usage as Record<string, unknown>)
+      : undefined;
+
   if (status < 200 || status >= 300) {
     const errObj = responseJson.error as { message?: string } | string | undefined;
     const msg =
@@ -357,6 +448,7 @@ export async function callLlmChatCompletion(options: {
         timestamp: Date.now(),
         campaignId,
         strictIsolated,
+        requestId,
         task,
         profileName: profile.name,
         model: profile.model,
@@ -365,6 +457,7 @@ export async function callLlmChatCompletion(options: {
         payload,
         blockBreakdown,
         prefixDiffs,
+        rawUsage,
         rawResponse: rawBodyText,
         parseError: msg,
         usage,
@@ -372,32 +465,73 @@ export async function callLlmChatCompletion(options: {
     };
   }
 
-  const choices = Array.isArray(responseJson.choices) ? responseJson.choices : [];
-  const firstChoice = (choices[0] ?? {}) as {
-    finish_reason?: string;
-    message?: {
-      content?: string | unknown[] | null;
-      reasoning?: string | null;
-      reasoning_content?: string | null;
-    };
-  };
-  const finishReason = typeof firstChoice.finish_reason === 'string' ? firstChoice.finish_reason : undefined;
-  const rawContent = firstChoice.message?.content;
-  const textContent =
-    typeof rawContent === 'string'
-      ? rawContent
-      : Array.isArray(rawContent)
-        ? rawContent
-            .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : ''))
-            .join('\n')
-        : '';
+  let finishReason: string | undefined;
+  let textContent = '';
+  let reasoningOnly = false;
 
-  const reasoningOnly =
-    !textContent.trim() &&
-    Boolean(
-      (typeof firstChoice.message?.reasoning === 'string' && firstChoice.message.reasoning.trim()) ||
-      (typeof firstChoice.message?.reasoning_content === 'string' && firstChoice.message.reasoning_content.trim()),
-    );
+  if (isResponsesApi) {
+    const incompleteDetails = responseJson.incomplete_details as { reason?: string } | undefined;
+    finishReason =
+      typeof incompleteDetails?.reason === 'string'
+        ? incompleteDetails.reason === 'max_output_tokens'
+          ? 'length'
+          : incompleteDetails.reason
+        : typeof responseJson.status === 'string'
+          ? responseJson.status
+          : undefined;
+    if (typeof responseJson.output_text === 'string' && responseJson.output_text.trim()) {
+      textContent = responseJson.output_text;
+    } else if (Array.isArray(responseJson.output)) {
+      const textParts: string[] = [];
+      let sawReasoning = false;
+      for (const item of responseJson.output) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as { type?: string; content?: unknown[] };
+        if (rec.type === 'reasoning') {
+          sawReasoning = true;
+          continue;
+        }
+        if (rec.type === 'message' && Array.isArray(rec.content)) {
+          for (const part of rec.content) {
+            if (!part || typeof part !== 'object') continue;
+            const p = part as { type?: string; text?: unknown };
+            if ((p.type === 'output_text' || p.type === 'text') && typeof p.text === 'string') {
+              textParts.push(p.text);
+            }
+          }
+        }
+      }
+      textContent = textParts.join('\n');
+      reasoningOnly = !textContent.trim() && sawReasoning;
+    }
+  } else {
+    const choices = Array.isArray(responseJson.choices) ? responseJson.choices : [];
+    const firstChoice = (choices[0] ?? {}) as {
+      finish_reason?: string;
+      message?: {
+        content?: string | unknown[] | null;
+        reasoning?: string | null;
+        reasoning_content?: string | null;
+      };
+    };
+    finishReason = typeof firstChoice.finish_reason === 'string' ? firstChoice.finish_reason : undefined;
+    const rawContent = firstChoice.message?.content;
+    textContent =
+      typeof rawContent === 'string'
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent
+              .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : ''))
+              .join('\n')
+          : '';
+
+    reasoningOnly =
+      !textContent.trim() &&
+      Boolean(
+        (typeof firstChoice.message?.reasoning === 'string' && firstChoice.message.reasoning.trim()) ||
+        (typeof firstChoice.message?.reasoning_content === 'string' && firstChoice.message.reasoning_content.trim()),
+      );
+  }
 
   const usage = extractUsageTelemetry(
     responseJson,
@@ -424,6 +558,7 @@ export async function callLlmChatCompletion(options: {
         timestamp: Date.now(),
         campaignId,
         strictIsolated,
+        requestId,
         task,
         profileName: profile.name,
         model: profile.model,
@@ -432,6 +567,7 @@ export async function callLlmChatCompletion(options: {
         payload,
         blockBreakdown,
         prefixDiffs,
+        rawUsage,
         rawResponse: rawBodyText.slice(0, 2000),
         parseError: reasonErr,
         usage,
@@ -449,6 +585,7 @@ export async function callLlmChatCompletion(options: {
       timestamp: Date.now(),
       campaignId,
       strictIsolated,
+      requestId,
       task,
       profileName: profile.name,
       model: profile.model,
@@ -457,6 +594,7 @@ export async function callLlmChatCompletion(options: {
       payload,
       blockBreakdown,
       prefixDiffs,
+      rawUsage,
       rawResponse: textContent,
       usage,
     },
@@ -476,7 +614,9 @@ export async function fetchAvailableModels(
   }
   const trimmedBase = base.endsWith('/chat/completions')
     ? base.slice(0, -'/chat/completions'.length)
-    : base;
+    : base.endsWith('/responses')
+      ? base.slice(0, -'/responses'.length)
+      : base;
   const url = trimmedBase.endsWith('/models') ? trimmedBase : `${trimmedBase}/models`;
 
   const customHeaders = safeParseJsonObject(profile.customHeadersJson);

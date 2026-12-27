@@ -174,7 +174,7 @@ export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
     cacheTier: 'append_only',
     cacheable: false,
     enabled: true,
-    content: ['RECENT TIMELINE:', '{{history_recent}}'].join('\n'),
+    content: '{{history_recent}}',
   },
   {
     id: 'blk_volatile_tail',
@@ -292,6 +292,7 @@ export function createDefaultProfiles(): ApiProfile[] {
         xOpenRouterCache: false,
       },
       customOai: {
+        apiProtocol: 'chat_completions',
         promptCacheKey: false,
         forwardCacheControl: false,
         includeUsage: true,
@@ -325,6 +326,7 @@ export function createDefaultProfiles(): ApiProfile[] {
         xOpenRouterCache: false,
       },
       customOai: {
+        apiProtocol: 'chat_completions',
         promptCacheKey: true,
         forwardCacheControl: false, // OFF by default to prevent 400 errors on strict servers
         includeUsage: true,

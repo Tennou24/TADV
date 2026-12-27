@@ -905,8 +905,31 @@ export function LlmSettingsPanels({
           ) : (
             <div className="rounded-xl border border-sky-500/25 bg-sky-950/15 p-2.5 space-y-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-                Custom OAI-Compat Caching &amp; Rates
+                Custom OAI-Compat Protocol, Caching &amp; Rates
               </div>
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-slate-400">Endpoint Protocol</span>
+                <select
+                  value={profile.customOai.apiProtocol ?? 'chat_completions'}
+                  onChange={(e) =>
+                    patchProfile({
+                      customOai: {
+                        ...profile.customOai,
+                        apiProtocol: e.target.value as NonNullable<ApiProfile['customOai']['apiProtocol']>,
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+                >
+                  <option value="chat_completions">Chat Completions (/chat/completions)</option>
+                  <option value="responses">OpenAI Responses (/responses)</option>
+                </select>
+              </label>
+              {profile.customOai.apiProtocol === 'responses' && (
+                <div className="text-[9px] text-sky-200/80">
+                  Sends merged <code>instructions</code> + <code>input</code> to <code>/responses</code> (matches ModelGo &amp; SillyTavern OpenAI Responses).
+                </div>
+              )}
               <div className="flex flex-wrap gap-3 text-[10px] text-slate-200">
                 <label className="flex items-center gap-1.5">
                   <input

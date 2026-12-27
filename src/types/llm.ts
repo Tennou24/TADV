@@ -61,7 +61,10 @@ export interface OpenRouterCacheSettings {
   xOpenRouterCache: boolean;
 }
 
+export type CustomOaiProtocol = 'chat_completions' | 'responses';
+
 export interface CustomOaiCacheSettings {
+  apiProtocol?: CustomOaiProtocol;
   promptCacheKey: boolean;
   forwardCacheControl: boolean; // OFF by default to prevent 400s on strict servers
   includeUsage: boolean;
@@ -155,6 +158,7 @@ export interface BlockTelemetry {
   cacheable: boolean;
   estTokens: number;
   hash: string;
+  chunkHashes?: string[];
 }
 
 export interface PrefixHashDiff {
@@ -162,6 +166,7 @@ export interface PrefixHashDiff {
   label: string;
   tier: PromptCacheTier;
   changed: boolean;
+  appended?: boolean;
   prevHash?: string;
   nextHash: string;
   estTokens: number;
@@ -172,6 +177,7 @@ export interface RequestInspectorRecord {
   timestamp: number;
   campaignId?: string;
   strictIsolated?: boolean;
+  requestId?: string;
   task: LlmTaskKind;
   profileName: string;
   model: string;
@@ -180,6 +186,7 @@ export interface RequestInspectorRecord {
   payload: unknown;
   blockBreakdown: BlockTelemetry[];
   prefixDiffs: PrefixHashDiff[];
+  rawUsage?: Record<string, unknown>;
   rawResponse: string;
   parseError?: string;
   warningPills?: string[];

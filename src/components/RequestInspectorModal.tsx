@@ -83,9 +83,11 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
                     <div
                       key={blk.id}
                       className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${
-                        diff?.changed
-                          ? 'border-amber-500/50 bg-amber-950/25'
-                          : 'border-slate-800 bg-slate-900/70'
+                        diff?.appended
+                          ? 'border-sky-500/45 bg-sky-950/20'
+                          : diff?.changed
+                            ? 'border-amber-500/50 bg-amber-950/25'
+                            : 'border-slate-800 bg-slate-900/70'
                       }`}
                     >
                       <div className="min-w-0">
@@ -104,13 +106,15 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
                         </div>
                         <div className="mt-0.5 font-mono text-[9px] text-slate-400">
                           hash: {blk.hash}
-                          {diff?.prevHash && diff.prevHash !== blk.hash
-                            ? ` (was ${diff.prevHash} — changed!)`
-                            : diff?.changed
-                              ? ' (downstream of change)'
-                              : diff?.prevHash
-                                ? ' (cache prefix matched ✓)'
-                                : ''}
+                          {diff?.appended
+                            ? ' (appended new chunk — earlier prefix matched ✓)'
+                            : diff?.prevHash && diff.prevHash !== blk.hash
+                              ? ` (was ${diff.prevHash} — changed!)`
+                              : diff?.changed
+                                ? ' (downstream of change)'
+                                : diff?.prevHash
+                                  ? ' (cache prefix matched ✓)'
+                                  : ''}
                         </div>
                       </div>
                       <span className="shrink-0 font-mono text-[10px] text-slate-300">
@@ -123,6 +127,17 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
             </div>
           )}
 
+          {record.rawUsage && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Raw Provider Usage JSON
+              </div>
+              <pre className="max-h-32 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-sky-200">
+                {JSON.stringify(record.rawUsage, null, 2)}
+              </pre>
+            </div>
+          )}
+
           {/* Sent Payload (redacted headers) */}
           <div className="space-y-1">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -130,6 +145,7 @@ export function RequestInspectorModal({ record, onClose }: RequestInspectorModal
             </div>
             <pre className="max-h-28 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-slate-300">
               {record.url}
+              {record.requestId ? `\nx-request-id: ${record.requestId}` : ''}
               {'\n'}
               {JSON.stringify(record.headers, null, 2)}
             </pre>

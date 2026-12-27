@@ -337,6 +337,11 @@ function stripEmptyLabeledSection(text: string, labelPattern: RegExp): string {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function isStrictHashPrefix(prev?: string[], next?: string[]): boolean {
+  if (!prev || !next || prev.length === 0 || next.length <= prev.length) return false;
+  return prev.every((h, idx) => next[idx] === h);
+}
+
 export function computePrefixDiffs(
   prevBlocks: BlockTelemetry[] | undefined,
   nextBlocks: BlockTelemetry[],
@@ -348,12 +353,16 @@ export function computePrefixDiffs(
   return nextBlocks.map((b) => {
     const prev = prevMap.get(b.id);
     const localChanged = prev ? prev.hash !== b.hash : false;
-    if (localChanged) prefixBroken = true;
+    const appended = Boolean(
+      prev && localChanged && isStrictHashPrefix(prev.chunkHashes, b.chunkHashes),
+    );
+    if (localChanged && !appended) prefixBroken = true;
     return {
       blockId: b.id,
       label: b.label,
       tier: b.tier,
-      changed: Boolean(prev && (localChanged || prefixBroken)),
+      changed: Boolean(prev && ((localChanged && !appended) || prefixBroken)),
+      appended,
       prevHash: prev?.hash,
       nextHash: b.hash,
       estTokens: b.estTokens,
@@ -479,7 +488,13 @@ export function buildCacheFirstMessages(options: {
       if (containsChapterSummaries && !chapterSummariesText.trim()) {
         prefixText = stripEmptyLabeledSection(prefixText, /^\s*CHAPTER SUMMARIES:\s*$/i);
       }
-      if (historyChunks.frozenChunks.length === 0) {
+
+      const emitLegacyRecent = !hasHistoryRecentVar && historyChunks.recentChunk.trim().length > 0;
+      const legacyRecentText = emitLegacyRecent ? historyChunks.recentChunk.trim() : '';
+
+      // If no frozen chunk exists yet, keep the timeline heading anchored above the ongoing tail
+      // so the very first chunk rollover does not insert or shift a heading mid-stream.
+      if (historyChunks.frozenChunks.length === 0 && !legacyRecentText) {
         prefixText = stripEmptyLabeledSection(prefixText, /^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/i);
       }
 
@@ -496,11 +511,6 @@ export function buildCacheFirstMessages(options: {
       }
 
       const frozenCombined = [...frozenParts, suffixText].filter(Boolean).join('\n');
-      const emitLegacyRecent = !hasHistoryRecentVar && historyChunks.recentChunk.trim().length > 0;
-      const legacyRecentText = emitLegacyRecent
-        ? `RECENT TIMELINE:\n${historyChunks.recentChunk}`
-        : '';
-
       if (!frozenCombined && !legacyRecentText) continue;
 
       let blockUsedBreakpoint = false;
@@ -528,7 +538,7 @@ export function buildCacheFirstMessages(options: {
         }
         messages.push({ role: block.role, content: parts });
       } else {
-        const merged = [frozenCombined, legacyRecentText].filter(Boolean).join('\n\n');
+        const merged = [frozenCombined, legacyRecentText].filter(Boolean).join('\n');
         messages.push({ role: block.role, content: merged });
       }
 
@@ -540,6 +550,7 @@ export function buildCacheFirstMessages(options: {
           cacheable: blockUsedBreakpoint,
           estTokens: estimateTokens(frozenCombined),
           hash: simpleHash(frozenCombined),
+          chunkHashes: frozenParts.map(simpleHash),
         });
         if (blockUsedBreakpoint) {
           lastBreakpointBlockIndex = blockBreakdown.length - 1;
@@ -580,6 +591,24 @@ export function buildCacheFirstMessages(options: {
       estTokens,
       hash,
     });
+
+    // When explicit breakpoints are off (implicit caching), merge a bare ongoing history tail
+    // into the preceding user history message with '\n' so chunk rollovers never shift a message boundary.
+    const prevMsg = messages[messages.length - 1];
+    const prevBlk = blockBreakdown.length >= 2 ? blockBreakdown[blockBreakdown.length - 2] : undefined;
+    if (
+      containsHistoryRecent &&
+      !attachBp &&
+      prevMsg &&
+      prevMsg.role === block.role &&
+      typeof prevMsg.content === 'string' &&
+      prevBlk &&
+      prevBlk.tier === 'append_only' &&
+      !prevBlk.cacheable
+    ) {
+      prevMsg.content = `${prevMsg.content}\n${rendered}`;
+      continue;
+    }
 
     if (attachBp) {
       explicitBreakpointsUsed += 1;
