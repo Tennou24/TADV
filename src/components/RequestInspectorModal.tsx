@@ -1,4 +1,12 @@
+import { useEffect, useState } from 'react';
+import { Download, Share2 } from 'lucide-react';
 import { RequestInspectorRecord } from '../types/llm';
+import {
+  buildInspectorExportFilename,
+  buildInspectorExportPayload,
+  exportJsonFile,
+  shareJsonFile,
+} from '../platform/fileExport';
 import { BottomSheet } from './ui/AppUI';
 
 interface RequestInspectorModalProps {
@@ -14,11 +22,96 @@ const TIER_COLORS: Record<string, string> = {
 };
 
 export function RequestInspectorModal({ record, onClose }: RequestInspectorModalProps) {
+  const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    setExportStatus(null);
+  }, [record?.id]);
+
   if (!record) return null;
+
+  const handleExport = async () => {
+    setExporting(true);
+    setExportStatus(null);
+    try {
+      const filename = buildInspectorExportFilename(record);
+      const payload = buildInspectorExportPayload(record);
+      const res = await exportJsonFile(filename, payload);
+      setExportStatus({
+        kind: 'ok',
+        text: res.method === 'android_downloads' ? `Saved to ${res.label}` : `Downloaded ${res.label}`,
+      });
+    } catch (err) {
+      setExportStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to export JSON',
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleShare = async () => {
+    setExporting(true);
+    setExportStatus(null);
+    try {
+      const filename = buildInspectorExportFilename(record);
+      const payload = buildInspectorExportPayload(record);
+      const res = await shareJsonFile(filename, payload);
+      if (!res.cancelled) {
+        setExportStatus({
+          kind: 'ok',
+          text: res.method === 'web_download' ? `Downloaded ${res.label}` : `Shared ${res.label}`,
+        });
+      }
+    } catch (err) {
+      setExportStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to share JSON',
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <BottomSheet title="Request & cache inspector" subtitle={`${record.profileName} · ${record.model} · ${record.task}`} onClose={onClose} tall zIndex={50}>
         <div className="space-y-3 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={exporting}
+              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-200/30 bg-amber-400/15 px-3 py-1.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/25 disabled:opacity-40"
+            >
+              <Download size={14} />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleShare}
+              disabled={exporting}
+              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[11px] font-semibold text-slate-100 hover:bg-white/[0.12] disabled:opacity-40"
+            >
+              <Share2 size={14} />
+              Share JSON
+            </button>
+          </div>
+
+          {exportStatus && (
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 font-mono text-[10px] break-all ${
+                exportStatus.kind === 'ok'
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                  : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+              }`}
+            >
+              {exportStatus.kind === 'ok' ? '✓ ' : '⚠ '}
+              {exportStatus.text}
+            </div>
+          )}
+
           {record.usage && (
             <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-center">
               <div>
