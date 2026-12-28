@@ -14,6 +14,7 @@ import {
   validateAdultAge,
 } from '../engine/lifeProfile';
 import {
+  CharacterAppearance,
   Entity,
   GameState,
   GameStateSnapshot,
@@ -291,6 +292,8 @@ function makeSolEntity(params: {
   blurb: string;
   accentColor: string;
   lifeProfile: LifeProfile;
+  profile?: CharacterAppearance;
+  appearance?: string;
   voice?: string;
   never?: string;
   samples?: string[];
@@ -331,10 +334,12 @@ function makeSolEntity(params: {
     age: String(params.lifeProfile.age),
     pronouns: pronounLabel,
     profile: {
+      ...(params.profile ?? {}),
       age: String(params.lifeProfile.age),
-      gender: params.lifeProfile.genderIdentity,
-      outfit: params.lifeProfile.outfitStyle,
+      gender: params.profile?.gender?.trim() || params.lifeProfile.genderIdentity,
+      outfit: params.profile?.outfit?.trim() || params.lifeProfile.outfitStyle,
     },
+    ...(params.appearance?.trim() ? { appearance: params.appearance.trim() } : {}),
     lifeProfile: params.lifeProfile,
     relationship: params.isPlayer
       ? undefined
@@ -495,6 +500,8 @@ export function buildHarborlightWorldState(options: {
   protagonistAge?: number | string;
   protagonistPronouns?: string;
   protagonistGender?: string;
+  protagonistProfile?: CharacterAppearance;
+  protagonistAppearance?: string;
   protagonistAccentColor?: string;
   protagonistPortraitId?: string;
   protagonistPortraitFit?: 'cover' | 'contain';
@@ -544,6 +551,8 @@ export function buildHarborlightWorldState(options: {
     voice: options.protagonistVoice?.trim() || undefined,
     never: options.protagonistNever?.trim() || undefined,
     homeNodeId: HARBORLIGHT_START_NODE_ID,
+    profile: options.protagonistProfile,
+    appearance: options.protagonistAppearance,
     lifeProfile: protagProfile,
   });
 
@@ -657,6 +666,8 @@ export function buildCustomSolWorldState(
       protagonistAge: draft.protagonist.profile?.age ?? draft.protagonist.age,
       protagonistPronouns: draft.protagonist.pronouns,
       protagonistGender: draft.protagonist.profile?.gender,
+      protagonistProfile: draft.protagonist.profile,
+      protagonistAppearance: draft.protagonist.appearance,
       protagonistAccentColor: draft.protagonist.accentColor,
       protagonistPortraitId: draft.protagonist.portraitId,
       protagonistPortraitFit: draft.protagonist.portraitFit,
@@ -680,6 +691,8 @@ export function buildCustomSolWorldState(
       protagonistAge: aoiAge.age,
       protagonistPronouns: draft.protagonist.pronouns,
       protagonistGender: draft.protagonist.profile?.gender,
+      protagonistProfile: draft.protagonist.profile,
+      protagonistAppearance: draft.protagonist.appearance,
       protagonistAccentColor: draft.protagonist.accentColor,
       protagonistPortraitId: draft.protagonist.portraitId,
       protagonistPortraitFit: draft.protagonist.portraitFit,
@@ -731,6 +744,8 @@ export function buildCustomSolWorldState(
       portraitId: draft.protagonist.portraitId,
       portraitFit: draft.protagonist.portraitFit,
       homeNodeId: startNodeId,
+      profile: draft.protagonist.profile,
+      appearance: draft.protagonist.appearance,
       voice: draft.protagonist.voice.trim() || undefined,
       never: draft.protagonist.never.trim() || undefined,
       lifeProfile: protagProfile,
@@ -783,6 +798,7 @@ export function buildCustomSolWorldState(
       accentColor: ['#d0705a', '#4e79a7', '#5a9465', '#8a6aa8'][idx % 4],
       portraitId: person.portraitId,
       homeNodeId: home,
+      profile: person.profile,
       voice: person.voice.trim() || undefined,
       never: person.never.trim() || undefined,
       samples: person.samples
@@ -1585,6 +1601,8 @@ export function buildAoiHillWorldState(options: {
   protagonistName?: string;
   protagonistPronouns?: string;
   protagonistGender?: string;
+  protagonistProfile?: CharacterAppearance;
+  protagonistAppearance?: string;
   protagonistAccentColor?: string;
   protagonistPortraitId?: string;
   protagonistPortraitFit?: 'cover' | 'contain';
@@ -1628,6 +1646,8 @@ export function buildAoiHillWorldState(options: {
     voice: options.protagonistVoice?.trim() || undefined,
     never: options.protagonistNever?.trim() || undefined,
     homeNodeId: AOI_HILL_START_NODE_ID,
+    profile: options.protagonistProfile,
+    appearance: options.protagonistAppearance,
     lifeProfile: createDefaultLifeProfile({
       age: ageCheck.age,
       pronouns: playerPronouns,

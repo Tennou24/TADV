@@ -3,6 +3,7 @@ import rawRuleset from '../data/mmorpg-ruleset.json';
 import { createEmptyWorldDraft } from '../data/sandboxWorld';
 import { buildCustomSolWorldState } from '../data/solTemplates';
 import {
+  buildCharacterStaticXml,
   buildSolProtagonistAssistPrompt,
   buildSolWorldBuilderPrompt,
   mergeSolWorldPatchIntoDraft,
@@ -126,9 +127,184 @@ describe('Slice-of-Life World Builder autocomplete & Aoi Hill routing', () => {
     draft.solConfig = { templateId: 'aoi_hill', contentMode: 'standard' };
     draft.protagonist.name = 'Kai';
     draft.protagonist.age = '22';
+    draft.protagonist.appearance = 'Short dark hair, oversized cardigan.';
+    draft.protagonist.profile = {
+      gender: 'Female',
+      height: '164 cm',
+      weight: '54 kg',
+      hairStyle: 'Bob',
+      hairColor: 'Black',
+      eyeColor: 'Brown',
+      bwh: '86-58-87 cm',
+      build: 'Slender',
+      notableFeatures: 'Small mole under left eye',
+      outfit: 'Cream cardigan, dark jeans',
+    };
     const world = buildCustomSolWorldState(draft, ruleset, { campaignId: 'sol_aoi_route', seed: 11 });
     expect(world.campaignName).toBe('Aoi Hill Sharehouse');
     expect(world.entities.aoi_hana).toBeTruthy();
     expect(world.dynamicNodes.length).toBeGreaterThanOrEqual(6);
+    expect(world.entities.pc_player.appearance).toBe('Short dark hair, oversized cardigan.');
+    expect(world.entities.pc_player.profile?.bwh).toBe('86-58-87 cm');
+    expect(world.entities.pc_player.profile?.hairColor).toBe('Black');
+  });
+
+  it('requests and persists full Physical Profile (with BWH for female only) for SoL protagonist and cast NPCs', () => {
+    const draft = createEmptyWorldDraft();
+    draft.gameMode = 'slice_of_life';
+    draft.solConfig = { templateId: 'custom', contentMode: 'standard' };
+    draft.protagonist.profile = { gender: 'Female' };
+
+    const protagStd = buildSolProtagonistAssistPrompt(draft, 'bookshop clerk');
+    expect(protagStd).toContain('"profile"');
+    expect(protagStd).toContain('hairStyle');
+    expect(protagStd).toContain('notableFeatures');
+    expect(protagStd).toContain('required if female');
+    expect(protagStd).toContain('Gender: Female');
+
+    draft.solConfig.contentMode = 'explicit';
+    const protagExp = buildSolProtagonistAssistPrompt(draft, 'bookshop clerk');
+    expect(protagExp).toContain('"profile"');
+    expect(protagExp).toContain('explicitProfile');
+    expect(protagExp).toContain('required if female');
+
+    const wbStd = buildSolWorldBuilderPrompt('coastal bookstore district', { explicitMode: false });
+    expect(wbStd).toContain('"profile"');
+    expect(wbStd).toContain('required if female');
+    const wbExp = buildSolWorldBuilderPrompt('coastal bookstore district', { explicitMode: true });
+    expect(wbExp).toContain('"profile"');
+    expect(wbExp).toContain('required if female');
+
+    const femaleProtag = parseSolProtagonistAssistJson(
+      JSON.stringify({
+        name: 'Mina',
+        age: '24',
+        pronouns: 'she/her',
+        appearance: 'Tall with tied-back chestnut hair.',
+        profile: {
+          gender: 'Female',
+          age: '24',
+          height: '169 cm',
+          weight: '57 kg',
+          hairStyle: 'Low ponytail',
+          hairColor: 'Chestnut',
+          eyeColor: 'Hazel',
+          bwh: '88-59-89 cm',
+          build: 'Athletic',
+          notableFeatures: 'Light freckles',
+          outfit: 'Linen shirt, cropped trousers',
+        },
+        background: 'Runs morning inventory at a neighborhood bookstore.',
+      }),
+    );
+    expect(femaleProtag.ok).toBe(true);
+    if (!femaleProtag.ok) return;
+    expect(femaleProtag.data.profile?.bwh).toBe('88-59-89 cm');
+    expect(femaleProtag.data.profile?.hairStyle).toBe('Low ponytail');
+
+    const maleProtag = parseSolProtagonistAssistJson(
+      JSON.stringify({
+        name: 'Ren',
+        age: '26',
+        pronouns: 'he/him',
+        profile: {
+          gender: 'Male',
+          age: '26',
+          height: '181 cm',
+          bwh: '99-88-99 cm',
+          build: 'Athletic',
+        },
+      }),
+    );
+    expect(maleProtag.ok).toBe(true);
+    if (!maleProtag.ok) return;
+    expect(maleProtag.data.profile?.bwh).toBeUndefined();
+    expect(maleProtag.data.profile?.height).toBe('181 cm');
+
+    const wbParsed = parseSolWorldBuilderJson(
+      JSON.stringify({
+        worldName: 'Harbor Cove',
+        venues: [{ id: 'bookshop', name: 'Tide Bookshop', description: 'Secondhand books.' }],
+        cast: [
+          {
+            name: 'Sora Sato',
+            age: 25,
+            pronouns: 'she/her',
+            bio: 'Bookbinder.',
+            profile: {
+              gender: 'Female',
+              age: '25',
+              height: '162 cm',
+              weight: '52 kg',
+              hairStyle: 'Wavy shoulder-length',
+              hairColor: 'Auburn',
+              eyeColor: 'Green',
+              bwh: '84-57-86 cm',
+              build: 'Slender',
+              notableFeatures: 'Ink smudge on thumb',
+              outfit: 'Canvas apron, knit sweater',
+            },
+          },
+          {
+            name: 'Theo Cruz',
+            age: 28,
+            pronouns: 'he/him',
+            bio: 'Barista.',
+            profile: {
+              gender: 'Male',
+              age: '28',
+              height: '179 cm',
+              bwh: '100-85-98 cm',
+              build: 'Average',
+            },
+          },
+          {
+            name: 'Bad Profile Age',
+            age: 24,
+            pronouns: 'they/them',
+            bio: 'Should be skipped.',
+            profile: { age: '17', gender: 'Non-binary' },
+          },
+        ],
+      }),
+    );
+    expect(wbParsed.ok).toBe(true);
+    if (!wbParsed.ok) return;
+    expect(wbParsed.patch.skippedUnderage).toEqual(['Bad Profile Age']);
+    expect(wbParsed.patch.cast).toHaveLength(2);
+    expect(wbParsed.patch.cast![0].profile?.bwh).toBe('84-57-86 cm');
+    expect(wbParsed.patch.cast![1].profile?.bwh).toBeUndefined();
+
+    const customDraft = createEmptyWorldDraft();
+    customDraft.gameMode = 'slice_of_life';
+    customDraft.solConfig = { templateId: 'custom', contentMode: 'standard' };
+    customDraft.protagonist = {
+      ...customDraft.protagonist,
+      name: femaleProtag.data.name!,
+      age: femaleProtag.data.age!,
+      pronouns: femaleProtag.data.pronouns!,
+      appearance: femaleProtag.data.appearance!,
+      profile: femaleProtag.data.profile,
+      background: femaleProtag.data.background!,
+    };
+    const merged = mergeSolWorldPatchIntoDraft(customDraft, wbParsed.patch, 'overwrite_present', false);
+    const customWorld = buildCustomSolWorldState(merged.draft, ruleset, { campaignId: 'sol_prof_custom', seed: 13 });
+    expect(customWorld.entities.pc_protagonist.profile?.bwh).toBe('88-59-89 cm');
+    expect(customWorld.entities.pc_protagonist.appearance).toBe('Tall with tied-back chestnut hair.');
+    expect(customWorld.entities.sol_npc_1.profile?.bwh).toBe('84-57-86 cm');
+    expect(customWorld.entities.sol_npc_1.profile?.outfit).toBe('Canvas apron, knit sweater');
+    expect(customWorld.entities.sol_npc_2.profile?.bwh).toBeUndefined();
+    expect(customWorld.entities.sol_npc_2.profile?.height).toBe('179 cm');
+
+    const xml = buildCharacterStaticXml([customWorld.entities.sol_npc_1], []);
+    expect(xml).toContain('bwh="84-57-86 cm"');
+    expect(xml).toContain('height="162 cm"');
+    expect(xml).toContain('<features>Ink smudge on thumb</features>');
+    expect(xml).toContain('<outfit>Canvas apron, knit sweater</outfit>');
+
+    const harborDraft = { ...customDraft, solConfig: { templateId: 'harborlight' as const, contentMode: 'standard' as const } };
+    const harborWorld = buildCustomSolWorldState(harborDraft, ruleset, { campaignId: 'sol_prof_hl', seed: 14 });
+    expect(harborWorld.entities.pc_protagonist.profile?.bwh).toBe('88-59-89 cm');
+    expect(harborWorld.entities.pc_protagonist.appearance).toBe('Tall with tied-back chestnut hair.');
   });
 });

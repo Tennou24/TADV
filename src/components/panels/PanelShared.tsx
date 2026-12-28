@@ -223,16 +223,13 @@ export function PhysicalProfileFields({
   profile?: import('../../types/game').CharacterAppearance;
   onChange: (patch: Partial<import('../../types/game').CharacterAppearance>) => void;
   compact?: boolean;
-  /** In Slice of Life mode, BWH is strictly opt-in and decoupled from gender/regex matching. */
+  /** Uses numeric >= 18 age input constraints in Slice of Life mode. */
   solMode?: boolean;
 }) {
   const p = profile ?? {};
-  const [bwhOptIn, setBwhOptIn] = useState(Boolean(p.bwh?.trim()));
-  const showBwh = solMode
-    ? bwhOptIn || Boolean(p.bwh?.trim())
-    : Boolean(
-        p.bwh?.trim() || (p.gender && /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(p.gender)),
-      );
+  const showBwh = Boolean(
+    p.bwh?.trim() || (p.gender && /\b(female|woman|girl|she\/her|lady|feminine|femme)\b/i.test(p.gender)),
+  );
   const inputCls =
     'mt-0.5 min-h-8 w-full rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] font-medium text-slate-100 placeholder:text-slate-600 focus:border-amber-300/40 focus:outline-none';
   const labelCls = 'block text-[9px] font-bold uppercase tracking-wider text-slate-500';
@@ -287,15 +284,6 @@ export function PhysicalProfileFields({
           <input value={p.eyeColor ?? ''} onChange={(e) => onChange({ eyeColor: e.target.value })} placeholder="Hazel" className={inputCls} />
         </label>
       </div>
-      {solMode && !showBwh && (
-        <button
-          type="button"
-          onClick={() => setBwhOptIn(true)}
-          className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10px] font-semibold text-slate-400 hover:text-slate-200"
-        >
-          + Add optional BWH measurements
-        </button>
-      )}
       <label className={labelCls}>
         Notable Features
         <input value={p.notableFeatures ?? ''} onChange={(e) => onChange({ notableFeatures: e.target.value })} placeholder="scar on right hand, small mole under left eye" className={inputCls} />

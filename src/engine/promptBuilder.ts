@@ -109,7 +109,7 @@ function formatHairValue(profile?: import('../types/game').CharacterAppearance):
 function buildAppearanceAttrs(profile?: import('../types/game').CharacterAppearance): string {
   if (!profile) return '';
   const hair = formatHairValue(profile);
-  const showBwh = Boolean(profile.bwh?.trim() && (!profile.gender || /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(profile.gender)));
+  const showBwh = Boolean(profile.bwh?.trim() && (!profile.gender || /\b(female|woman|girl|she\/her|lady|feminine|femme)\b/i.test(profile.gender)));
   return [
     profile.height ? `height="${escapeXml(profile.height)}"` : null,
     profile.weight ? `weight="${escapeXml(profile.weight)}"` : null,

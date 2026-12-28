@@ -192,7 +192,7 @@ function parseStatBonuses(raw: unknown): Record<string, number> | undefined {
 
 export function isFemaleGenderLabel(gender?: string): boolean {
   if (!gender) return false;
-  return /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(gender);
+  return /\b(female|woman|girl|she\/her|lady|feminine|femme)\b/i.test(gender);
 }
 
 export function parseAppearanceProfile(raw: unknown, fallbackAge?: string): CharacterAppearance | undefined {
@@ -999,14 +999,14 @@ export function buildSolWorldBuilderPrompt(
   return [
     'Generate a grounded Slice-of-Life neighborhood & adult cast (18+ ONLY) in STRICT JSON.',
     modeRule,
-    'Every character MUST have an integer `age >= 18`, structured `pronouns` (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`), occupation, birthday (`season` spring|summer|autumn|winter, `day` 1..14), `lovedTags`, `likedTags`, and `dislikedTags`.',
+    'Every character MUST have an integer `age >= 18`, structured `pronouns` (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`), occupation, birthday (`season` spring|summer|autumn|winter, `day` 1..14), `lovedTags`, `likedTags`, `dislikedTags`, and a full `profile` object (`gender`, `age`, `height`, `weight`, `hairStyle`, `hairColor`, `eyeColor`, `build`, `notableFeatures`, `outfit`, plus `bwh` — REQUIRED when the character is female, omit otherwise).',
     ANTI_PROSE_RULE,
     explicitBlock,
     contextLine,
     'Return ONLY raw JSON:',
     options?.explicitMode
-      ? '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5},"preferredTempo":"steady","turnOns":["eye_contact"],"kinkTags":["edging"],"dislikes":["choking"],"sensitiveSpots":["neck"],"anatomy":"plain factual line","sexRole":"switch","bedsideVoice":"quiet and direct","sexHabits":["eye_contact"],"finishPref":"any"}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }'
-      : '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5}}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }',
+      ? '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","profile":{"gender":"Female|Male|Non-binary","age":"24","height":"172 cm","weight":"66 kg","hairStyle":"...","hairColor":"...","eyeColor":"...","bwh":"88-58-86 cm (required if female; omit otherwise)","build":"Athletic|Slender|Average|Stocky","notableFeatures":"plain visual traits","outfit":"plain clothing list"},"lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5},"preferredTempo":"steady","turnOns":["eye_contact"],"kinkTags":["edging"],"dislikes":["choking"],"sensitiveSpots":["neck"],"anatomy":"plain factual line","sexRole":"switch","bedsideVoice":"quiet and direct","sexHabits":["eye_contact"],"finishPref":"any"}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }'
+      : '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","profile":{"gender":"Female|Male|Non-binary","age":"24","height":"172 cm","weight":"66 kg","hairStyle":"...","hairColor":"...","eyeColor":"...","bwh":"88-58-86 cm (required if female; omit otherwise)","build":"Athletic|Slender|Average|Stocky","notableFeatures":"plain visual traits","outfit":"plain clothing list"},"lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5}}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }',
     `${mode === 'organize' ? 'USER RAW NOTES' : 'USER IDEA'}: ${idea.trim() || 'Cozy neighborhood with 4 diverse adult residents.'}`,
   ]
     .filter(Boolean)
@@ -1057,6 +1057,7 @@ export interface SolWorldBuilderPatch {
     occupation?: string;
     bio: string;
     voice?: string;
+    profile?: CharacterAppearance;
     lovedTags?: string[];
     likedTags?: string[];
     dislikedTags?: string[];
@@ -1129,6 +1130,11 @@ export function parseSolWorldBuilderJson(
         skippedUnderage.push(name);
         continue;
       }
+      const parsedProfile = parseAppearanceProfile(r.profile, String(ageCheck.age));
+      if (parsedProfile?.age !== undefined && !validateAdultAge(parsedProfile.age).ok) {
+        skippedUnderage.push(name);
+        continue;
+      }
       const bdayRaw = r.birthday && typeof r.birthday === 'object' ? (r.birthday as Record<string, unknown>) : undefined;
       const seasonStr = bdayRaw ? asOptionalString(bdayRaw.season)?.toLowerCase() : undefined;
       const bdayDay = bdayRaw ? asOptionalNumber(bdayRaw.day) : undefined;
@@ -1143,6 +1149,7 @@ export function parseSolWorldBuilderJson(
         occupation: asOptionalString(r.occupation, r.job),
         bio: asOptionalString(r.bio, r.blurb, r.description) ?? '',
         voice: asOptionalString(r.voice),
+        ...(parsedProfile ? { profile: { ...parsedProfile, age: String(ageCheck.age) } } : {}),
         lovedTags: asStringList(r.lovedTags ?? r.loved_tags),
         likedTags: asStringList(r.likedTags ?? r.liked_tags),
         dislikedTags: asStringList(r.dislikedTags ?? r.disliked_tags),
@@ -1247,7 +1254,7 @@ export function mergeSolWorldPatchIntoDraft(
         role: 'NPC',
         blurb: c.bio || c.occupation || prev?.blurb || 'Resident',
         // Keep pronouns strictly in lifeMeta.pronouns (never inside profile.gender!).
-        profile: { ...(prev?.profile ?? {}), age: String(c.age) },
+        profile: { ...(prev?.profile ?? {}), ...(c.profile ?? {}), age: String(c.age) },
         voice: c.voice ?? prev?.voice ?? '',
         never: prev?.never ?? '',
         samples: prev?.samples ?? '',
@@ -1307,16 +1314,20 @@ export function mergeSolWorldPatchIntoDraft(
 
 export function buildSolProtagonistAssistPrompt(draft: CustomWorldDraft, hint: string): string {
   const explicitMode = draft.solConfig?.contentMode === 'explicit';
+  const profileSchema =
+    '"profile": { "gender": "Female|Male|Non-binary", "age": "24", "height": "172 cm", "weight": "66 kg", "hairStyle": "...", "hairColor": "...", "eyeColor": "...", "bwh": "88-58-86 cm (required if female; omit otherwise)", "build": "Athletic|Slender|Average|Stocky", "notableFeatures": "plain visual traits", "outfit": "plain clothing list" }';
   return [
     'Generate or polish a Slice-of-Life protagonist fact-sheet (STRICTLY ADULT, integer age >= 18).',
     ANTI_PROSE_RULE,
+    'Fill all `profile` fields; include `bwh` when the character is female (required, not optional; omit otherwise).',
     `Town: ${draft.worldName || 'Cozy Town'} — ${draft.startingLocationDesc || draft.worldBible || 'Modern neighborhood'}`,
     draft.protagonist.name ? `Name: ${draft.protagonist.name}` : '',
     draft.protagonist.pronouns ? `Pronouns: ${draft.protagonist.pronouns}` : '',
+    draft.protagonist.profile?.gender ? `Gender: ${draft.protagonist.profile.gender}` : '',
     hint.trim() ? `User direction: ${hint.trim()}` : '',
     explicitMode
-      ? 'Return ONLY raw JSON (plain fact-sheet only, NO explicit prose): { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they","appearance":"...","background":"...","voice":"...","never":"...","explicitProfile":{"preferredTempo":"gentle|steady|rough|any","sexRole":"switch|dominant|submissive|service|bratty|shy|playful|intense","finishPref":"any|inside|pull_out|oral|chest","bedsideVoice":"...","anatomy":"...","turnOns":["..."],"kinkTags":["..."],"dislikes":["..."],"sensitiveSpots":["..."],"sexHabits":["..."]} }'
-      : 'Return ONLY raw JSON: { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they","appearance":"...","background":"...","voice":"...","never":"..." }',
+      ? `Return ONLY raw JSON (plain fact-sheet only, NO explicit prose): { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they",${profileSchema},"appearance":"1 plain visual summary line","background":"2 plain factual sentences","voice":"Plain speech pattern","never":"Direct behavioral rule","explicitProfile":{"preferredTempo":"gentle|steady|rough|any","sexRole":"switch|dominant|submissive|service|bratty|shy|playful|intense","finishPref":"any|inside|pull_out|oral|chest","bedsideVoice":"...","anatomy":"...","turnOns":["..."],"kinkTags":["..."],"dislikes":["..."],"sensitiveSpots":["..."],"sexHabits":["..."]} }`
+      : `Return ONLY raw JSON: { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they",${profileSchema},"appearance":"1 plain visual summary line","background":"2 plain factual sentences","voice":"Plain speech pattern","never":"Direct behavioral rule" }`,
   ]
     .filter(Boolean)
     .join('\n');
