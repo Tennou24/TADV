@@ -60,7 +60,7 @@ export function RpComposer({
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     const cleaned = text.trim();
-    if (!cleaned || llmBusy) return;
+    if (!cleaned || llmBusy || !llmReady) return;
     onSend(cleaned, target?.id ?? 'all');
     setText('');
     setTargetOpen(false);
@@ -170,7 +170,8 @@ export function RpComposer({
         <button
           type="submit"
           aria-label="Send roleplay message"
-          disabled={!text.trim() || llmBusy}
+          title={!llmReady ? 'Connect an AI Narrator first' : 'Send message'}
+          disabled={!text.trim() || llmBusy || !llmReady}
           className="pressable flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-200/35 bg-gradient-to-b from-[#e4be78] to-[#c99a50] text-[#1b140a] shadow-[0_4px_18px_rgba(193,143,67,0.18)] disabled:opacity-25"
         >
           {llmBusy ? <Sparkles size={17} className="animate-pulse" /> : <Send size={17} />}

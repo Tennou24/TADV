@@ -12,13 +12,15 @@ import {
   Swords,
   VolumeX,
 } from 'lucide-react';
-import { canReachBand, GameAction, getItemDef, getSkillDef, getWeaponRange } from '../../engine';
+import { canReachBand, GameAction, getItemDef, getSkillDef, getWeaponRange, isEntitySilenced } from '../../engine';
 import { cn } from '../../lib/utils';
 import { Entity, GameState, WorldPack } from '../../types/game';
+import { Ruleset } from '../../types/ruleset';
 
 interface CombatActionBarProps {
   state: GameState;
   pack: WorldPack;
+  ruleset?: Ruleset;
   player: Entity;
   targetId: string;
   targetName?: string;
@@ -34,6 +36,7 @@ interface CombatActionBarProps {
 export function CombatActionBar({
   state,
   pack,
+  ruleset,
   player,
   targetId,
   targetName,
@@ -72,7 +75,9 @@ export function CombatActionBar({
 
   const weaponRange = getWeaponRange(player, pack);
   const inRange = canReachBand(weaponRange, playerBand, targetBand);
-  const isSilenced = player.statuses.some((s) => s.key === 'silenced');
+  const isSilenced = ruleset
+    ? isEntitySilenced(player, ruleset)
+    : player.statuses.some((s) => s.key === 'silenced');
 
   const usableConsumables = useMemo(
     () =>

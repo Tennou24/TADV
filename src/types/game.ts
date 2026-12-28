@@ -37,6 +37,10 @@ export interface WorldConfig {
   genre: string;
   tone?: string;
   worldBible: string;
+  startingCurrency?: number;
+  initialEntities?: Record<string, Entity>;
+  initialPartyIds?: string[];
+  initialStartNode?: WorldNode;
   races: WorldRaceDef[];
   classes: WorldClassDef[];
   rulesetOverrides?: WorldRulesetOverrides;
@@ -247,6 +251,7 @@ export interface Entity {
   };
   xpReward?: number;
   goldReward?: number;
+  templateId?: string;
   archetype?: EnemyArchetype;
   threatTier?: EnemyThreatTier;
   signatureMove?: string;

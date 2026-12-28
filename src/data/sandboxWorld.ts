@@ -239,7 +239,7 @@ const GENERIC_SANDBOX_SKILLS: SkillDef[] = [
     id: 'skill_power_strike',
     name: 'Focused Strike',
     description: 'A decisive attack dealing heavy damage.',
-    mpCost: 5,
+    mpCost: 9,
     cooldown: 2,
     range: 'Melee',
     targetType: 'single_enemy',
@@ -253,7 +253,7 @@ const GENERIC_SANDBOX_SKILLS: SkillDef[] = [
     id: 'skill_rally_guard',
     name: 'Hold the Line',
     description: 'Brace defenses and draw enemy attention.',
-    mpCost: 4,
+    mpCost: 8,
     cooldown: 2,
     range: 'Close',
     targetType: 'single_enemy',
@@ -267,7 +267,7 @@ const GENERIC_SANDBOX_SKILLS: SkillDef[] = [
     id: 'skill_mend',
     name: 'Quick Mend',
     description: 'Patch up an ally to restore vitality.',
-    mpCost: 6,
+    mpCost: 11,
     cooldown: 1,
     range: 'AnyAlly',
     targetType: 'single_ally',
@@ -282,7 +282,7 @@ const GENERIC_SANDBOX_SKILLS: SkillDef[] = [
     id: 'skill_ranged_burst',
     name: 'Long Shot',
     description: 'Strike a distant foe from range.',
-    mpCost: 5,
+    mpCost: 9,
     cooldown: 2,
     range: 'Far',
     targetType: 'single_enemy',
@@ -496,10 +496,12 @@ export function createCustomWorldState(
     draft.worldBible.trim().slice(0, 260) ||
     'The beginning of your story. Describe your first move to bring this scene to life.';
 
+  const startingCurrency = Math.max(0, Math.floor(Number(draft.mechanics.startingCurrency) || 0));
   const worldConfig: WorldConfig = {
     genre,
     tone: draft.tone.trim() || undefined,
     worldBible: draft.worldBible.trim(),
+    startingCurrency,
     races: draft.races.filter((r) => r.name.trim()).map((r) => ({ ...r, name: r.name.trim(), description: r.description.trim() })),
     classes: draft.classes.filter((c) => c.name.trim()).map((c) => ({ ...c, name: c.name.trim(), description: c.description.trim() })),
     rulesetOverrides: {
@@ -718,6 +720,10 @@ export function createCustomWorldState(
   if (draft.startingBackgroundId) {
     nodeBackgroundOverrides[startNodeId] = draft.startingBackgroundId;
   }
+
+  worldConfig.initialEntities = structuredClone(entities);
+  worldConfig.initialPartyIds = [...partyIds];
+  worldConfig.initialStartNode = structuredClone(startNode);
 
   const clock = createInitialClock({ day: 1, hour: 9, minute: 0 });
   const snapshot: GameStateSnapshot = {

@@ -1,26 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import rawRuleset from '../data/mmorpg-ruleset.json';
 import rawWorldPack from '../data/mmorpg-world-pack.json';
+import { strToU8, zipSync } from 'fflate';
 import {
   addEnemiesToEncounter,
+  advanceClockMinutes,
   applyValidatedEnvelopeExtras,
   buildCacheFirstMessages,
+  buildDynamicEnemies,
   createInitialGameState,
+  createOfflineLocalContracts,
   dispatchGameAction,
   endCombatEarly,
+  equipItemOnEntity,
+  evaluateCompanionGambit,
+  evaluateEnemyTurn,
   executeBoundedAdHocAction,
   fetchAvailableModels,
+  getHighestThreatTarget,
   grantXp,
+  importCampaignFromZipBytes,
   mergeWorldPatchIntoDraft,
+  migrateGameState,
+  parseExpandedNodeJson,
+  parseSseResponseBody,
+  removeItemFromInventory,
   repairAndValidateTurnEnvelope,
   requestPlayerRollOrExecute,
   resolveDeathSave,
   restockShops,
   rollLootTable,
   startEncounter,
+  tickCombatantStartOfTurn,
+  unequipSlotOnEntity,
   useConsumableItem,
 } from '../engine';
-import { createEmptyWorldDraft } from '../data/sandboxWorld';
+import { createCustomWorldState, createEmptyWorldDraft } from '../data/sandboxWorld';
 import { migrateLlmSettings } from '../store/llmSettings';
 import { GameState, WorldPack, WorldPackSchema } from '../types/game';
 import { Ruleset, RulesetSchema } from '../types/ruleset';
@@ -403,5 +418,323 @@ describe('Pre-release audit fixes and RPG BattleStage lock-in', () => {
     const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
     expect(headers['x-goog-api-key']).toBe('test-key');
     expect(headers.Authorization).toBeUndefined();
+  });
+
+  it('persists startingCurrency on worldConfig and sets templateId on dynamic enemies (H10/H14)', () => {
+    const draft = createEmptyWorldDraft();
+    draft.worldName = 'Coin Realm';
+    draft.protagonist.name = 'Ari';
+    draft.mechanics.startingCurrency = 135;
+    const custom = createCustomWorldState(draft, RULESET, { campaignId: 'c_gold', seed: 12 });
+    expect(custom.worldConfig?.startingCurrency).toBe(135);
+    expect(custom.currencies.gold).toBe(135);
+    expect(custom.worldConfig?.initialEntities?.pc_protagonist?.level).toBe(1);
+    expect(custom.worldConfig?.initialPartyIds).toEqual(['pc_protagonist']);
+    expect(custom.worldConfig?.initialStartNode?.id).toBe('node_origin');
+
+    // Verify MP balance tuning (3% regen, 8% Guard)
+    const regenTest = tickCombatantStartOfTurn(
+      { ...custom.entities.pc_protagonist, pools: { hp: 80, mp: 10 } },
+      RULESET,
+      PACK,
+    );
+    expect(regenTest.entity.pools.mp - 10).toBe(Math.max(1, Math.floor((custom.entities.pc_protagonist.derived.max_mp ?? 0) * 0.03)));
+
+    // Verify solo dynamic enemy HP scaling softens minions/standard relative to a 3-person party
+    const soloDynamic = buildDynamicEnemies(
+      [{ name: 'Road Bandit', threat: 'standard', archetype: 'bruiser' }],
+      custom,
+      RULESET,
+      PACK,
+    );
+    const partyDynamic = buildDynamicEnemies(
+      [{ name: 'Road Bandit', threat: 'standard', archetype: 'bruiser' }],
+      createInitialGameState(RULESET, PACK, { seed: 22 }),
+      RULESET,
+      PACK,
+    );
+    const soloBanditHp = Object.values(soloDynamic.enemies)[0].derived.max_hp ?? 0;
+    const partyBanditHp = Object.values(partyDynamic.enemies)[0].derived.max_hp ?? 0;
+    expect(soloBanditHp).toBeLessThan(partyBanditHp);
+
+    const built = buildDynamicEnemies(
+      [{ name: 'Iron Raider', entityId: 'npc_garrick', threat: 'standard', archetype: 'bruiser' }],
+      createInitialGameState(RULESET, PACK, { seed: 22 }),
+      RULESET,
+      PACK,
+    );
+    const enemy = Object.values(built.enemies)[0];
+    expect(enemy.templateId).toBe('npc_garrick');
+  });
+
+  it('ticks statuses out of combat respecting tickType, DOT/HOT, downed, and benched companions (M4)', () => {
+    let state = createInitialGameState(RULESET, PACK, { seed: 30 });
+    const customRuleset: Ruleset = {
+      ...RULESET,
+      statusEffects: [
+        ...RULESET.statusEffects,
+        {
+          key: 'short_burn',
+          label: 'Short Burn',
+          kind: 'dot',
+          defaultDuration: 5,
+          tickType: 'minute',
+          color: '#fb923c',
+          description: 'Minute DOT',
+          statModifiers: {},
+          damagePerTickFormula: '2',
+        },
+      ],
+    };
+    state = {
+      ...state,
+      partyIds: ['pc_rowan'],
+      benchedCompanionIds: ['npc_mira'],
+      entities: {
+        ...state.entities,
+        pc_rowan: {
+          ...state.entities.pc_rowan,
+          pools: { ...state.entities.pc_rowan.pools, hp: 5 },
+          statuses: [
+            { key: 'poisoned', label: 'Poisoned', remaining: 2, tickType: 'round' },
+            { key: 'short_burn', label: 'Short Burn', remaining: 3, tickType: 'minute' },
+          ],
+        },
+        npc_mira: {
+          ...state.entities.npc_mira,
+          statuses: [{ key: 'blessed', label: 'Blessed', remaining: 2, tickType: 'round' }],
+        },
+      },
+    };
+
+    const tick5 = advanceClockMinutes(state, 5, customRuleset, PACK);
+    // 5 minutes ticks minute-status by 5 (expires and deals 3*2=6 dmg -> downed), leaves round status intact
+    expect(tick5.state.entities.pc_rowan.statuses.some((s) => s.key === 'short_burn')).toBe(false);
+    expect(tick5.state.entities.pc_rowan.statuses.some((s) => s.key === 'poisoned')).toBe(true);
+    expect(tick5.state.entities.pc_rowan.downed).toBe(true);
+    expect(tick5.state.entities.pc_rowan.pools.hp).toBe(0);
+
+    // 20 minutes ticks benched companion's round status
+    const tick20 = advanceClockMinutes(state, 20, customRuleset, PACK);
+    expect(tick20.state.entities.npc_mira.statuses).toEqual([]);
+
+    // In-combat tickCombatantStartOfTurn keeps minute status duration intact
+    const combatTick = tickCombatantStartOfTurn(state.entities.pc_rowan, customRuleset, PACK);
+    expect(combatTick.entity.statuses.find((s) => s.key === 'short_burn')?.remaining).toBe(3);
+  });
+
+  it('preserves explicit grant_xp amounts, maps numeric tiers, and aligns offline contracts (M5/M9)', () => {
+    const numTier = repairAndValidateTurnEnvelope(
+      JSON.stringify({
+        segments: [{ type: 'narration', text: 'Well done.' }],
+        engine_ops: [{ op: 'grant_xp', tier: 2 }],
+        turn_cost: 'action',
+      }),
+    );
+    expect(numTier.ok).toBe(true);
+    if (numTier.ok && numTier.envelope.engine_ops[0].op === 'grant_xp') {
+      expect(numTier.envelope.engine_ops[0].tier).toBe('moderate');
+    }
+
+    const explicitAmt = repairAndValidateTurnEnvelope(
+      JSON.stringify({
+        segments: [{ type: 'narration', text: 'Bonus XP.' }],
+        engine_ops: [{ op: 'grant_xp', amount: 87 }],
+        turn_cost: 'action',
+      }),
+    );
+    expect(explicitAmt.ok).toBe(true);
+    if (explicitAmt.ok && explicitAmt.envelope.engine_ops[0].op === 'grant_xp') {
+      expect(explicitAmt.envelope.engine_ops[0].amount).toBe(87);
+      const state = createInitialGameState(RULESET, PACK, { seed: 31 });
+      const res = applyValidatedEnvelopeExtras(state, explicitAmt.envelope, RULESET, PACK, { turnCountForCodex: 1 });
+      expect(res.state.entities.pc_rowan.xp).toBe(87);
+    }
+
+    const town = createInitialGameState(RULESET, PACK, { seed: 32 });
+    const townNode = PACK.nodes.find((n) => n.id === town.currentNodeId);
+    const offlineContracts = createOfflineLocalContracts(town, townNode);
+    expect(offlineContracts.length).toBeGreaterThan(0);
+    if (townNode?.ambientNpcs[0]?.name) {
+      expect(offlineContracts[0].turnInMode).toBe('giver_node');
+    }
+  });
+
+  it('validates zip imports, separates portrait/background counts, and guards inventory defs (M10/M14/L8)', async () => {
+    const base = createInitialGameState(RULESET, PACK, { seed: 40 });
+    const badRulesetZip = zipSync({
+      'campaign.json': strToU8(JSON.stringify({ ...base, rulesetId: 'other_ruleset' })),
+    });
+    await expect(
+      importCampaignFromZipBytes(badRulesetZip, [], { expectedRulesetId: RULESET.id }),
+    ).rejects.toThrow(/Incompatible ruleset/i);
+
+    const badVersionZip = zipSync({
+      'campaign.json': strToU8(JSON.stringify({ ...base, version: 99 })),
+    });
+    await expect(
+      importCampaignFromZipBytes(badVersionZip, [], { expectedRulesetId: RULESET.id }),
+    ).rejects.toThrow(/Unsupported campaign save version/i);
+
+    const okZip = zipSync({
+      'campaign.json': strToU8(JSON.stringify(base)),
+    });
+    const okRes = await importCampaignFromZipBytes(okZip, [], { expectedRulesetId: RULESET.id });
+    expect(okRes.importedBackgrounds).toBe(0);
+    expect(okRes.importedPortraits).toBe(0);
+
+    // Negative qty removal rejected
+    const negRemove = removeItemFromInventory([{ itemId: 'item_health_potion', qty: 2 }], 'item_health_potion', -1);
+    expect(negRemove.ok).toBe(false);
+
+    // Unknown equipped item preserved on unequip/equip swap
+    const withUnknownGear = {
+      ...base.entities.pc_rowan,
+      equipment: { ...base.entities.pc_rowan.equipment, weapon: 'dyn_relic_blade' },
+    };
+    const uneq = unequipSlotOnEntity(withUnknownGear, [], 'weapon', RULESET, PACK);
+    expect(uneq.ok).toBe(true);
+    expect(uneq.inventory.some((e) => e.itemId === 'dyn_relic_blade' && e.qty === 1)).toBe(true);
+
+    const eq = equipItemOnEntity(withUnknownGear, [{ itemId: 'item_iron_blade', qty: 1 }], 'item_iron_blade', RULESET, PACK);
+    expect(eq.ok).toBe(true);
+    expect(eq.inventory.some((e) => e.itemId === 'dyn_relic_blade' && e.qty === 1)).toBe(true);
+  });
+
+  it('drives AI, gambits, and target forcing from ruleset status flags instead of hardcoded keys (M13)', () => {
+    const customRuleset: Ruleset = {
+      ...RULESET,
+      statusEffects: [
+        ...RULESET.statusEffects,
+        {
+          key: 'hex_provoke',
+          label: 'Provoked',
+          kind: 'control',
+          defaultDuration: 2,
+          tickType: 'round',
+          color: '#f97316',
+          description: 'Forces target',
+          statModifiers: {},
+          forcesTargetSource: true,
+        },
+        {
+          key: 'hex_mute',
+          label: 'Muted',
+          kind: 'control',
+          defaultDuration: 2,
+          tickType: 'round',
+          color: '#818cf8',
+          description: 'Blocks skills',
+          statModifiers: {},
+          blocksSkills: true,
+        },
+        {
+          key: 'hex_freeze',
+          label: 'Frozen',
+          kind: 'control',
+          defaultDuration: 1,
+          tickType: 'round',
+          color: '#67e8f9',
+          description: 'Skips turn',
+          statModifiers: {},
+          skipsTurn: true,
+        },
+      ],
+    };
+
+    const state = makeFieldBattle(50);
+    const enemyId = Object.keys(state.combat!.enemies)[0];
+    const provokedEnemy = {
+      ...state.combat!.enemies[enemyId],
+      statuses: [{ key: 'hex_provoke', label: 'Provoked', remaining: 2, tickType: 'round' as const, sourceId: 'npc_mira' }],
+    };
+    expect(getHighestThreatTarget(state, provokedEnemy, customRuleset)?.id).toBe('npc_mira');
+
+    const mutedGarrick = {
+      ...state.entities.npc_garrick,
+      statuses: [{ key: 'hex_mute', label: 'Muted', remaining: 2, tickType: 'round' as const }],
+    };
+    const gambitRes = evaluateCompanionGambit(mutedGarrick, Object.values(state.entities), state.combat!, PACK, customRuleset);
+    expect(gambitRes.kind).not.toBe('skill');
+
+    const frozenBoss = {
+      ...provokedEnemy,
+      threatTier: 'boss' as const,
+      statuses: [{ key: 'hex_freeze', label: 'Frozen', remaining: 1, tickType: 'round' as const }],
+    };
+    const combatWithTele = {
+      ...state.combat!,
+      enemyTelegraphs: {
+        [enemyId]: {
+          skillId: 'skill_slash',
+          skillName: 'Doom',
+          targetId: 'pc_rowan',
+          isAoe: false,
+          element: 'fire' as const,
+          turnsRemaining: 1,
+        },
+      },
+    };
+    const aiRes = evaluateEnemyTurn({
+      state,
+      enemy: frozenBoss,
+      combat: combatWithTele,
+      ruleset: customRuleset,
+      pack: PACK,
+      weaponRange: 'Melee',
+    });
+    expect(aiRes.kind).toBe('interrupt_telegraph');
+  });
+
+  it('sanitizes ambient NPC IDs, avoids arbitrary chest match, defaults legacy saves, and parses SSE delta parts (L5/L7/L13)', () => {
+    const customPack: WorldPack = {
+      ...PACK,
+      lootTables: [
+        { id: 'npc_chestnut_basket', label: 'Unrelated', goldMin: 1, goldMax: 1, entries: [] },
+      ],
+    };
+    const expanded = parseExpandedNodeJson(
+      JSON.stringify({
+        name: 'Whispering Hall',
+        region: 'Old Vale',
+        description: 'Stone echoes.',
+        safeZone: true,
+        nodeType: 'town',
+        ambientNpcs: [
+          { id: 'Bad ID!/1', name: 'Guard', blurb: 'Watches' },
+          { id: 'bad_id_1', name: 'Guard Twin', blurb: 'Also watches' },
+        ],
+        hasChest: true,
+      }),
+      { fromNode: PACK.nodes[0], targetNodeId: 'node_hall', exitLabel: 'Hall', pack: customPack },
+    );
+    expect(expanded.ok).toBe(true);
+    if (expanded.ok) {
+      expect(expanded.node.ambientNpcs[0].id).toBe('bad_id_1');
+      expect(expanded.node.ambientNpcs[1].id).not.toBe('bad_id_1');
+      expect(expanded.node.chestLootTableId).toBeUndefined();
+    }
+
+    const migrated = migrateGameState({
+      campaignId: 'legacy_min',
+      rulesetId: RULESET.id,
+      version: 1,
+    });
+    expect(Array.isArray(migrated.inventory)).toBe(true);
+    expect(Array.isArray(migrated.benchedCompanionIds)).toBe(true);
+    expect(Array.isArray(migrated.feed)).toBe(true);
+    expect(migrated.clock.day).toBe(1);
+    expect(migrated.currencies).toEqual({ gold: 0 });
+
+    const sse = parseSseResponseBody(
+      [
+        'data: {"choices":[{"delta":{"content":[{"type":"text","text":"Hel"},{"text":"lo"}]}}]}',
+        'event: error',
+        'data: {"message":"rate_limit"}',
+      ].join('\n'),
+      'chat_completions',
+    );
+    expect((sse.choices as Array<{ message: { content: string } }>)[0].message.content).toBe('Hello');
+    expect(sse.error).toEqual({ message: 'rate_limit' });
   });
 });

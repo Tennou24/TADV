@@ -470,7 +470,7 @@ export type LlmEngineOp =
   | { op: 'set_flag'; flag: string }
   | { op: 'advance_time'; minutes: number }
   | { op: 'rest'; kind: 'short' | 'long' }
-  | { op: 'grant_xp'; tier: 'minor' | 'moderate' | 'major'; reason?: string };
+  | { op: 'grant_xp'; tier: 'minor' | 'moderate' | 'major'; amount?: number; reason?: string };
 
 export interface ParsedTurnEnvelope {
   segments: LlmSegment[];

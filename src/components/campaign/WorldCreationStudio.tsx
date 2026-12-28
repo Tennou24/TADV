@@ -155,6 +155,9 @@ export function WorldCreationStudio({
     resumeDraft ? loadSavedWorldDraft() : createEmptyWorldDraft(),
   );
   const [previousDraftBeforeAi, setPreviousDraftBeforeAi] = useState<CustomWorldDraft | null>(null);
+  const [pendingWorldAi, setPendingWorldAi] = useState<{ draft: CustomWorldDraft; summary: string[] } | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [launching, setLaunching] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
@@ -283,20 +286,28 @@ export function WorldCreationStudio({
   async function handleRunWorldAi() {
     if (!aiSheetMode || llmBusy) return;
     setAiError(null);
+    const startDraftSnapshot = structuredClone(draftRef.current);
+    const startDraftJson = JSON.stringify(startDraftSnapshot);
     const res = await onRunWorldAi({
       mode: aiSheetMode,
       inputText: aiInputText,
-      draft,
+      draft: startDraftSnapshot,
       focus: aiFocus,
     });
     if (!res.ok) {
       setAiError(res.error);
       return;
     }
-    setPreviousDraftBeforeAi(structuredClone(draft));
-    setDraft(res.draft);
     setAiSheetMode(null);
     setAiInputText('');
+    if (JSON.stringify(draftRef.current) !== startDraftJson) {
+      setPendingWorldAi({ draft: res.draft, summary: res.summary });
+      setStatusToast('AI finished while you were editing — your edits were kept. Apply or discard the AI draft.');
+      return;
+    }
+    setPendingWorldAi(null);
+    setPreviousDraftBeforeAi(startDraftSnapshot);
+    setDraft(res.draft);
     setStatusToast(
       res.summary.length > 0
         ? `AI updated: ${res.summary.slice(0, 6).join(', ')}${res.summary.length > 6 ? '…' : ''}`
@@ -456,7 +467,38 @@ export function WorldCreationStudio({
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200/15 bg-amber-200/[0.07] px-4 py-2 text-[11px] text-amber-100">
           <span className="truncate">{statusToast}</span>
           <div className="flex shrink-0 items-center gap-2">
-            {previousDraftBeforeAi && (
+            {pendingWorldAi && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviousDraftBeforeAi(structuredClone(draftRef.current));
+                    setDraft(pendingWorldAi.draft);
+                    const sum = pendingWorldAi.summary;
+                    setPendingWorldAi(null);
+                    setStatusToast(
+                      sum.length > 0
+                        ? `Applied AI update: ${sum.slice(0, 6).join(', ')}${sum.length > 6 ? '…' : ''}`
+                        : 'Applied AI draft.',
+                    );
+                  }}
+                  className="font-bold text-emerald-300 underline"
+                >
+                  Apply AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingWorldAi(null);
+                    setStatusToast('Kept your edits.');
+                  }}
+                  className="font-semibold text-slate-300 underline"
+                >
+                  Discard
+                </button>
+              </>
+            )}
+            {!pendingWorldAi && previousDraftBeforeAi && (
               <button
                 type="button"
                 onClick={() => {

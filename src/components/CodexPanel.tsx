@@ -389,6 +389,7 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill, onT
                   ) : (
                     <button
                       type="button"
+                      disabled={inCombat}
                       onClick={() =>
                         dispatch({
                           type: 'DISCOVER_LOCATION',
@@ -400,8 +401,8 @@ export function CodexPanel({ state, pack, dispatch, prefill, onClearPrefill, onT
                           },
                         })
                       }
-                      className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/25"
-                      title="Add this Codex location as a tappable uncharted path on the current scene"
+                      className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-40"
+                      title={inCombat ? 'Finish combat before charting a new path' : 'Add this Codex location as a tappable uncharted path on the current scene'}
                     >
                       Chart Path
                     </button>

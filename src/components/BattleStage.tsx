@@ -24,12 +24,14 @@ import {
   WorldNode,
   WorldPack,
 } from '../types/game';
+import { Ruleset } from '../types/ruleset';
 import { PortraitFrame } from './PortraitFrame';
 import { RollCard } from './RollCard';
 
 interface BattleStageProps {
   state: GameState;
   pack: WorldPack;
+  ruleset?: Ruleset;
   node?: WorldNode;
   activeEvent: CombatAnimEvent | null;
   isPlayingAnim: boolean;
@@ -596,6 +598,7 @@ function BattlerCard({
 export function BattleStage({
   state,
   pack,
+  ruleset,
   node,
   activeEvent,
   isPlayingAnim,
@@ -1162,6 +1165,7 @@ export function BattleStage({
           <CombatActionBar
             state={state}
             pack={pack}
+            ruleset={ruleset}
             player={player}
             targetId={activeTargetId}
             targetName={enemiesRecord[activeTargetId]?.name}

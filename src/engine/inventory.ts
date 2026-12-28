@@ -69,7 +69,8 @@ export function removeItemFromInventory(
   itemId: string,
   qty: number,
 ): { inventory: InventoryEntry[]; ok: boolean } {
-  if (qty <= 0) return { inventory, ok: true };
+  if (qty < 0) return { inventory, ok: false };
+  if (qty === 0) return { inventory, ok: true };
   if (countItem(inventory, itemId) < qty) return { inventory, ok: false };
 
   let remaining = qty;
@@ -109,7 +110,9 @@ export function equipItemOnEntity(
   let nextInv = removed.inventory;
   const prevItemId = entity.equipment[item.slot];
   if (prevItemId) {
-    nextInv = addItemToInventory(nextInv, prevItemId, 1, pack);
+    nextInv = getItemDef(pack, prevItemId)
+      ? addItemToInventory(nextInv, prevItemId, 1, pack)
+      : [...nextInv, { itemId: prevItemId, qty: 1 }];
   }
 
   const nextEntity = recalculateEntityDerived(
@@ -144,7 +147,9 @@ export function unequipSlotOnEntity(
     return { entity, inventory, ok: false, message: 'That slot is already empty.' };
   }
   const item = getItemDef(pack, currentId);
-  const nextInv = addItemToInventory(inventory, currentId, 1, pack);
+  const nextInv = item
+    ? addItemToInventory(inventory, currentId, 1, pack)
+    : [...inventory, { itemId: currentId, qty: 1 }];
   const nextEntity = recalculateEntityDerived(
     {
       ...entity,

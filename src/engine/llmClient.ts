@@ -41,14 +41,23 @@ export function parseSseResponseBody(
   rawBodyText: string,
   protocol: 'chat_completions' | 'responses' | 'gemini_native',
 ): Record<string, unknown> {
-  const frames: Record<string, unknown>[] = [];
+  const frames: Array<{ event?: string; data: Record<string, unknown> }> = [];
+  let lastEvent: string | undefined;
   for (const rawLine of rawBodyText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
+    if (!trimmed) {
+      lastEvent = undefined;
+      continue;
+    }
+    if (trimmed.startsWith('event:')) {
+      lastEvent = trimmed.slice(6).trim().toLowerCase();
+      continue;
+    }
     if (!trimmed.startsWith('data:')) continue;
     const dataStr = trimmed.slice(5).trim();
     if (!dataStr || dataStr === '[DONE]') continue;
     const parsed = safeParseJsonObject(dataStr);
-    if (Object.keys(parsed).length > 0) frames.push(parsed);
+    if (Object.keys(parsed).length > 0) frames.push({ event: lastEvent, data: parsed });
   }
   if (frames.length === 0) return {};
 
@@ -58,8 +67,8 @@ export function parseSseResponseBody(
     let completedResponse: Record<string, unknown> | undefined;
     let streamError: unknown;
 
-    for (const frame of frames) {
-      const fType = typeof frame.type === 'string' ? frame.type : '';
+    for (const { event, data: frame } of frames) {
+      const fType = typeof frame.type === 'string' ? frame.type : (event ?? '');
       if (fType === 'response.output_text.delta' && typeof frame.delta === 'string') {
         deltaText += frame.delta;
       } else if (fType.startsWith('response.reasoning')) {
@@ -117,8 +126,8 @@ export function parseSseResponseBody(
     let usageMetadata: unknown;
     let streamError: unknown;
 
-    for (const frame of frames) {
-      if (frame.error !== undefined) streamError = frame.error;
+    for (const { event, data: frame } of frames) {
+      if (event === 'error' || frame.error !== undefined) streamError = frame.error ?? frame;
       if (frame.usageMetadata !== undefined) usageMetadata = frame.usageMetadata;
       const candidates = Array.isArray(frame.candidates) ? frame.candidates : [];
       const first = (candidates[0] ?? {}) as {
@@ -154,8 +163,8 @@ export function parseSseResponseBody(
   let usage: unknown;
   let streamError: unknown;
 
-  for (const frame of frames) {
-    if (frame.error !== undefined) streamError = frame.error;
+  for (const { event, data: frame } of frames) {
+    if (event === 'error' || frame.error !== undefined) streamError = frame.error ?? frame;
     if (frame.usage !== undefined && frame.usage !== null) usage = frame.usage;
     const choices = Array.isArray(frame.choices) ? frame.choices : [];
     const first = (choices[0] ?? {}) as {
@@ -163,7 +172,17 @@ export function parseSseResponseBody(
       delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown };
     };
     if (typeof first.finish_reason === 'string') finishReason = first.finish_reason;
-    if (typeof first.delta?.content === 'string') contentText += first.delta.content;
+    if (typeof first.delta?.content === 'string') {
+      contentText += first.delta.content;
+    } else if (Array.isArray(first.delta?.content)) {
+      for (const part of first.delta.content) {
+        if (typeof part === 'string') {
+          contentText += part;
+        } else if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          contentText += (part as { text: string }).text;
+        }
+      }
+    }
     if (typeof first.delta?.reasoning === 'string') reasoningText += first.delta.reasoning;
     if (typeof first.delta?.reasoning_content === 'string') reasoningText += first.delta.reasoning_content;
   }

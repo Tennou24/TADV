@@ -24,8 +24,8 @@ interface ThreatScaling {
 }
 
 const THREAT_SCALING: Record<EnemyThreatTier, ThreatScaling> = {
-  minion: { hpMult: 0.7, statMod: -2, xpMult: 0.6, goldMult: 0.5, maxCount: 4, primaryExtra: 0, levelOffset: -1 },
-  standard: { hpMult: 1.0, statMod: 0, xpMult: 1.0, goldMult: 1.0, maxCount: 4, primaryExtra: 0, levelOffset: 0 },
+  minion: { hpMult: 0.55, statMod: -2, xpMult: 0.6, goldMult: 0.5, maxCount: 4, primaryExtra: 0, levelOffset: -1 },
+  standard: { hpMult: 0.85, statMod: -1, xpMult: 1.0, goldMult: 1.0, maxCount: 4, primaryExtra: 0, levelOffset: 0 },
   elite: { hpMult: 1.35, statMod: 2, xpMult: 1.6, goldMult: 1.6, maxCount: 2, primaryExtra: 0, levelOffset: 2 },
   rare: { hpMult: 1.35, statMod: 2, xpMult: 2.4, goldMult: 2.5, maxCount: 1, primaryExtra: 3, levelOffset: 2 },
   boss: { hpMult: 2.2, statMod: 3, xpMult: 3.0, goldMult: 3.0, maxCount: 1, primaryExtra: 1, levelOffset: 3 },
@@ -388,6 +388,7 @@ export function buildDynamicEnemies(
   existingEnemies: Record<string, Entity> = {},
 ): { enemies: Record<string, Entity>; battleSkills: Record<string, SkillDef> } {
   const partyAvg = getPartyAverageLevel(state);
+  const livingPartyCount = Math.max(1, state.partyIds.filter((id) => state.entities[id] && !state.entities[id].dead).length);
   const enemies: Record<string, Entity> = {};
   const battleSkills: Record<string, SkillDef> = {};
   const slugCounts: Record<string, number> = {};
@@ -492,6 +493,12 @@ export function buildDynamicEnemies(
         deathSaves: { successes: 0, failures: 0 },
         xpReward: Math.max(10, Math.round(baseXp * scale.xpMult)),
         goldReward: Math.max(5, Math.round(baseGold * scale.goldMult)),
+        templateId:
+          promoted?.kind === 'entity'
+            ? promoted.entity.id
+            : promoted?.kind === 'ambient'
+              ? promoted.id
+              : spec.entityId?.trim() || baseSlug,
         archetype,
         threatTier: threat,
         signatureMove: spec.signatureMove?.trim(),
@@ -499,7 +506,15 @@ export function buildDynamicEnemies(
       };
 
       const computed = recalculateEntityDerived(entityRaw, ruleset, pack, { fillPools: true });
-      const scaledMaxHp = Math.max(12, Math.round((computed.derived.max_hp ?? 40) * scale.hpMult));
+      const partySizeHpMult =
+        threat === 'boss' || threat === 'overwhelming'
+          ? 1
+          : livingPartyCount === 1
+            ? 0.78
+            : livingPartyCount === 2
+              ? 0.9
+              : 1;
+      const scaledMaxHp = Math.max(12, Math.round((computed.derived.max_hp ?? 40) * scale.hpMult * partySizeHpMult));
       const scaledMaxMp = Math.max(15, (computed.derived.max_mp ?? 20) + (threat === 'boss' || threat === 'overwhelming' ? 25 : 0));
 
       enemies[id] = {

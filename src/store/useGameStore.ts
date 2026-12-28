@@ -33,6 +33,7 @@ import {
   createOfflineLocalContracts,
   dispatchGameActionWithEvents,
   ensureEntitySkillTree,
+  estimateContextTokens,
   findWorldNode,
   formatUsagePill,
   GameAction,
@@ -202,6 +203,8 @@ export function useGameStore() {
   const llmGenerationRef = useRef(0);
   const sendTurnInFlightRef = useRef(false);
   const compactionMetaRef = useRef<{ campaignId: string; feedLength: number } | null>(null);
+  const compactionDraftRef = useRef<CompactionDraft | null>(null);
+  compactionDraftRef.current = compactionDraft;
   const campaignListRequestRef = useRef(0);
   const backupRefreshRequestRef = useRef(0);
   const saveRequestRef = useRef(0);
@@ -587,6 +590,21 @@ export function useGameStore() {
 
       setLlmBusy(true);
       let appliedParserOps = false;
+      const parserAppliedOpTypes = new Set<string>();
+      const NON_IDEMPOTENT_PARSER_OPS = new Set([
+        'grant_item',
+        'remove_item',
+        'adjust_currency',
+        'adjust_hp',
+        'adjust_mp',
+        'advance_time',
+        'rest',
+        'grant_xp',
+        'progress_contract',
+        'complete_contract',
+        'start_encounter',
+        'tick_clock',
+      ]);
       try {
         let parsedOpsSummary: string | undefined;
         const liveRuleset = getLiveRuleset(stateRef.current);
@@ -628,6 +646,7 @@ export function useGameStore() {
             const pVal = repairAndValidateTurnEnvelope(parserRes.rawText);
             if (pVal.ok && pVal.envelope.engine_ops.length > 0) {
               parsedOpsSummary = pVal.envelope.engine_ops.map((o) => o.op).join(', ');
+              for (const o of pVal.envelope.engine_ops) parserAppliedOpTypes.add(o.op);
               appliedParserOps = true;
               dispatch({
                 type: 'APPLY_LLM_TURN',
@@ -768,6 +787,29 @@ export function useGameStore() {
           finalEnvelope = { ...finalEnvelope, segments: isolatedSegments };
         }
 
+        // Prevent fast-parser + main narrator double-applying the same non-idempotent op for one user turn.
+        if (appliedParserOps && parserAppliedOpTypes.size > 0 && finalEnvelope.engine_ops.length > 0) {
+          const dedupedOps = [];
+          const skippedDupes: string[] = [];
+          for (const op of finalEnvelope.engine_ops) {
+            if (NON_IDEMPOTENT_PARSER_OPS.has(op.op) && parserAppliedOpTypes.has(op.op)) {
+              skippedDupes.push(op.op);
+            } else {
+              dedupedOps.push(op);
+            }
+          }
+          if (skippedDupes.length > 0) {
+            finalEnvelope = {
+              ...finalEnvelope,
+              engine_ops: dedupedOps,
+              warnings: [
+                ...finalEnvelope.warnings,
+                `Deduped parser op(s): ${Array.from(new Set(skippedDupes)).join(', ')}`,
+              ],
+            };
+          }
+        }
+
         // Anti-Roll-Hijack: suppress roll_request whenever combat starts or is already active
         const startsOrInCombat =
           finalEnvelope.engine_ops.some((o) => o.op === 'start_encounter') ||
@@ -822,6 +864,30 @@ export function useGameStore() {
           usagePill: formatUsagePill(res.usage),
           inspectorId: doneInspector.id,
         });
+
+        // Non-destructive auto-compact review draft when context crosses threshold outside combat.
+        if (
+          settings.autoCompactEnabled &&
+          !compactionDraftRef.current &&
+          !stateRef.current.combat?.active &&
+          stateRef.current.feed.length > 14
+        ) {
+          const ctx = estimateContextTokens(
+            stateRef.current,
+            getLivePack(stateRef.current),
+            mainProfile.contextBudgetTokens,
+          );
+          if (ctx.pct >= settings.autoCompactThresholdPct) {
+            const safeKeep = 10;
+            const feedLen = stateRef.current.feed.length;
+            const removeCount = feedLen - safeKeep;
+            if (removeCount > 0) {
+              const draft = createOfflineCompactionDraft(stateRef.current, removeCount, safeKeep);
+              compactionMetaRef.current = { campaignId: stateRef.current.campaignId, feedLength: feedLen };
+              setCompactionDraft(draft);
+            }
+          }
+        }
         return true;
       } finally {
         sendTurnInFlightRef.current = false;
@@ -1663,25 +1729,63 @@ export function useGameStore() {
     if (current.worldConfig || current.worldPackId === 'sandbox_v1') {
       const liveRuleset = getLiveRuleset(current);
       const livePack = getLivePack(current);
+      const cfg = current.worldConfig;
+      const resetStartNode = cfg?.initialStartNode
+        ? {
+            ...structuredClone(cfg.initialStartNode),
+            ...(current.nodeBackgroundOverrides?.[startNodeId]
+              ? { backgroundId: current.nodeBackgroundOverrides[startNodeId] }
+              : {}),
+          }
+        : startNode;
       const resetEntities: Record<string, Entity> = {};
-      for (const [id, ent] of Object.entries(current.entities)) {
-        resetEntities[id] = recalculateEntityDerived(
-          {
-            ...ent,
-            level: 1,
-            xp: 0,
-            cooldowns: {},
-            statuses: [],
-            downed: false,
-            dead: false,
-            deathSaves: { successes: 0, failures: 0 },
-            memoryNotes: [],
-          },
-          liveRuleset,
-          livePack,
-          { fillPools: true },
-        );
+      if (cfg?.initialEntities && Object.keys(cfg.initialEntities).length > 0) {
+        for (const [id, rawEnt] of Object.entries(cfg.initialEntities)) {
+          const override = current.portraitOverrides[id];
+          const cloned = structuredClone(rawEnt);
+          resetEntities[id] = recalculateEntityDerived(
+            {
+              ...cloned,
+              ...(override ? { portraitId: override.portraitId, portraitFit: override.fit } : {}),
+              cooldowns: {},
+              statuses: [],
+              downed: false,
+              dead: false,
+              deathSaves: { successes: 0, failures: 0 },
+              memoryNotes: [],
+            },
+            liveRuleset,
+            livePack,
+            { fillPools: true },
+          );
+        }
+      } else {
+        for (const [id, ent] of Object.entries(current.entities)) {
+          resetEntities[id] = recalculateEntityDerived(
+            {
+              ...ent,
+              level: 1,
+              xp: 0,
+              unspentStatPoints: 0,
+              unspentSkillPoints: 1,
+              equipment: Object.fromEntries(liveRuleset.equipmentSlots.map((slot) => [slot.key, null])),
+              cooldowns: {},
+              statuses: [],
+              downed: false,
+              dead: false,
+              deathSaves: { successes: 0, failures: 0 },
+              memoryNotes: [],
+            },
+            liveRuleset,
+            livePack,
+            { fillPools: true },
+          );
+        }
       }
+      const resetPartyIds =
+        cfg?.initialPartyIds && cfg.initialPartyIds.length > 0
+          ? cfg.initialPartyIds.filter((id) => Boolean(resetEntities[id]))
+          : current.partyIds.filter((id) => Boolean(resetEntities[id]));
       next = {
         ...current,
         turnCount: 0,
@@ -1689,7 +1793,9 @@ export function useGameStore() {
         visitedNodeIds: [startNodeId],
         dialogueFlags: [],
         clock: { day: 1, hour: 9, minute: 0, totalMinutes: 540, totalRounds: 0, lastRefreshDay: 1 },
-        currencies: { gold: 0 },
+        currencies: { gold: Math.max(0, Math.floor(cfg?.startingCurrency ?? 0)) },
+        partyIds: resetPartyIds.length > 0 ? resetPartyIds : current.partyIds,
+        benchedCompanionIds: [],
         inventory: [],
         shopStock: {},
         bounties: [],
@@ -1703,7 +1809,7 @@ export function useGameStore() {
         lastBattleReport: null,
         chapterSummaries: [],
         campaignUsage: { ...EMPTY_USAGE_TOTALS },
-        dynamicNodes: startNode ? [startNode] : current.dynamicNodes.slice(0, 1),
+        dynamicNodes: resetStartNode ? [resetStartNode] : current.dynamicNodes.slice(0, 1),
         resolvedExitTargets: [],
         storyArcs: [],
         storyClocks: [],
@@ -1816,7 +1922,7 @@ export function useGameStore() {
 
   const exportZipBundle = useCallback(
     async (options: { includeProfiles: boolean; stripApiKeys: boolean }): Promise<string> => {
-      const { bytes, filename, portraitCount } = await buildCampaignExportZip({
+      const { bytes, filename, portraitCount, backgroundCount } = await buildCampaignExportZip({
         state: stateRef.current,
         ruleset: getLiveRuleset(stateRef.current),
         llmSettings: llmSettingsRef.current,
@@ -1824,7 +1930,11 @@ export function useGameStore() {
         stripApiKeys: options.stripApiKeys,
       });
       triggerBrowserZipDownload(bytes, filename);
-      return `Exported ${filename} (${portraitCount} portrait${portraitCount === 1 ? '' : 's'}${options.includeProfiles ? (options.stripApiKeys ? ', keys stripped' : ', keys included') : ''}).`;
+      const assetParts = [
+        `${portraitCount} portrait${portraitCount === 1 ? '' : 's'}`,
+        ...(backgroundCount > 0 ? [`${backgroundCount} background${backgroundCount === 1 ? '' : 's'}`] : []),
+      ];
+      return `Exported ${filename} (${assetParts.join(', ')}${options.includeProfiles ? (options.stripApiKeys ? ', keys stripped' : ', keys included') : ''}).`;
     },
     [],
   );
@@ -1833,27 +1943,65 @@ export function useGameStore() {
     async (file: File): Promise<{ ok: boolean; message: string }> => {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const res = await importCampaignFromZipBytes(bytes, llmSettingsRef.current.profiles);
+        const res = await importCampaignFromZipBytes(bytes, llmSettingsRef.current.profiles, {
+          expectedRulesetId: ACTIVE_RULESET.id,
+        });
         await recordRollingSnapshot('Before zip import');
         if (!mountedRef.current) return { ok: false, message: 'Zip import cancelled.' };
 
         const transitionId = ++campaignTransitionRef.current;
-        const imported = migrateGameState(res.state);
+        let imported = migrateGameState(res.state);
+        const knownIds = new Set(savedCopiesRef.current.map((copy) => copy.campaignId));
+        if (activeCampaignIdRef.current) knownIds.add(activeCampaignIdRef.current);
+        let collided = false;
+        if (knownIds.has(imported.campaignId)) {
+          collided = true;
+          let stamp = Date.now();
+          let nextId = `${imported.campaignId}_imp_${stamp}`;
+          while (knownIds.has(nextId)) {
+            stamp += 1;
+            nextId = `${imported.campaignId}_imp_${stamp}`;
+          }
+          imported = {
+            ...imported,
+            campaignId: nextId,
+            campaignName: imported.campaignName.includes('(Imported)')
+              ? imported.campaignName
+              : `${imported.campaignName} (Imported)`,
+          };
+        }
+
         const activeIdWrite = activateCampaign(imported);
         upsertCampaignCopy(imported);
         if (res.importedProfiles) {
-          updateLlmSettings((prev) => ({
-            ...prev,
-            profiles: res.importedProfiles!,
-          }));
+          updateLlmSettings((prev) => {
+            const merged = new Map(prev.profiles.map((p) => [p.id, p]));
+            for (const incoming of res.importedProfiles!) {
+              const existing = merged.get(incoming.id);
+              merged.set(incoming.id, {
+                ...incoming,
+                apiKey: incoming.apiKey || existing?.apiKey || '',
+              });
+            }
+            return {
+              ...prev,
+              profiles: Array.from(merged.values()),
+            };
+          });
         }
         await Promise.all([activeIdWrite, writeCampaignState(imported)]);
         if (mountedRef.current && transitionId === campaignTransitionRef.current) {
           await refreshBackups();
         }
+        const assetParts = [
+          `${res.importedPortraits} portrait${res.importedPortraits === 1 ? '' : 's'}`,
+          ...(res.importedBackgrounds > 0
+            ? [`${res.importedBackgrounds} background${res.importedBackgrounds === 1 ? '' : 's'}`]
+            : []),
+        ];
         return {
           ok: true,
-          message: `Imported "${res.state.campaignName}" (${res.importedPortraits} portrait${res.importedPortraits === 1 ? '' : 's'}${res.importedProfiles ? ', profiles restored' : ''}).`,
+          message: `Imported "${imported.campaignName}"${collided ? ' as a new copy' : ''} (${assetParts.join(', ')}${res.importedProfiles ? ', profiles merged' : ''}).`,
         };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : 'Zip import failed.' };

@@ -189,6 +189,29 @@ export function migrateGameState(raw: Partial<GameState> & Pick<GameState, 'camp
   const full = raw as GameState;
   const migrateSnapshot = (snap: GameStateSnapshot): GameStateSnapshot => ({
     ...snap,
+    playMode: snap.playMode === 'terse' || snap.playMode === 'narrative' ? snap.playMode : 'narrative',
+    autoRoll: Boolean(snap.autoRoll),
+    rngSeed: typeof snap.rngSeed === 'number' && Number.isFinite(snap.rngSeed) ? snap.rngSeed : 1,
+    turnCount: typeof snap.turnCount === 'number' && Number.isFinite(snap.turnCount) ? snap.turnCount : 0,
+    currentNodeId: typeof snap.currentNodeId === 'string' && snap.currentNodeId ? snap.currentNodeId : (snap.startNodeId ?? ''),
+    visitedNodeIds: Array.isArray(snap.visitedNodeIds) ? snap.visitedNodeIds : [],
+    dialogueFlags: Array.isArray(snap.dialogueFlags) ? snap.dialogueFlags : [],
+    clock:
+      snap.clock && typeof snap.clock === 'object' && typeof snap.clock.day === 'number'
+        ? snap.clock
+        : createInitialClock({ day: 1, hour: 9, minute: 0 }),
+    currencies: snap.currencies && typeof snap.currencies === 'object' ? snap.currencies : { gold: 0 },
+    partyIds: Array.isArray(snap.partyIds) ? snap.partyIds : [],
+    benchedCompanionIds: Array.isArray(snap.benchedCompanionIds) ? snap.benchedCompanionIds : [],
+    inventory: Array.isArray(snap.inventory) ? snap.inventory : [],
+    shopStock: snap.shopStock && typeof snap.shopStock === 'object' ? snap.shopStock : {},
+    bounties: Array.isArray(snap.bounties) ? snap.bounties : [],
+    nodeGatherReadyDay: snap.nodeGatherReadyDay && typeof snap.nodeGatherReadyDay === 'object' ? snap.nodeGatherReadyDay : {},
+    nodeChestLooted: snap.nodeChestLooted && typeof snap.nodeChestLooted === 'object' ? snap.nodeChestLooted : {},
+    combat: snap.combat ?? null,
+    pendingRoll: snap.pendingRoll ?? null,
+    feed: Array.isArray(snap.feed) ? snap.feed : [],
+    nextIdCounter: typeof snap.nextIdCounter === 'number' && Number.isFinite(snap.nextIdCounter) ? snap.nextIdCounter : 100,
     codex: Array.isArray(snap.codex) ? snap.codex : [],
     portraitOverrides: snap.portraitOverrides && typeof snap.portraitOverrides === 'object' ? snap.portraitOverrides : {},
     nodeBackgroundOverrides: snap.nodeBackgroundOverrides && typeof snap.nodeBackgroundOverrides === 'object' ? snap.nodeBackgroundOverrides : {},

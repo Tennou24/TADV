@@ -1558,16 +1558,36 @@ export function normalizeRawEngineOp(raw: unknown): unknown {
     }
 
     case 'grant_xp': {
-      if (typeof cleaned.tier === 'string') {
+      const rawAmt = coerceNumber(cleaned.amount ?? cleaned.xp);
+      if (rawAmt !== undefined && Number.isFinite(rawAmt) && rawAmt > 0) {
+        const clamped = Math.max(1, Math.min(2000, Math.round(rawAmt)));
+        cleaned.amount = clamped;
+        if (typeof cleaned.tier !== 'string' || !XP_TIER_ALIASES[cleaned.tier.trim().toLowerCase()]) {
+          cleaned.tier = clamped < 50 ? 'minor' : clamped <= 120 ? 'moderate' : 'major';
+        } else {
+          cleaned.tier = XP_TIER_ALIASES[cleaned.tier.trim().toLowerCase()];
+        }
+      } else if (typeof cleaned.tier === 'string') {
         const mapped = XP_TIER_ALIASES[cleaned.tier.trim().toLowerCase()];
         if (mapped) cleaned.tier = mapped;
         else delete cleaned.tier;
+      } else if (typeof cleaned.tier === 'number' && Number.isFinite(cleaned.tier)) {
+        const tierNum = Math.round(cleaned.tier);
+        if (tierNum >= 20) {
+          const clamped = Math.max(1, Math.min(2000, tierNum));
+          cleaned.amount = clamped;
+          cleaned.tier = clamped < 50 ? 'minor' : clamped <= 120 ? 'moderate' : 'major';
+        } else if (tierNum >= 3) {
+          cleaned.tier = 'major';
+        } else if (tierNum === 2) {
+          cleaned.tier = 'moderate';
+        } else if (tierNum === 1) {
+          cleaned.tier = 'minor';
+        } else {
+          delete cleaned.tier;
+        }
       } else {
         delete cleaned.tier;
-        const amt = coerceNumber(cleaned.amount ?? cleaned.xp);
-        if (amt !== undefined) {
-          cleaned.tier = amt < 50 ? 'minor' : amt <= 120 ? 'moderate' : 'major';
-        }
       }
       return cleaned;
     }

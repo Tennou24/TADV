@@ -285,6 +285,7 @@ export function addThreatToAllEnemies(
 export function getHighestThreatTarget(
   state: GameStateSnapshot,
   enemy: Entity,
+  ruleset?: Ruleset,
 ): Entity | undefined {
   if (!state.combat) return undefined;
   const livingAllies = state.partyIds
@@ -293,8 +294,12 @@ export function getHighestThreatTarget(
 
   if (livingAllies.length === 0) return undefined;
 
-  // Taunted forces focus on the taunter if alive & not downed
-  const taunt = enemy.statuses.find((s) => s.key === 'taunted' && s.sourceId);
+  // Control status with forcesTargetSource forces focus on the source if alive & not downed
+  const taunt = enemy.statuses.find((s) => {
+    if (!s.sourceId) return false;
+    if (ruleset) return Boolean(getStatusDef(ruleset, s.key)?.forcesTargetSource);
+    return s.key === 'taunted';
+  });
   if (taunt?.sourceId) {
     const taunter = livingAllies.find((a) => a.id === taunt.sourceId);
     if (taunter) return taunter;
@@ -764,7 +769,7 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
   const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
 
   for (const enemy of Object.values(state.combat.enemies)) {
-    const templateId = enemy.id.split('#')[0];
+    const templateId = enemy.templateId || enemy.id.split('#')[0];
     totalXp += enemy.xpReward ?? 25;
 
     const killHook = applyQuestEventHook(nextBounties, 'onMobKilled', templateId, 1);
@@ -1011,7 +1016,7 @@ function executeDamageRoll(
   const actorPassives = collectEntityPassives(actor);
   const targetIsMarkedOrDebuffed = target.statuses.some((st) => {
     const def = getStatusDef(ruleset, st.key);
-    return st.key === 'marked' || def?.kind === 'debuff' || def?.kind === 'dot';
+    return (def?.damageTakenMult !== undefined && def.damageTakenMult > 1) || def?.kind === 'debuff' || def?.kind === 'dot';
   });
   const markedMult = targetIsMarkedOrDebuffed ? 1 + actorPassives.markedDamageBonusPct : 1;
   const damage = Math.max(1, Math.round((critRaw - defense * 0.45) * takenMult * markedMult));
@@ -1839,7 +1844,7 @@ export function applyGuardAction(
   const actor = getCombatant(state, actorId);
   if (!actor) return state;
   const maxMp = Math.max(0, actor.derived.max_mp ?? 0);
-  const mpGain = maxMp > 0 ? Math.max(3, Math.round(maxMp * 0.12)) : 0;
+  const mpGain = maxMp > 0 ? Math.max(2, Math.round(maxMp * 0.08)) : 0;
   const nextMp = Math.min(maxMp, actor.pools.mp + mpGain);
   const actualMpGain = nextMp - actor.pools.mp;
   const withMp: Entity = { ...actor, pools: { ...actor.pools, mp: nextMp } };
@@ -2276,7 +2281,7 @@ export function processCurrentAndSubsequentTurns(
       const allies = next.partyIds
         .map((id) => next.entities[id])
         .filter((e): e is Entity => Boolean(e && !e.dead));
-      const decision = evaluateCompanionGambit(tick.entity, allies, next.combat, pack);
+      const decision = evaluateCompanionGambit(tick.entity, allies, next.combat, pack, ruleset);
 
       if (decision.kind === 'guard') {
         next = applyGuardAction(next, tick.entity.id, ruleset, pack);
@@ -2374,7 +2379,7 @@ export function processCurrentAndSubsequentTurns(
         currentEnemy = getCombatant(next, tick.entity.id);
         if (!currentEnemy || currentEnemy.dead || !next.combat?.active) break;
 
-        const threatTarget = getHighestThreatTarget(next, currentEnemy);
+        const threatTarget = getHighestThreatTarget(next, currentEnemy, ruleset);
         if (!threatTarget) break;
 
         const decision = evaluateEnemyTurn({

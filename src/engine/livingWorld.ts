@@ -167,6 +167,30 @@ export function parseExpandedNodeJson(
     });
   }
 
+  const usedNpcIds = new Set<string>();
+  const ambientNpcs = d.ambientNpcs.slice(0, 3).map((npc, idx) => {
+    const fallbackId = `amb_${params.targetNodeId}_${idx + 1}`;
+    const cleanedId = npc.id
+      ? npc.id.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '')
+      : '';
+    let finalId = cleanedId || fallbackId;
+    if (usedNpcIds.has(finalId)) finalId = `${finalId}_${idx + 1}`;
+    usedNpcIds.add(finalId);
+    return {
+      id: finalId,
+      name: npc.name,
+      blurb: npc.blurb,
+      dialogueFlag: `spoke_${params.targetNodeId}_${idx + 1}`,
+      dialogueLine: npc.dialogueLine,
+    };
+  });
+
+  const resolvedChestLootId = d.hasChest
+    ? params.pack.lootTables.find(
+        (t) => t.id === params.fromNode.chestLootTableId || t.id === 'loot_chest' || t.id.endsWith('_chest'),
+      )?.id
+    : undefined;
+
   const node: WorldNode = {
     id: params.targetNodeId,
     name: d.name,
@@ -175,13 +199,7 @@ export function parseExpandedNodeJson(
     safeZone: d.safeZone,
     nodeType: d.nodeType,
     exits,
-    ambientNpcs: d.ambientNpcs.slice(0, 3).map((npc, idx) => ({
-      id: npc.id || `amb_${params.targetNodeId}_${idx + 1}`,
-      name: npc.name,
-      blurb: npc.blurb,
-      dialogueFlag: `spoke_${params.targetNodeId}_${idx + 1}`,
-      dialogueLine: npc.dialogueLine,
-    })),
+    ambientNpcs,
     encounterTable:
       finalMobs.length > 0
         ? [
@@ -192,7 +210,7 @@ export function parseExpandedNodeJson(
             },
           ]
         : [],
-    chestLootTableId: d.hasChest ? params.pack.lootTables.find((t) => t.id.includes('chest'))?.id : undefined,
+    chestLootTableId: resolvedChestLootId,
   };
 
   return { ok: true, node };
@@ -1007,7 +1025,7 @@ export function createOfflineLocalContracts(
       category: 'hunt',
       giverName: giver,
       giverNodeId: giver ? state.currentNodeId : undefined,
-      turnInMode: 'anywhere',
+      turnInMode: giver ? 'giver_node' : 'anywhere',
       matchKeywords: ['scout', 'raider', 'bandit', 'goblin', 'stalker'],
       expiresOnDay: state.clock.day + 5,
       isDynamic: true,
@@ -1030,7 +1048,7 @@ export function createOfflineLocalContracts(
       category: 'investigate',
       giverName: giver,
       giverNodeId: giver ? state.currentNodeId : undefined,
-      turnInMode: 'anywhere',
+      turnInMode: giver ? 'giver_node' : 'anywhere',
       expiresOnDay: state.clock.day + 4,
       isDynamic: true,
     },

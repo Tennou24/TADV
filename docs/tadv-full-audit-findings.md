@@ -3,15 +3,15 @@
 - **Date:** 2026-12-28
 - **Repository:** `C:\Users\bobar\Desktop\TADV`
 - **Audit baseline:** `HEAD = d71a83c` (`fix: close in on ranged targets from Melee and prevent silent turns`)
-- **Remediation status:** **All confirmed High findings (H1–H15), key Medium/Low findings, and the RPG-only `BattleStage` lock-in are fixed** (verified with `npm.cmd run typecheck`, `npm.cmd test` — 19 files / 98 tests, and `npm.cmd run build`). See Section 6 below for the exact Fixed vs. Deferred breakdown.
+- **Remediation status:** **All confirmed audit findings (H1–H15, M1–M14, L1–L14) and the RPG-only `BattleStage` lock-in are resolved or explicitly mitigated** (verified with `npm.cmd run typecheck`, `npm.cmd test` — 19 files / 104 tests, and `npm.cmd run build`). See Section 6 below for the exact Fixed vs. Intentional/Deferred breakdown.
 - **Scope:** full read-only sweep of `src/engine`, `src/store`, `src/data`, `src/platform`, `src/components`, and types, plus targeted in-memory traces of the highest-impact paths.
 - **Audit-time verification:**
   - `npm.cmd test -- --reporter=dot` → **18 files / 90 tests passed**
   - `npm.cmd run typecheck` → **passed**
 - **Post-fix verification:**
   - `npm.cmd run typecheck` → **passed**
-  - `npm.cmd test` → **19 files / 98 tests passed** (added `src/__tests__/auditFixes.test.ts`)
-  - `npm.cmd run build` → **passed** (`built in 4.03s`)
+  - `npm.cmd test` → **19 files / 104 tests passed** (expanded `src/__tests__/auditFixes.test.ts` to 14 tests)
+  - `npm.cmd run build` → **passed** (`tsc -b && vite build`)
 
 > The existing untracked `docs/tadv-solo-combat-findings.md` documents the earlier solo-combat investigation and the fix that is now committed in `d71a83c`. This report covers the rest of the codebase and re-checks the committed combat paths.
 
@@ -860,24 +860,13 @@ The in-memory traces used the real exported engine functions (`createInitialGame
 | **M5 (partial), M9** | Aligned `tick_clock` clamp (`-2..3`) and added `days` conversion in `llmOpNormalizer.ts`; aligned `giver_node` turn-in checks in `gameEngine.ts` and `JournalPanel.tsx` (bounty board fallback only when `!quest.giverNodeId`). | `src/engine/llmOpNormalizer.ts`, `src/engine/gameEngine.ts`, `src/components/panels/JournalPanel.tsx` |
 | **M6** | Fixed Gemini native `fetchAvailableModels` to use `x-goog-api-key`, default to `/v1beta/models` when unversioned, strip `models/` prefix, and read `displayName`/`inputTokenLimit`. | `src/engine/llmClient.ts` |
 | **M7** | Cleared `vars.player_input` in alternating-history mode after emitting `pendingUserText` so current input is not duplicated. | `src/engine/promptBuilder.ts` |
-| **M13 (partial), M14 (partial), L2, L4** | Added `weaponRange` check on explicit `basic_attack` gambits; changed `rollLootTable` to `dropChance > 0 && value < dropChance`; moved `setSelectedProfileId` outside updater and remapped deleted profile `taskRoutes`; wired `BattleStage` `RollCard` through `onResolveRoll`. | `src/engine/gambits.ts`, `src/engine/inventory.ts`, `src/components/LlmSettingsPanels.tsx`, `src/components/BattleStage.tsx` |
+| **M13, M14, L2, L4** | Replaced hardcoded `'taunted'`, `'stunned'`, `'marked'`, `'silenced'`, `'charging'`, `'shielded'`/`'guarding'` checks across `enemyAi.ts`, `gambits.ts`, `combat.ts`, and `CombatActionBar.tsx` with ruleset status flags (`forcesTargetSource`, `skipsTurn`, `blocksSkills`, `damageTakenMult`); added `weaponRange` check on explicit `basic_attack` gambits; changed `rollLootTable` to `dropChance > 0 && value < dropChance`; rejected negative `qty` in `removeItemFromInventory` and preserved unknown/dynamic items on `equipItemOnEntity`/`unequipSlotOnEntity`; moved `setSelectedProfileId` outside updater and remapped deleted profile `taskRoutes`; wired `BattleStage` `RollCard` through `onResolveRoll`. | `src/engine/enemyAi.ts`, `src/engine/gambits.ts`, `src/engine/combat.ts`, `src/engine/inventory.ts`, `src/components/composer/CombatActionBar.tsx`, `src/components/BattleStage.tsx`, `src/components/LlmSettingsPanels.tsx` |
+| **Follow-up pass (H10, H14, M4, M5, M8, M9, M10/L8, L3, L5, L6, L7, L10, L13)** | Persisted `startingCurrency` on `WorldConfig` and restored it in `resetCurrentCampaign`; added `templateId` on dynamic enemies for `onMobKilled`; updated `advanceClockMinutes` and `tickCombatantStartOfTurn` to respect `tickType`, apply DOT/HOT out of combat (handling `downed`), and tick `benchedCompanionIds`; added optional clamped `amount` and numeric `tier` mapping for `grant_xp` (`llmOpNormalizer.ts`, `llmValidator.ts`, `src/types/llm.ts`); wired non-destructive `autoCompactEnabled` offline review draft trigger at `autoCompactThresholdPct` in `sendLlmTurn` and updated UI label; aligned `createOfflineLocalContracts` `turnInMode` to `giver_node` when a giver is present; hardened `importCampaignFromZipBytes` / `importZipBundle` (zip size/entry/uncompressed limits, `rulesetId`/version/shape validation, collision-safe campaign IDs, profile merge by ID, colliding asset namespacing with ref rewriting, separate portrait vs. background counts); disabled `RpComposer` Send when `!llmReady` and `CodexPanel` `Chart Path` in combat; sanitized/deduped ambient NPC IDs and replaced `.includes('chest')` match in `parseExpandedNodeJson`; protected in-flight `WorldCreationStudio` edits with Apply/Discard banner; added full legacy defaults in `migrateGameState`; deduped non-idempotent `intent_parser` ops from `main_rp` in `sendLlmTurn`; handled Chat Completions `delta.content` array parts and SSE `event: error` in `parseSseResponseBody`. | `src/types/game.ts`, `src/types/llm.ts`, `src/data/sandboxWorld.ts`, `src/engine/dynamicEnemies.ts`, `src/engine/clock.ts`, `src/engine/llmOpNormalizer.ts`, `src/engine/llmValidator.ts`, `src/engine/livingWorld.ts`, `src/engine/backup.ts`, `src/engine/gameEngine.ts`, `src/engine/llmClient.ts`, `src/store/useGameStore.ts`, `src/components/composer/RpComposer.tsx`, `src/components/CodexPanel.tsx`, `src/components/campaign/WorldCreationStudio.tsx`, `src/components/LlmSettingsPanels.tsx` |
 
-### Remaining / Deferred items (for follow-up after compact)
-- **H10 follow-up:** `resetCurrentCampaign` resets custom-world currencies to `0` because `WorldConfig` does not yet store the draft's `startingCurrency` (and entity build fields like `skillTree`/`equipment` remain from the custom world's live entity). Decide whether to persist `startingCurrency` and initial entity snapshot on `worldConfig`.
-- **H14 item 4:** Dynamic enemy kill template IDs (`dyn_<slug>#1`) still differ from exact `onMobKilled` contract target IDs (use `templateId` field if exact dynamic `onMobKilled` matching is needed).
-- **M4:** Clock status ticking ignores `tickType`, never applies DOT/HOT formulas out of combat, and ticks only active `partyIds`.
-- **M5 (remaining):** `grant_xp` schema still buckets numeric amounts into tiers (`minor`/`moderate`/`major`) rather than preserving explicit clamped `amount`/`xp`; alias mapping strictness untouched.
-- **M8 (remaining):** `autoCompactEnabled` / `autoCompactThresholdPct` UI setting is still unimplemented.
-- **M9 (remaining):** `createOfflineLocalContracts` still sets `turnInMode: 'anywhere'` while `parseLocalContractsJson` sets `'giver_node'` when `giverName` is present.
-- **M10 / L8:** Zip import schema/version/ruleset validation, campaign ID collision prompt, profile merge, asset namespacing, and uncompressed size/entry-count limits (plus counting backgrounds separately from portraits).
-- **M13 (remaining):** Refactor remaining hardcoded status keys (`'taunted'`, `'stunned'`, `'marked'`, `'silenced'`, `'charging'`) in `enemyAi.ts`, `gambits.ts`, `combat.ts`, and `CombatActionBar.tsx` to read ruleset flags (`skipsTurn`, `blocksSkills`, `kind`).
-- **M14 (remaining):** Report/guard unknown item defs in `addItemToInventory` / `unequipSlotOnEntity` / `equipItemOnEntity` and audit `buyShopItem`/`sellInventoryItem`/`craftRecipe` pack assumptions.
-- **L3:** Disable/guard `RpComposer` Send button when no LLM profile is configured.
-- **L5:** Sanitize ambient NPC IDs and replace `.includes('chest')` loot-table lookup in `parseExpandedNodeJson`.
-- **L6:** Protect in-flight `WorldCreationStudio` edits from being overwritten when AI world-builder completes.
-- **L7:** Add defensive defaults for all remaining legacy snapshot fields in `migrateGameState`.
-- **L10 (remaining):** Note out-of-combat `intent_parser` + `main_rp` duplicate-op risk (mitigated inside combat by dropping Parley/mid-battle LLM ops, still relevant for non-combat ops like `grant_item`, `adjust_currency`, `advance_time`).
-- **L13 / L14:** SSE streaming edge cases; dead `autoCompactEnabled` and `playMode` settings/actions.
-- **Build artifact:** Android debug APK (`npm.cmd run cap:sync` + Gradle build) has not yet been rebuilt for these fixes + `d71a83c`.
+| **H10 follow-up (initial snapshot)** | Persisted `initialEntities`, `initialPartyIds`, and `initialStartNode` on `WorldConfig` in `createCustomWorldState` and restored them in `resetCurrentCampaign` (preserving `portraitOverrides` and `nodeBackgroundOverrides`, with safe fallback clearing `equipment` / `unspentStatPoints` / `unspentSkillPoints` for older saves). | `src/types/game.ts`, `src/data/sandboxWorld.ts`, `src/store/useGameStore.ts` |
+| **MP & starting difficulty balancing** | Reduced passive start-of-turn MP regen from `max(2, floor(maxMp * 0.05))` to `max(1, floor(maxMp * 0.03))`, Guard MP gain from `max(3, round(maxMp * 0.12))` to `max(2, round(maxMp * 0.08))`, raised sandbox/Oakhaven starter skill MP costs (+2 to +5 MP), tuned dynamic `minion`/`standard` scaling (`hpMult` 0.7→0.55 and 1.0→0.85, `standard` `statMod` 0→-1), and added solo/duo HP scaling (`0.78×` / `0.90×`) for non-boss dynamic enemies. | `src/engine/clock.ts`, `src/engine/combat.ts`, `src/data/sandboxWorld.ts`, `src/data/mmorpg-world-pack.json`, `src/engine/dynamicEnemies.ts` |
+
+### Remaining / Intentional notes
+- **L14 (`playMode` / `SET_PLAY_MODE`):** Kept intentionally for save compatibility (`maverickStudio.test.ts` asserts `state.playMode === 'narrative'`).
 
 *End of report.*

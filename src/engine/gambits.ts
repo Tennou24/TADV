@@ -1,4 +1,5 @@
 import { CombatState, Entity, GambitRule, RangeBandOrder, SkillDef, WorldPack } from '../types/game';
+import { Ruleset } from '../types/ruleset';
 import { getTreeSkillDef } from './skillTree';
 
 export type GambitDecision =
@@ -48,10 +49,34 @@ function pickHighestThreatEnemy(combat: CombatState, actorId: string): Entity | 
   return living[0];
 }
 
-function pickUnfocusedEnemy(combat: CombatState, actorId: string): Entity | undefined {
+function isTauntStatus(key: string, ruleset?: Ruleset): boolean {
+  if (ruleset) {
+    return Boolean(ruleset.statusEffects.find((s) => s.key === key)?.forcesTargetSource);
+  }
+  return key === 'taunted';
+}
+
+function isSilenceStatus(key: string, ruleset?: Ruleset): boolean {
+  if (ruleset) {
+    return Boolean(ruleset.statusEffects.find((s) => s.key === key)?.blocksSkills);
+  }
+  return key === 'silenced';
+}
+
+function hasDamageReductionStatus(entity: Entity, ruleset?: Ruleset): boolean {
+  if (ruleset) {
+    return entity.statuses.some((s) => {
+      const def = ruleset.statusEffects.find((d) => d.key === s.key);
+      return def?.damageTakenMult !== undefined && def.damageTakenMult < 1;
+    });
+  }
+  return entity.statuses.some((s) => s.key === 'shielded' || s.key === 'guarding');
+}
+
+function pickUnfocusedEnemy(combat: CombatState, actorId: string, ruleset?: Ruleset): Entity | undefined {
   const living = Object.values(combat.enemies).filter((e) => !e.dead);
   const unfocused = living.filter((enemy) => {
-    const alreadyTauntedBySelf = enemy.statuses.some((s) => s.key === 'taunted' && s.sourceId === actorId);
+    const alreadyTauntedBySelf = enemy.statuses.some((s) => isTauntStatus(s.key, ruleset) && s.sourceId === actorId);
     if (alreadyTauntedBySelf) return false;
     const table = combat.threat[enemy.id] ?? {};
     const myThreat = table[actorId] ?? 0;
@@ -75,6 +100,7 @@ function matchesCondition(
   actor: Entity,
   allies: Entity[],
   combat: CombatState,
+  ruleset?: Ruleset,
 ): boolean {
   const c = rule.condition;
   switch (c.type) {
@@ -88,7 +114,7 @@ function matchesCondition(
     case 'allies_below_pct_count':
       return allies.filter((a) => !a.dead && !a.downed && hpPct(a) < c.pct).length >= c.count;
     case 'enemy_not_targeting_self':
-      return pickUnfocusedEnemy(combat, actor.id) !== undefined;
+      return pickUnfocusedEnemy(combat, actor.id, ruleset) !== undefined;
     case 'enemy_missing_status':
       return Object.values(combat.enemies).some(
         (e) => !e.dead && !e.statuses.some((s) => s.key === c.statusKey),
@@ -103,6 +129,7 @@ export function evaluateCompanionGambit(
   allies: Entity[],
   combat: CombatState,
   pack: WorldPack,
+  ruleset?: Ruleset,
 ): GambitDecision {
   const actorSlot = combat.turnOrder.find((s) => s.entityId === actor.id);
   const actorBand = actorSlot?.band ?? actor.defaultBand;
@@ -113,7 +140,7 @@ export function evaluateCompanionGambit(
     .filter((a) => !a.dead && !a.downed)
     .sort((a, b) => hpPct(a) - hpPct(b));
   const downedAlly = allies.find((a) => a.downed && !a.dead);
-  const isSilenced = actor.statuses.some((s) => s.key === 'silenced');
+  const isSilenced = actor.statuses.some((s) => isSilenceStatus(s.key, ruleset));
 
   const equippedIds = actor.equippedSkillIds?.length ? actor.equippedSkillIds : actor.skillIds;
   const readyEquipped = isSilenced
@@ -125,7 +152,7 @@ export function evaluateCompanionGambit(
   // Explicit gambit rules take priority
   for (const rule of actor.gambits) {
     if (!rule.enabled) continue;
-    if (!matchesCondition(rule, actor, allies, combat)) continue;
+    if (!matchesCondition(rule, actor, allies, combat, ruleset)) continue;
 
     if (rule.action.type === 'guard') {
       return { kind: 'guard', ruleLabel: rule.label };
@@ -177,7 +204,7 @@ export function evaluateCompanionGambit(
           targetId = livingEnemies[0]?.id;
           break;
         case 'unfocused_enemy':
-          targetId = pickUnfocusedEnemy(combat, actor.id)?.id;
+          targetId = pickUnfocusedEnemy(combat, actor.id, ruleset)?.id;
           break;
         case 'highest_threat_enemy':
           targetId = pickHighestThreatEnemy(combat, actor.id)?.id;
@@ -210,12 +237,14 @@ export function evaluateCompanionGambit(
       if (heal) return { kind: 'skill', skill: heal, targetId: lowest.id, ruleLabel: `Auto: ${heal.name}` };
     }
     if (actor.role === 'Tank') {
-      const unfocused = pickUnfocusedEnemy(combat, actor.id);
+      const unfocused = pickUnfocusedEnemy(combat, actor.id, ruleset);
       if (unfocused) {
-        const taunt = readyEquipped.find((s) => s.tag === 'taunt' || s.applyStatus?.key === 'taunted');
+        const taunt = readyEquipped.find(
+          (s) => s.tag === 'taunt' || Boolean(s.applyStatus && isTauntStatus(s.applyStatus.key, ruleset)),
+        );
         if (taunt) return { kind: 'skill', skill: taunt, targetId: unfocused.id, ruleLabel: `Auto: ${taunt.name}` };
       }
-      if (hpPct(actor) < 50 && !actor.statuses.some((s) => s.key === 'shielded' || s.key === 'guarding')) {
+      if (hpPct(actor) < 50 && !hasDamageReductionStatus(actor, ruleset)) {
         const defBuff = readyEquipped.find((s) => s.targetType === 'self' && s.tag === 'buff');
         if (defBuff) return { kind: 'skill', skill: defBuff, targetId: actor.id, ruleLabel: `Auto: ${defBuff.name}` };
       }

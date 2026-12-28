@@ -222,7 +222,7 @@ The intent (resource pressure softened by passive regen and Guard recovery) is d
 Documented here only to keep it separate from the button-run diagnosis (updated after the 2026-12-28 audit remediation):
 
 1. **Multi-op LLM turn = multiple turns/rounds in one envelope (resolved for combat).** Mid-battle LLM combat ops (`add_enemies`, `end_combat`, `attack`, `skill`, `guard`, `move`, `flee`, `ad_hoc_action`) were removed from default prompts and are now skipped by `APPLY_LLM_TURN`, and `Parley` input was removed from `BattleStage` so `'rpg'` battles are strictly played via deterministic controls.
-2. **Fast-parser + narrator duplicate-op risk (still open out of combat).** Store dispatches parser ops (`useGameStore.ts:610-618`) then calls the main narrator (`629+`), which can return its own non-combat ops (`grant_item`, `adjust_currency`, `advance_time`, etc.) for the same user message (`useGameStore.ts:663+`). Parser ops now roll back if the main request fails.
+2. **Fast-parser + narrator duplicate-op risk (mitigated).** Store dispatches parser ops (`useGameStore.ts`) then calls the main narrator; parser ops now roll back if the main request fails, and non-idempotent op types already applied by `intent_parser` are deduplicated out of `main_rp`'s `engine_ops` for that turn with a warning pill.
 3. **LLM `adjust_mp` / `adjust_hp` clamp.** Now blocked during active combat and restricted to living present entities; each op remains clamped to ±50% of max pool (`src/engine/llmValidator.ts`).
 4. **`rest` blocked in combat.** All combat-incompatible extra ops (including `rest`, `advance_time`, `grant_xp`, `complete_contract`, economy/party mutations) are now blocked during active combat.
 
@@ -264,11 +264,11 @@ Documented here only to keep it separate from the button-run diagnosis (updated 
 - `npm.cmd test`: **18 test files passed (90 tests passed)**.
 - `npm.cmd run typecheck`: exited with code `0`.
 
-### Remaining optional follow-ups (not part of `d71a83c`)
+### Remaining optional follow-ups (status)
 
-- Re-evaluate passive regen `max(2, floor(maxMp*0.05))`, Guard `+12%`, and starter costs (4–10 MP) if MP still feels too forgiving once enemies actually act.
-- Review the separate LLM-path items in Section 7 if narrated/RP combat shows multi-op or duplicate-op turns.
-- Rebuild the Android debug APK (`npm run cap:sync` + Gradle build) before device testing.
+- **MP & starting difficulty balancing — applied:** Passive regen tuned from `max(2, floor(maxMp*0.05))` to `max(1, floor(maxMp*0.03))`, Guard MP gain from `max(3, round(maxMp*0.12))` to `max(2, round(maxMp*0.08))`, sandbox/Oakhaven starter skill costs raised (+2 to +5 MP), dynamic `minion`/`standard` HP softened (`0.55`/`0.85`) with `standard` `statMod: -1`, and solo/duo party-size HP scaling (`0.78×`/`0.90×`) added for non-boss dynamic foes.
+- **LLM-path items (Section 7):** Mid-battle LLM combat ops dropped; fast-parser + narrator rollback and duplicate-op deduplication implemented.
+- **Android APK:** Rebuilt/synced via `cap:sync` + Gradle debug build (see commit log).
 
 ---
 

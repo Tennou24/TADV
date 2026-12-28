@@ -352,6 +352,7 @@ const EngineOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('grant_xp'),
     tier: z.enum(['minor', 'moderate', 'major']).default('minor'),
+    amount: z.number().finite().positive().max(2000).optional(),
     reason: z.string().optional(),
   }),
 ]);
@@ -1472,7 +1473,10 @@ export function applyValidatedEnvelopeExtras(
       const livePack = mergePack(next);
       const avgLvl = getPartyAverageLevel(next);
       const mult = op.tier === 'major' ? 150 : op.tier === 'moderate' ? 75 : 30;
-      const xpGain = mult * avgLvl;
+      const xpGain =
+        op.amount !== undefined && Number.isFinite(op.amount)
+          ? Math.max(1, Math.min(2000, Math.round(op.amount)))
+          : mult * avgLvl;
       const nextEntities = { ...next.entities };
       const lvlMsgs: string[] = [];
       for (const id of next.partyIds) {

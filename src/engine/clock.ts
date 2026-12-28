@@ -75,11 +75,12 @@ export function advanceClockMinutes(
     totalMinutes: newTotal,
   };
 
-  // Tick cooldowns & round statuses gently when out of combat and >= 10 minutes pass
+  // Tick cooldowns & statuses out of combat respecting tickType and DOT/HOT formulas
   const entities: Record<string, Entity> = { ...state.entities };
-  if (!state.combat?.active && safeMinutes >= 10) {
-    const roundEquiv = Math.max(1, Math.floor(safeMinutes / 10));
-    for (const id of state.partyIds) {
+  if (!state.combat?.active) {
+    const roundEquiv = safeMinutes >= 10 ? Math.max(1, Math.floor(safeMinutes / 10)) : 0;
+    const trackedIds = Array.from(new Set([...state.partyIds, ...(state.benchedCompanionIds ?? [])]));
+    for (const id of trackedIds) {
       const ent = entities[id];
       if (!ent) continue;
       const nextCooldowns: Record<string, number> = {};
@@ -87,14 +88,71 @@ export function advanceClockMinutes(
         const rem = cd - roundEquiv;
         if (rem > 0) nextCooldowns[skillId] = rem;
       }
-      const nextStatuses = ent.statuses
-        .map((st) => (st.key === 'downed' ? st : { ...st, remaining: st.remaining - roundEquiv }))
-        .filter((st) => st.remaining > 0);
-      entities[id] = recalculateEntityDerived(
-        { ...ent, cooldowns: nextCooldowns, statuses: nextStatuses },
-        ruleset,
-        pack,
-      );
+
+      let hp = ent.pools.hp;
+      let fellDown = false;
+      const maxHp = ent.derived.max_hp ?? hp;
+      const nextStatuses = [];
+      for (const st of ent.statuses) {
+        const def = getStatusDef(ruleset, st.key);
+        if (st.key === 'downed' || def?.kind === 'downed') {
+          nextStatuses.push(st);
+          continue;
+        }
+        const effectiveTickType = def?.tickType ?? st.tickType ?? 'round';
+        const ticks = effectiveTickType === 'minute' ? safeMinutes : roundEquiv;
+        if (ticks <= 0) {
+          nextStatuses.push(st);
+          continue;
+        }
+        const appliedTicks = Math.min(Math.max(0, st.remaining), ticks);
+        if (!ent.dead && !ent.downed && appliedTicks > 0) {
+          if (def?.damagePerTickFormula) {
+            const perTick = Math.max(
+              1,
+              Math.floor(evaluateExpression(def.damagePerTickFormula, { level: ent.level, max_hp: maxHp })),
+            );
+            const totalDmg = perTick * appliedTicks;
+            hp = Math.max(0, hp - totalDmg);
+            messages.push(`${ent.name} takes ${totalDmg} ${def.label} damage.`);
+          }
+          if (def?.healPerTickFormula) {
+            const perTick = Math.max(
+              1,
+              Math.floor(evaluateExpression(def.healPerTickFormula, { level: ent.level, max_hp: maxHp })),
+            );
+            const totalHeal = Math.min(perTick * appliedTicks, Math.max(0, maxHp - hp));
+            hp += totalHeal;
+            if (totalHeal > 0) {
+              messages.push(`${ent.name} recovers +${totalHeal} HP (${def.label}).`);
+            }
+          }
+        }
+        const rem = st.remaining - ticks;
+        if (rem > 0) {
+          nextStatuses.push({ ...st, remaining: rem });
+        }
+      }
+
+      let updated: Entity = {
+        ...ent,
+        cooldowns: nextCooldowns,
+        statuses: nextStatuses,
+        pools: { ...ent.pools, hp },
+      };
+      if (hp <= 0 && !ent.dead && !ent.downed) {
+        fellDown = true;
+        updated.downed = true;
+        updated.statuses = [
+          ...updated.statuses,
+          { key: 'downed', label: 'Downed', remaining: 99, tickType: 'round' },
+        ];
+        messages.push(`${ent.name} collapses (Downed)!`);
+      }
+      entities[id] = recalculateEntityDerived(updated, ruleset, pack);
+      if (fellDown) {
+        entities[id].pools.hp = 0;
+      }
     }
   }
 
@@ -184,7 +242,8 @@ export function tickCombatantStartOfTurn(
       }
     }
 
-    if (st.key === 'downed') {
+    const tickType = def?.tickType ?? st.tickType ?? 'round';
+    if (st.key === 'downed' || def?.kind === 'downed' || tickType === 'minute') {
       nextStatuses.push(st);
     } else if (st.remaining - 1 > 0) {
       nextStatuses.push({ ...st, remaining: st.remaining - 1 });
@@ -207,7 +266,7 @@ export function tickCombatantStartOfTurn(
           }
         }
       }
-      const baseRegen = Math.max(2, Math.floor(maxMp * 0.05)) + mpRegenBonus;
+      const baseRegen = Math.max(1, Math.floor(maxMp * 0.03)) + mpRegenBonus;
       mp = Math.min(maxMp, mp + baseRegen);
     }
   }

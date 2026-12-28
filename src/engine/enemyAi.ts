@@ -41,10 +41,18 @@ function canReach(
   return RangeBandOrder[getEffectiveRange(actorBand, targetBand)] <= RangeBandOrder[range];
 }
 
+function getStatusDefLocal(ruleset: Ruleset, key: string) {
+  return ruleset.statusEffects.find((s) => s.key === key);
+}
+
 function isSilenced(enemy: Entity, ruleset: Ruleset): boolean {
-  return enemy.statuses.some((st) => {
-    const def = ruleset.statusEffects.find((s) => s.key === st.key);
-    return Boolean(def?.blocksSkills);
+  return enemy.statuses.some((st) => Boolean(getStatusDefLocal(ruleset, st.key)?.blocksSkills));
+}
+
+function hasDamageReductionBuff(entity: Entity, ruleset: Ruleset): boolean {
+  return entity.statuses.some((st) => {
+    const def = getStatusDefLocal(ruleset, st.key);
+    return def?.damageTakenMult !== undefined && def.damageTakenMult < 1;
   });
 }
 
@@ -56,6 +64,7 @@ function pickLivingTarget(
   state: GameStateSnapshot,
   enemy: Entity,
   archetype: EnemyArchetype,
+  ruleset: Ruleset,
   threatTarget?: Entity,
 ): Entity | undefined {
   const livingParty = state.partyIds
@@ -63,17 +72,24 @@ function pickLivingTarget(
     .filter((e): e is Entity => Boolean(e && !e.dead && !e.downed));
   if (livingParty.length === 0) return undefined;
 
-  // Taunted ALWAYS forces focus on the taunter
-  const taunt = enemy.statuses.find((s) => s.key === 'taunted' && s.sourceId);
+  // Control statuses with forcesTargetSource ALWAYS force focus on the source entity
+  const taunt = enemy.statuses.find(
+    (s) => s.sourceId && Boolean(getStatusDefLocal(ruleset, s.key)?.forcesTargetSource),
+  );
   if (taunt?.sourceId) {
     const taunter = livingParty.find((p) => p.id === taunt.sourceId);
     if (taunter) return taunter;
   }
 
-  // Skirmishers hunt marked or lowest-HP party members
+  // Skirmishers hunt exposed (damageTakenMult > 1 / marked) or lowest-HP party members
   if (archetype === 'skirmisher') {
-    const marked = livingParty.filter((p) => p.statuses.some((s) => s.key === 'marked'));
-    const pool = marked.length > 0 ? marked : livingParty;
+    const exposed = livingParty.filter((p) =>
+      p.statuses.some((s) => {
+        const def = getStatusDefLocal(ruleset, s.key);
+        return def?.damageTakenMult !== undefined && def.damageTakenMult > 1;
+      }),
+    );
+    const pool = exposed.length > 0 ? exposed : livingParty;
     return [...pool].sort((a, b) => a.pools.hp - b.pools.hp)[0];
   }
 
@@ -102,7 +118,7 @@ export function evaluateEnemyTurn(params: {
   const silenced = isSilenced(enemy, ruleset);
 
   const livingEnemyAllies = Object.values(combat.enemies).filter((e) => !e.dead);
-  const primaryTarget = pickLivingTarget(state, enemy, archetype, threatTarget);
+  const primaryTarget = pickLivingTarget(state, enemy, archetype, ruleset, threatTarget);
   if (!primaryTarget) return { kind: 'guard' };
 
   const targetSlot = combat.turnOrder.find((s) => s.entityId === primaryTarget.id);
@@ -111,7 +127,10 @@ export function evaluateEnemyTurn(params: {
   // Active telegraph check (boss/overwhelming)
   const activeTelegraph = combat.enemyTelegraphs?.[enemy.id];
   if (activeTelegraph) {
-    const isStunned = enemy.statuses.some((s) => s.key === 'stunned');
+    const isStunned = enemy.statuses.some((s) => {
+      const def = getStatusDefLocal(ruleset, s.key);
+      return Boolean(def?.skipsTurn && def.kind !== 'downed');
+    });
     if (isStunned) {
       return { kind: 'interrupt_telegraph', skillName: activeTelegraph.skillName };
     }
@@ -137,6 +156,7 @@ export function evaluateEnemyTurn(params: {
   if (
     (enemy.threatTier === 'boss' || enemy.threatTier === 'overwhelming') &&
     combat.round >= 2 &&
+    !combat.enemyTelegraphs?.[enemy.id] &&
     !enemy.statuses.some((s) => s.key === 'charging')
   ) {
     const ultimate = readySkills.find((s) => s.targetType === 'all_enemies' || s.id.endsWith('_sig'));
@@ -188,8 +208,13 @@ export function evaluateEnemyTurn(params: {
 
   // Archetype 2: Tank (holds Melee, guards/shields below 55% HP, disrupts with debuffs)
   if (archetype === 'tank') {
-    if (hpPct(enemy) < 55 && !enemy.statuses.some((s) => s.key === 'shielded' || s.key === 'guarding')) {
-      const shieldSkill = readySkills.find((s) => s.targetType === 'self' && (s.tag === 'buff' || s.applyStatus?.key === 'shielded'));
+    if (hpPct(enemy) < 55 && !hasDamageReductionBuff(enemy, ruleset)) {
+      const shieldSkill = readySkills.find((s) => {
+        if (s.targetType !== 'self') return false;
+        if (s.tag === 'buff') return true;
+        const statusDef = s.applyStatus ? getStatusDefLocal(ruleset, s.applyStatus.key) : undefined;
+        return statusDef?.damageTakenMult !== undefined && statusDef.damageTakenMult < 1;
+      });
       if (shieldSkill) return { kind: 'skill', skill: shieldSkill, targetId: enemy.id };
       return { kind: 'guard' };
     }

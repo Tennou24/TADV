@@ -522,6 +522,7 @@ export function App() {
               <CombatActionBar
                 state={state}
                 pack={pack}
+                ruleset={ruleset}
                 player={player}
                 targetId={activeTargetId}
                 targetName={state.combat.enemies[activeTargetId]?.name}
@@ -559,6 +560,7 @@ export function App() {
         <BattleStage
           state={state}
           pack={pack}
+          ruleset={ruleset}
           node={node}
           activeEvent={activeEvent}
           isPlayingAnim={isPlayingAnim}

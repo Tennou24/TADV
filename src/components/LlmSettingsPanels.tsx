@@ -1571,7 +1571,10 @@ export function LlmSettingsPanels({
               {state.chapterSummaries.length} chapter summar{state.chapterSummaries.length === 1 ? 'y' : 'ies'} saved · Review checklist before deleting old turns.
             </div>
           </div>
-          <label className="flex items-center gap-1 text-[9px] text-slate-400 shrink-0">
+          <label
+            className="flex items-center gap-1 text-[9px] text-slate-400 shrink-0"
+            title={`Automatically prepare an offline compaction review draft when context hits ${llmSettings.autoCompactThresholdPct}%`}
+          >
             <input
               type="checkbox"
               checked={llmSettings.autoCompactEnabled}
@@ -1583,7 +1586,7 @@ export function LlmSettingsPanels({
               }
               className="accent-amber-500"
             />
-            Auto
+            Auto ({llmSettings.autoCompactThresholdPct}%)
           </label>
         </div>
         <div className="flex items-center gap-2 text-[10px]">
