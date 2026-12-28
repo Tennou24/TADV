@@ -27,7 +27,12 @@ import {
   removeItemFromInventory,
 } from './inventory';
 import { buildRecruitedCompanionEntity } from './livingWorld';
-import { DEFAULT_STORY_DIRECTOR, applyQuestEventHook, computeContractRewards } from './quests';
+import {
+  DEFAULT_STORY_DIRECTOR,
+  applyQuestEventHook,
+  computeContractRewards,
+  normalizeContractFields,
+} from './quests';
 import { autoInvestSkillPoints } from './skillTree';
 import { grantXp, recalculateEntityDerived } from './stats';
 import { applyDiscoverLocation, findWorldNode } from './worldNodes';
@@ -366,6 +371,18 @@ function extractJsonCandidate(raw: string): string {
   return working;
 }
 
+function normalizeRawEngineOp(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v !== null && v !== undefined) cleaned[k] = v;
+  }
+  if (cleaned.op === 'create_contract') {
+    return normalizeContractFields(cleaned, 20, 60);
+  }
+  return cleaned;
+}
+
 /**
  * Never-crash JSON repair + op-by-op validation.
  * Repairs minor typos with `jsonrepair`, keeps every valid segment/op, and logs
@@ -416,12 +433,17 @@ export function repairAndValidateTurnEnvelope(
   const engine_ops: LlmEngineOp[] = [];
   if (Array.isArray(obj.engine_ops)) {
     for (let i = 0; i < obj.engine_ops.length; i++) {
-      const res = EngineOpSchema.safeParse(obj.engine_ops[i]);
+      const normalized = normalizeRawEngineOp(obj.engine_ops[i]);
+      const res = EngineOpSchema.safeParse(normalized);
       if (res.success) {
         engine_ops.push(res.data);
       } else {
         const rawOp = (obj.engine_ops[i] as { op?: string } | null)?.op ?? `#${i + 1}`;
-        warnings.push(`Skipped op "${rawOp}"`);
+        const firstIssue = res.error.issues[0];
+        const detail = firstIssue
+          ? ` (${firstIssue.path.length > 0 ? `${firstIssue.path.join('.')}: ` : ''}${firstIssue.message})`
+          : '';
+        warnings.push(`Skipped op "${rawOp}"${detail}`);
       }
     }
   }

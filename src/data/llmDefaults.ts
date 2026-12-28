@@ -110,7 +110,7 @@ export const DEFAULT_NPC_SHEET_SCHEMA: NpcSheetFieldDef[] = [
   },
 ];
 
-export const CURRENT_PROMPT_CONTRACT_VERSION = 2;
+export const CURRENT_PROMPT_CONTRACT_VERSION = 3;
 
 export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
   {
@@ -143,7 +143,7 @@ export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
       '',
       'ENGINE OPS REFERENCE (emit only when narratively earned; engine clamps & computes math):',
       '- Combat: `start_encounter` {encounterLabel?, stakes?: "lethal"|"non_lethal", enemies:[{name, archetype?, threat?, count?, band?, signatureMove?, element?}]}, `add_enemies`, `end_combat` {outcome:"fled"|"yielded"|"parley", summary}, `attack`, `skill`, `guard`, `move`, `flee`, `ad_hoc_action`.',
-      '- Journal & Clocks: `start_story_arc` {title, premise, arcType?, objective, deadlineDays?}, `advance_story_arc` {arcId?, arcTitle?, completedSummary, addClue?, consequenceFlags?, arcCompleted?, nextStageTitle?, nextStageSummary?, nextStageObjective?}, `create_contract` {title, description, category?, objectiveType?, targetLabel, matchKeywords?, requiredCount?, difficulty?, giverName?, expiresInDays?, autoAccept?}, `progress_contract`, `complete_contract`, `start_clock` {label, kind:"threat"|"mystery"|"opportunity", segments:4|6|8, onCompleteHint}, `tick_clock` {clockId?, label?, delta?}.',
+      '- Journal & Clocks: `start_story_arc` {title, premise, arcType?:"main"|"companion"|"faction"|"mystery", objective, deadlineDays?}, `advance_story_arc` {arcId?, arcTitle?, completedSummary, addClue?, consequenceFlags?, arcCompleted?, nextStageTitle?, nextStageSummary?, nextStageObjective?}, `create_contract` {title, description, category?:"hunt"|"investigate"|"deliver"|"escort"|"duel"|"gather", objectiveType?:"onMobKilled"|"onEnemyKeywordKilled"|"onItemLooted"|"onNodeEntered"|"onDialogueFlag"|"onMilestone", targetLabel, matchKeywords?:string[], requiredCount?, difficulty?:"minor"|"standard"|"major"|"elite", giverName?, expiresInDays?, autoAccept?}, `progress_contract` {questId?, title?, delta?, complete?}, `complete_contract` {questId?, title?}, `start_clock` {label, kind:"threat"|"mystery"|"opportunity", segments:4|6|8, onCompleteHint}, `tick_clock` {clockId?, label?, delta?}.',
       '- Items & Economy: `grant_item` {name, type?, rarity?, slot?, qty?, description?, baseValue?, statModifiers?, consumableEffect?}, `remove_item` {itemId?, name?, qty?}, `adjust_currency` {delta, reason?}, `equip_item` {entityId?, itemId?, name?}, `register_shop` {items:[{name, type?, rarity?, slot?, qty?, baseValue?, priceOverride?}]}.',
       '- Cast & Status: `spawn_npc` {name, blurb, profile?, dialogueLine?}, `recruit_companion` {name, entityId?, role?, blurb?, profile?, voice?, never?, samples?, addToParty?}, `leave_party` {entityId?, name?}, `grant_affinity` {entityId, delta}, `add_npc_memory` {entityId, note}, `set_mood` {entityId, mood}, `apply_status` {entityId, statusKey, duration?}, `clear_status` {entityId, statusKey}, `adjust_hp`, `adjust_mp`, `set_flag` {flag}.',
       '- Time & World: `travel` {toNodeId}, `discover_location` {name, region?, description?, mode:"rumor"|"enter", safeZone?, nodeType?, hasShop?, hasBountyBoard?, innCost?, rumorHook?}, `advance_time` {minutes}, `rest` {kind:"short"|"long"}, `grant_xp` {tier:"minor"|"moderate"|"major", reason?}, `talk_ambient`, `accept_bounty`, `use_item`.',

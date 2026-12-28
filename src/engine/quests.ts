@@ -1,6 +1,7 @@
 import {
   BountyObjectiveType,
   BountyQuest,
+  ContractCategory,
   ContractDifficulty,
   StoryDirectorState,
   WorldPack,
@@ -37,6 +38,287 @@ export function computeContractRewards(
     rewardGold: Math.max(5, Math.round((base.gold * lvlScale) / 5) * 5),
     rewardXp: Math.max(10, Math.round((base.xp * lvlScale) / 5) * 5),
   };
+}
+
+const CONTRACT_CATEGORY_ALIASES: Record<string, ContractCategory> = {
+  hunt: 'hunt',
+  bounty: 'hunt',
+  bounties: 'hunt',
+  combat: 'hunt',
+  kill: 'hunt',
+  slay: 'hunt',
+  clear: 'hunt',
+  eliminate: 'hunt',
+  exterminate: 'hunt',
+  investigate: 'investigate',
+  investigation: 'investigate',
+  search: 'investigate',
+  probe: 'investigate',
+  clue: 'investigate',
+  mystery: 'investigate',
+  recon: 'investigate',
+  explore: 'investigate',
+  exploration: 'investigate',
+  scout: 'investigate',
+  survey: 'investigate',
+  track: 'investigate',
+  deliver: 'deliver',
+  delivery: 'deliver',
+  courier: 'deliver',
+  carry: 'deliver',
+  transport: 'deliver',
+  bring: 'deliver',
+  smuggle: 'deliver',
+  escort: 'escort',
+  protect: 'escort',
+  guard: 'escort',
+  bodyguard: 'escort',
+  rescue: 'escort',
+  extract: 'escort',
+  guide: 'escort',
+  duel: 'duel',
+  spar: 'duel',
+  arena: 'duel',
+  challenge: 'duel',
+  fight: 'duel',
+  brawl: 'duel',
+  tournament: 'duel',
+  gather: 'gather',
+  collect: 'gather',
+  fetch: 'gather',
+  retrieve: 'gather',
+  retrieval: 'gather',
+  loot: 'gather',
+  harvest: 'gather',
+  craft: 'gather',
+  acquire: 'gather',
+  supply: 'gather',
+  salvage: 'gather',
+};
+
+const OBJECTIVE_TYPE_MAP: Record<string, BountyObjectiveType> = {
+  onmobkilled: 'onMobKilled',
+  mob: 'onMobKilled',
+  onmob: 'onMobKilled',
+  onmobkill: 'onMobKilled',
+  onenemykeywordkilled: 'onEnemyKeywordKilled',
+  onenemykilled: 'onEnemyKeywordKilled',
+  onkill: 'onEnemyKeywordKilled',
+  kill: 'onEnemyKeywordKilled',
+  kills: 'onEnemyKeywordKilled',
+  defeat: 'onEnemyKeywordKilled',
+  slay: 'onEnemyKeywordKilled',
+  hunt: 'onEnemyKeywordKilled',
+  combat: 'onEnemyKeywordKilled',
+  oncombatwin: 'onEnemyKeywordKilled',
+  enemy: 'onEnemyKeywordKilled',
+  onitemlooted: 'onItemLooted',
+  onitemcollected: 'onItemLooted',
+  loot: 'onItemLooted',
+  collect: 'onItemLooted',
+  gather: 'onItemLooted',
+  fetch: 'onItemLooted',
+  retrieve: 'onItemLooted',
+  item: 'onItemLooted',
+  onnodeentered: 'onNodeEntered',
+  onlocationentered: 'onNodeEntered',
+  onvisited: 'onNodeEntered',
+  node: 'onNodeEntered',
+  visit: 'onNodeEntered',
+  enter: 'onNodeEntered',
+  explore: 'onNodeEntered',
+  travel: 'onNodeEntered',
+  reach: 'onNodeEntered',
+  arrive: 'onNodeEntered',
+  location: 'onNodeEntered',
+  ondialogueflag: 'onDialogueFlag',
+  ondialogue: 'onDialogueFlag',
+  dialogue: 'onDialogueFlag',
+  flag: 'onDialogueFlag',
+  talk: 'onDialogueFlag',
+  speak: 'onDialogueFlag',
+  convince: 'onDialogueFlag',
+  persuade: 'onDialogueFlag',
+  negotiate: 'onDialogueFlag',
+  onmilestone: 'onMilestone',
+  oncomplete: 'onMilestone',
+  milestone: 'onMilestone',
+  deliver: 'onMilestone',
+  escort: 'onMilestone',
+  investigate: 'onMilestone',
+  duel: 'onMilestone',
+  story: 'onMilestone',
+  quest: 'onMilestone',
+  custom: 'onMilestone',
+  event: 'onMilestone',
+};
+
+const CONTRACT_DIFFICULTY_ALIASES: Record<string, ContractDifficulty> = {
+  minor: 'minor',
+  trivial: 'minor',
+  easy: 'minor',
+  low: 'minor',
+  simple: 'minor',
+  small: 'minor',
+  routine: 'minor',
+  light: 'minor',
+  standard: 'standard',
+  normal: 'standard',
+  medium: 'standard',
+  med: 'standard',
+  moderate: 'standard',
+  average: 'standard',
+  regular: 'standard',
+  common: 'standard',
+  default: 'standard',
+  major: 'major',
+  hard: 'major',
+  difficult: 'major',
+  high: 'major',
+  tough: 'major',
+  serious: 'major',
+  heavy: 'major',
+  dangerous: 'major',
+  hardcore: 'major',
+  elite: 'elite',
+  deadly: 'elite',
+  extreme: 'elite',
+  boss: 'elite',
+  epic: 'elite',
+  legendary: 'elite',
+  master: 'elite',
+  mythic: 'elite',
+  severe: 'elite',
+  brutal: 'elite',
+  'very hard': 'elite',
+};
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+  }
+  return undefined;
+}
+
+function coerceClampedInt(val: unknown, min: number, max: number): number | undefined {
+  const num =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && val.trim().length > 0
+        ? Number(val.trim())
+        : NaN;
+  if (!Number.isFinite(num)) return undefined;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/**
+ * Normalizes LLM-emitted contract fields before strict Zod validation so
+ * null optionals, enum aliases, single-string keywords, or missing targetLabel
+ * fallbacks don't cause valid contracts to be silently skipped.
+ */
+export function normalizeContractFields(
+  raw: Record<string, unknown>,
+  maxRequiredCount = 20,
+  maxExpiresInDays = 60,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v !== null && v !== undefined) out[k] = v;
+  }
+
+  const title = firstNonEmptyString(out.title, out.name, out.label);
+  if (title) out.title = title;
+
+  const targetLabel = firstNonEmptyString(out.targetLabel, out.target, out.objective, out.goal);
+  const description = firstNonEmptyString(
+    out.description,
+    out.summary,
+    out.details,
+    out.brief,
+    targetLabel,
+    title,
+  );
+  if (description) out.description = description;
+  if (targetLabel) {
+    out.targetLabel = targetLabel;
+  } else if (title) {
+    out.targetLabel = title;
+  } else if (description) {
+    out.targetLabel = description;
+  }
+
+  if (typeof out.category === 'string') {
+    const mapped = CONTRACT_CATEGORY_ALIASES[out.category.trim().toLowerCase()];
+    if (mapped) out.category = mapped;
+    else delete out.category;
+  } else if ('category' in out) {
+    delete out.category;
+  }
+
+  if (typeof out.objectiveType === 'string') {
+    const key = out.objectiveType.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    const mapped = OBJECTIVE_TYPE_MAP[key];
+    if (mapped) out.objectiveType = mapped;
+    else delete out.objectiveType;
+  } else if ('objectiveType' in out) {
+    delete out.objectiveType;
+  }
+
+  if (typeof out.difficulty === 'string') {
+    const mapped = CONTRACT_DIFFICULTY_ALIASES[out.difficulty.trim().toLowerCase()];
+    if (mapped) out.difficulty = mapped;
+    else delete out.difficulty;
+  } else if ('difficulty' in out) {
+    delete out.difficulty;
+  }
+
+  if (typeof out.matchKeywords === 'string') {
+    const parts = out.matchKeywords
+      .split(/[,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) out.matchKeywords = parts;
+    else delete out.matchKeywords;
+  } else if (Array.isArray(out.matchKeywords)) {
+    const parts = out.matchKeywords
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) out.matchKeywords = parts;
+    else delete out.matchKeywords;
+  } else if ('matchKeywords' in out) {
+    delete out.matchKeywords;
+  }
+
+  if ('requiredCount' in out) {
+    const count = coerceClampedInt(out.requiredCount, 1, maxRequiredCount);
+    if (count !== undefined) out.requiredCount = count;
+    else delete out.requiredCount;
+  }
+
+  if ('expiresInDays' in out) {
+    const days = coerceClampedInt(out.expiresInDays, 1, maxExpiresInDays);
+    if (days !== undefined) out.expiresInDays = days;
+    else delete out.expiresInDays;
+  }
+
+  if ('giverName' in out) {
+    const giver = typeof out.giverName === 'string' ? out.giverName.trim() : '';
+    if (giver) out.giverName = giver;
+    else delete out.giverName;
+  }
+
+  if ('autoAccept' in out && typeof out.autoAccept !== 'boolean') {
+    if (out.autoAccept === 'true' || out.autoAccept === 'yes' || out.autoAccept === 1) {
+      out.autoAccept = true;
+    } else if (out.autoAccept === 'false' || out.autoAccept === 'no' || out.autoAccept === 0) {
+      out.autoAccept = false;
+    } else {
+      delete out.autoAccept;
+    }
+  }
+
+  return out;
 }
 
 export function expireOverdueContracts(

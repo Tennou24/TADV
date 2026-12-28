@@ -18,6 +18,7 @@ import {
   ProposedMemoryNote,
 } from '../types/llm';
 import { Ruleset } from '../types/ruleset';
+import { normalizeContractFields } from './quests';
 import { ensureEntitySkillTree } from './skillTree';
 import { recalculateEntityDerived } from './stats';
 
@@ -930,7 +931,17 @@ export function parseLocalContractsJson(
 ): { ok: true; contracts: import('../types/game').BountyQuest[] } | { ok: false; error: string } {
   const obj = parseRepairedJsonObject(raw);
   if (!obj) return { ok: false, error: 'Could not parse contracts JSON.' };
-  const parsed = LocalContractsSchema.safeParse(obj);
+  const normalizedObj = Array.isArray(obj.contracts)
+    ? {
+        ...obj,
+        contracts: obj.contracts.map((c) =>
+          c && typeof c === 'object' && !Array.isArray(c)
+            ? normalizeContractFields(c as Record<string, unknown>, 10, 30)
+            : c,
+        ),
+      }
+    : obj;
+  const parsed = LocalContractsSchema.safeParse(normalizedObj);
   if (!parsed.success) return { ok: false, error: 'Contracts JSON did not match schema.' };
   const avgLvl = computeAvgLvl(state);
   let counter = state.nextIdCounter;

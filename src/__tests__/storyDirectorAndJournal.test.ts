@@ -13,6 +13,7 @@ import {
   createOfflineLocalContracts,
   dispatchGameAction,
   expireOverdueContracts,
+  parseLocalContractsJson,
   repairAndValidateTurnEnvelope,
 } from '../engine';
 import { WorldPack, WorldPackSchema } from '../types/game';
@@ -278,4 +279,103 @@ describe('Phase 4: Story Director, Clocks, Arcs & Dynamic Contracts', () => {
     expect(after.prefixDiffs[1].changed).toBe(false);
     expect(after.prefixDiffs[after.prefixDiffs.length - 1].changed).toBe(true);
   });
+
+  it('normalizes messy LLM create_contract payloads instead of skipping them and reports issue details on truly invalid ops', () => {
+    let { state, pack } = makeSandboxState();
+
+    const env = repairAndValidateTurnEnvelope(
+      JSON.stringify({
+        segments: [{ type: 'narration', text: 'A courier posts three new slips on the wall.' }],
+        engine_ops: [
+          {
+            op: 'create_contract',
+            title: 'Sweep the Sewers',
+            summary: 'Drive out the feral rats beneath Market Street.',
+            category: 'bounty',
+            objectiveType: 'kill',
+            target: 'Sewer Rats',
+            matchKeywords: 'rat, vermin',
+            requiredCount: '4',
+            difficulty: 'Hard',
+            giverName: null,
+            expiresInDays: 99,
+            autoAccept: 'true',
+          },
+          {
+            op: 'create_contract',
+            title: 'Missing Target Contract',
+            description: 'Should fall back to title as targetLabel and drop unknown enums.',
+            category: 'totally_custom',
+            objectiveType: 'something_weird',
+            difficulty: 'impossible',
+            matchKeywords: null,
+            requiredCount: 0,
+            expiresInDays: null,
+            autoAccept: null,
+          },
+          {
+            op: 'create_contract',
+            description: 'Missing title should still fail with diagnostic detail.',
+          },
+        ],
+        turn_cost: 'free',
+      }),
+    );
+
+    expect(env.ok).toBe(true);
+    if (!env.ok) return;
+
+    expect(env.envelope.engine_ops.length).toBe(2);
+    expect(env.envelope.warnings.length).toBe(1);
+    expect(env.envelope.warnings[0]).toContain('Skipped op "create_contract"');
+    expect(env.envelope.warnings[0]).toContain('title');
+
+    state = dispatchGameAction(state, { type: 'APPLY_LLM_TURN', envelope: env.envelope }, RULESET, pack);
+    const first = state.bounties.find((q) => q.title === 'Sweep the Sewers');
+    expect(first).toBeTruthy();
+    expect(first?.category).toBe('hunt');
+    expect(first?.objectiveType).toBe('onEnemyKeywordKilled');
+    expect(first?.difficulty).toBe('major');
+    expect(first?.targetLabel).toBe('Sewer Rats');
+    expect(first?.matchKeywords).toEqual(['rat', 'vermin']);
+    expect(first?.requiredCount).toBe(4);
+    expect(first?.expiresOnDay).toBe(state.clock.day + 60);
+    expect(first?.status).toBe('active');
+
+    const second = state.bounties.find((q) => q.title === 'Missing Target Contract');
+    expect(second).toBeTruthy();
+    expect(second?.category).toBe('investigate');
+    expect(second?.objectiveType).toBe('onMilestone');
+    expect(second?.difficulty).toBe('standard');
+    expect(second?.targetLabel).toBe('Missing Target Contract');
+    expect(second?.requiredCount).toBe(1);
+
+    const localParsed = parseLocalContractsJson(
+      JSON.stringify({
+        contracts: [
+          {
+            title: 'Escort the Salt Cart',
+            description: 'Guard the wagon along the north road.',
+            category: 'rescue',
+            objectiveType: 'travel',
+            target: 'North Road',
+            matchKeywords: null,
+            requiredCount: '2',
+            difficulty: 'easy',
+            giverName: null,
+            expiresInDays: 45,
+          },
+        ],
+      }),
+      state,
+    );
+    expect(localParsed.ok).toBe(true);
+    if (!localParsed.ok) return;
+    expect(localParsed.contracts[0].category).toBe('escort');
+    expect(localParsed.contracts[0].objectiveType).toBe('onNodeEntered');
+    expect(localParsed.contracts[0].difficulty).toBe('minor');
+    expect(localParsed.contracts[0].requiredCount).toBe(2);
+    expect(localParsed.contracts[0].expiresOnDay).toBe(state.clock.day + 30);
+  });
 });
+
