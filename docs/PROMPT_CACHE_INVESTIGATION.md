@@ -1,7 +1,7 @@
 # Prompt Cache Investigation (`gemini-helium` via ModelGo)
 
-**Last updated:** 2026-12-27  
-**Branch / HEAD before this doc:** `main` at `d576931` (`TADV-0.3.0-debug.apk`, SHA-256 `b27ca6270681dcfecd7c37056bbf170b205039b167658de74c0674b0c648b776`)  
+**Last updated:** 2026-12-28 (UTC)  
+**Branch / HEAD before this doc update:** `main` at `4afb4df` (`TADV-0.3.0-debug.apk`, SHA-256 `3ade1e93544293f5f664b64eb884c9a958240c3aac13efc76e5aa4e94d67e8ef`)  
 **Provider / model under test:** `custom_oai` → `https://api.modelgo.ai` with model `gemini-helium` (and comparison test on DeepSeek)  
 **Control:** User reports the same provider (`api.modelgo.ai`) and model (`gemini-helium`) **does** hit cache in SillyTavern when using **OpenAI Responses (`/v1/responses`)**.
 
@@ -171,7 +171,31 @@ Using the new **Export JSON** button, five consecutive `/v1/responses` turns (`8
 2. **Intermittent `0%` misses are gateway/upstream routing:** Because `input[0]` previously merged `FROZEN TIMELINE` + the changing `history_recent` tail into a single mutable string, `input[0]` changed on every turn — breaking gateway sticky-routing heuristics that hash `instructions + input[0]`.
 3. **One-time 0→1 chunk seam:** When the first 600-token chunk froze, `FROZEN TIMELINE:\n` was prepended to char 0 of `input[0]`.
 
-### Implemented Fixes
+### Implemented Fixes (`4afb4df`)
 - **Immutable per-chunk history messages (`src/engine/promptBuilder.ts`):** Under implicit caching, each frozen ~600-token chunk is now emitted as its own immutable message (so `input[0]` never changes once frozen), and the bare `FROZEN TIMELINE:` / `RECENT TIMELINE:` heading is stripped to eliminate the 0→1 seam.
 - **Native Gemini protocol (`gemini_native`, `src/engine/llmClient.ts`):** Added `Google Gemini Native (:generateContent)` to `custom_oai` Endpoint Protocol, targeting `POST /v1beta/models/{model}:generateContent` with `x-goog-api-key`, `systemInstruction`, `contents`, `generationConfig` (including `responseSchema` and `thinkingConfig`), and `usageMetadata.cachedContentTokenCount` parsing.
+
+---
+
+## 7. Post-`4afb4df` Test Results & Next Plan
+
+### Observed on `4afb4df`
+- **Google Gemini Native (`:generateContent`):** Errored out on ModelGo (`gemini-helium` does not support the native `:generateContent` entrypoint on ModelGo; exact error JSON not yet exported).
+- **OpenAI Responses (`/v1/responses`) with immutable `input[0]`:** Still not hitting cache consistently (only the single 62% hit on `gw_fbee1528-...` across many generations).
+
+### Remaining Differences vs. Working SillyTavern `/v1/responses`
+With prefix drift, token floor, TTL, and mutable `input[0]` all ruled out, only four request differences remain:
+1. **Prompt post-processing / alternating roles:** Maverick sends multiple consecutive `role: "user"` items with **zero `assistant` turns**. SillyTavern uses **Semi-strict / Strict** prompt formatting (alternating `user` / `assistant` turns, merging consecutive same-role messages, no mid-chat system messages).
+2. **`text.format` (`json_schema`):** SillyTavern sends plain text (no `text.format`).
+3. **`prompt_cache_key`:** Maverick sends `"world_...:main_rp"`.
+4. **Streaming (`stream: true`):** SillyTavern streams; Maverick is non-streaming.
+
+### Planned Next Session Actions
+1. **Implement SillyTavern-style Prompt Post-Processing** (`None` / `Merge consecutive roles` / `Semi-strict` / `Strict`) on `ApiProfile`:
+   - Under **Semi-strict / Strict**, convert `state.feed` history into immutable alternating `user` (player) / `assistant` (narrator & NPCs) turns, merge consecutive same-role messages, and place Live State + Codex + Current Player Input in the final `user` turn.
+   - Under **Strict**, also enforce `system → user → assistant → … → user` (static `user` opener if the scene begins with narration; fold mid-conversation system messages).
+2. **Quick A/B toggles on `/v1/responses` (no extra rebuild needed):**
+   - Test **Structured Output Mode → Prompt-only + Repair** (omits `text.format`) + **`prompt_cache_key` OFF** across 2–3 consecutive turns.
+3. **Optional:** Export one failed `gemini_native` Inspector JSON to confirm whether ModelGo returned `403`/`404` vs `400`, and evaluate adding `stream: true` support for `/v1/responses` if alternating roles + `prompt_only_repair` still don't stabilize cache hits.
+
 
