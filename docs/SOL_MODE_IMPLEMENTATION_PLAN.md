@@ -3,6 +3,8 @@
 > **Core philosophy:** **Life sim first, LLM RP second.** Deterministic TypeScript engines own time blocks, energy, mood/condition, money, life stats, schedules, bond tiers, confession gates, phone pings, jobs, rent, dates, events, errands, and minigames. The LLM narrates scenes, stays in-voice, respects pronouns and boundaries, and emits bounded SoL ops — never inventing fake progress, forcing romance, or rewriting math.
 >
 > **Strict mode isolation:** Just like combat and `BattleStage` are locked exclusively to `'rpg'` mode, every mechanic, state block, UI panel, and engine op in this plan activates **only** when `(state.gameMode ?? 'rpg') === 'slice_of_life'`. Existing `'rpg'` saves, UI, prompts, and tests remain untouched.
+>
+> **Community poll finding (planning input):** Among prospective frontend users, **adult / erotic roleplay (ERP)** was the poll winner — the single most requested and sought-after use case. It is planned as **Stage 7** — an **opt-in, text-first** layer built on the same Cozy Planner shell and deterministic engines (no separate app or tab; explicit prose is generated strictly at runtime by the LLM and never committed to the repo, templates, tests, or docs).
 
 ---
 
@@ -21,18 +23,132 @@
 
 | Area | Decision |
 | :--- | :--- |
-| **Romance & All Gender Pairings** | **Unified Bond track (`0–1000`, Tiers `0–5`) → Confession Gate at Tier 3+.** Platonic run = simply don't confess (zero penalty, full Tier 5 perks). Supports **all gender pairings** (`Everyone Open` default, optional `Custom Orientations` including `platonic_only` / Ace-Aro, plus `Monogamous` vs `Polyamorous` toggle). Structured pronouns (`sub/obj/pos/ref/pluralVerb`) prevent deterministic misgendering. |
+| **Romance & All Gender Pairings** | **Unified Bond track (`0–1000`, Tiers `0–5`: `0 / 100 / 250 / 450 / 700 / 950`) → Confession / QPP Gate at Tier 3+.** `READY!` Heart Event gate, max 1 tier-up/NPC/day, **≥1 hangout/date required before Tier 3**, **zero idle decay**, same-gift fatigue (`100% → 50% → 25%`), and locked **Pace preset** (`Story ×1.5` / `Balanced ×1.0` / `Slow Burn ×0.6`). Platonic run = simply don't confess (zero penalty, full Tier 5 perks). Supports **all gender pairings** (`Everyone Open` default, optional `Custom Orientations` including `platonic_only` / Ace-Aro, plus `Monogamous` vs `Polyamorous` toggle). Structured pronouns (`sub/obj/pos/ref/pluralVerb`) prevent deterministic misgendering. |
 | **Time System** | **Im@s / Persona 4-slot discrete blocks:** `Morning (08:00) → Afternoon (13:00) → Evening (18:00) → Night (21:30) → Sleep (Next Day 08:00)`. Walking around town, browsing, gifting, Phone messages, `Advise`, and free LLM RP cost **0 slots**. Only **1 major activity** (or `Relax / Nap` / `Sleep`) advances the slot. |
 | **Calendar & Weather** | **14-day seasons** (configurable `14` or `28` in World Studio), weekday/weekend split, deterministic weather (`sunny/cloudy/rainy/windy/snow`) from `rngSeed + day`, rainy-day indoor bonuses. |
 | **Balanced Economy** | Starting funds `180`, weekly rent `140` (Sunday night, toggleable off for cozy sandbox), Lv 1 base shift `65` + tips `10–35` (**~2 shifts/week covers rent**, 3rd funds gifts/dates). Missed rent = `Overdue` notice + mild `Stressed` Mood dip (**no game-over**). Choice of walk-in freelance shifts vs scheduled shifts (`+20%` reliability bonus). |
 | **Templates + Custom** | Flagship template **Harborlight Town** (coastal, 4 diverse adult characters) in Stage 1; **Aoi Hill Sharehouse** (campus/roommates) in Stage 6; Custom SoL flow in `WorldCreationStudio`. |
 | **Familiar Mechanics Included** | *Persona* (`Ready!` rank-up, stat gates, Tier perks, rainy bonuses), *Stardew* (5-tier Gift Matrix + `Birthday ×3` + Bulletin Board), *Im@s/Volcano Princess* (Condition `Slump→Peak` + titles), *FE Three Houses* (`Conversation Deck` tea-time style vibe picks), *Tokimeki* (optional Outfit style bonus), VN affection pulse + Route Flags + Event Flowchart + Memory Album (optional NovelAI CGs), *Blue Archive/HSR* **Phone (`Messages`)**, *Uma Musume* **`✨ Synergy` pins**, *NIKKE* daily **`Advise`** prompt, *ZZZ* random street encounters, *Genshin* Tier 5 keepsakes/endings, in-game **Weekly Stamp Card**. |
+| **Visual Direction (UI)** | **Cozy Planner** (distinct from DnD dark-charcoal-and-gold): cream paper (`#FFFDF7`), lined diary feed, taped polaroid scene card, sticky-note speech blocks, corkboard polaroid `Bonds`, everyday tote `Bag`, illustrated `Town Map`, plus optional **Lamp-lit Desk** dark paper palette (Auto at `Night`, or Light/Dark toggle). |
+| **RP Speech Format** | **Per-world choice:** `speechLanguage: 'english' \| 'romaji_en'` chosen in World Creation Studio (fixed in `blk_static_rules` BP1 for prompt-cache safety). In `romaji_en` mode: **Stacked** sticky-note layout (modified Hepburn romaji prominent on top, italic English `text` below), **1 sentence per speech segment** padded by English narration prose. **No word gloss, no Japanese script (`jp`).** |
 | **Activity Minigames** | `Order Builder` (cafe/cooking), `Shelf Match` (bookstore/study), `Conversation Deck` (hangouts/dates/interviews/apologies), plus `Rhythm Ring Tap` (optional Stage 5B). All 15–30s, mobile 480px portrait, zero audio dependency, `reduceMotion`-safe, with `Quick Resolve`. |
 
-### 480px Mobile Shell Target (Reached Progressively Across Stages)
-- **Header:** `Weekday · Season Day · Slot · Weather`, Funds, `Energy` / `Mood (Condition)` bars, **`Phone` icon (unread dot)**, Undo, Settings.
-- **Town Strip:** Characters currently at this node (`✨ Synergy` / `! Event` indicators).
+### 480px Mobile Shell Target — Cozy Planner (Reached Progressively Across Stages)
+- **Theme Scoping:** Scoped CSS variables (`theme-cream` / `theme-lamp`) on the SoL shell root — never alters RPG dark-charcoal-and-gold theme tokens.
+- **Header:** Tilted desk-calendar date block (`Weekday · Day · Season`), 4-slot stamp row (`Morning → Night`), weather/funds/mood pills, `Energy` bar, **`Phone` icon (unread dot)**, Undo, Settings.
+- **Feed (`Play`):** Taped polaroid scene card (location + live `who's here` avatars with `✨ Synergy` / `! Event` indicators) over lined diary paper; narration in serif prose, player lines with blue-ink side rule, NPC speech on tinted sticky notes (Stacked Hepburn romaji + italic English in `romaji_en` mode).
 - **BottomNav (SoL):** **`Me · Bonds · Bag · Life · Town`** (RPG keeps `Hero · Party · Bag · Journal · World`).
+- **Remaining Screens:** `Me` (profile, pronouns, Condition, 5 Life Stats, Weekly Stamp Card), `Bonds` (corkboard of pinned polaroids → expandable character sheet w/ Gift Notebook & schedule strip), `Bag` (everyday tote filtered by `Gift / Snack / Outfit`, zero weapon/armor slots), `Life` (`Jobs / Calendar / Errands`), `Town Map` (illustrated Harborlight coastal node map w/ live NPC pins, 0-slot travel), `Phone` (`Messages / Contacts / Calendar` BottomSheet).
+
+---
+
+## Cozy Planner UI & Speech Format Specification (Locked)
+
+### Visual Tokens (`src/components/life/solTheme.css`, strictly scoped to SoL root)
+| Token | `theme-cream` (Default) | `theme-lamp` (Night / Dark) | Purpose |
+| :--- | :--- | :--- | :--- |
+| `--p-paper` | `#FFFDF7` | `#231F1B` | Lined/dotted diary background |
+| `--p-chrome` | `#FBF5EA` | `#1B1815` | Header, composer tray, BottomNav |
+| `--p-card` | `#FFFFFF` | `#2C2722` | Polaroids, cards, sticky sheets |
+| `--p-soft` | `#F3E9D8` | `#352F28` | Chips, secondary panels, inactive pills |
+| `--p-line` | `#E6D8C0` | `#463D34` | Hairline borders & dividers |
+| `--p-ink` | `#3C3328` | `#F2E8D8` | Primary text |
+| `--p-sub` | `#7E6F59` | `#BFB09A` | Secondary / English translation text |
+| `--p-mute` | `#A4947A` | `#8F806C` | Labels, timestamps, hints |
+| `--p-acc` | `#D0705A` | `#E9967A` | Active tab, weekday label, primary CTA |
+| `--p-acc-soft` | `#FFE4DC` | `#4A2E27` | Notice cards, bond/stamp pills |
+| `--p-player` / `--p-player-line` | `#2F5D8A` / `#9CC3E6` | `#A7CBEB` / `#5D89B3` | Player line ink & side rule |
+| `--p-cork` | `#C9A77C` | `#4A3828` | `Bonds` corkboard backing |
+| `--p-map-sea` / `-land` / `-path` | `#CFE5EE` / `#EFE5CE` / `#C4AE88` | `#1E2E3A` / `#332C24` / `#685947` | Illustrated `Town Map` colors |
+
+- **Typography:** Body/narration uses existing bundled serif (`Source Serif 4`), UI labels/controls use bundled sans (`Manrope`). Keep handwritten-style fonts strictly to short display accents (headers, polaroid captions, date stamps) and bundle a consistent webfont (e.g., via `@fontsource`) before Android release rather than relying on OS cursive fallbacks.
+- **Screen-by-Screen Surface Patterns:**
+  - `Play`: Tilted desk-calendar date block + 4-slot stamp row + taped polaroid scene card over lined diary paper. Narration = serif prose; player line = side-ruled blue ink; NPC speech = lightly tinted sticky note accented by character color.
+  - `Me`: Dotted paper with profile card (pronouns, Condition, Outfit tag), 5 Life Stat progress bars (`Charm`, `Wit`, `Craft`, `Fitness`, `Empathy`), in-game Weekly Stamp Card, and pairing-rule shortcut.
+  - `Bonds`: Corkboard grid of slightly rotated pinned polaroids (`READY!` stamp, `✨ Synergy`, pronouns, hearts, live location). Tapping opens the expandable sheet with Gift Notebook (`LOVED / LIKED / DISLIKED`), 4-slot schedule strip, Tier 3+ `Confess` / `Stay friends` actions, and (Stage 4+) Event Flowchart.
+  - `Bag`: Everyday tote filtered by `All / Gift / Snack / Outfit` with known preference hints directly on cards (zero weapon/armor slots).
+  - `Life`: Segmented tabs for `Jobs` (Sunday rent card + walk-in/scheduled shifts), `Calendar` (14/28-day season grid with rent/birthday/festival icons), and `Errands` checklist.
+  - `Town Map`: Illustrated Harborlight coastal SVG/node map with live NPC mini-dots per slot and 0-slot travel card (`Open scene ›`).
+  - `Phone`: `BottomSheet` modal (`Messages`, `Contacts`, `Calendar`) using the same `--p-*` tokens.
+- **Rejected Directions (for context):** *Pocket Phone* (chat-bubble main feed felt thin for longer narration prose) and *Time-Tinted Calendar* (4-palette skewed Persona-style shifts were louder and heavier to theme/contrast-check per screen).
+
+### Speech Format & Hepburn Romaji Pipeline (Locked — Config in Stage 1, LLM/UI in Stage 6)
+- **Per-world settings** (saved in `lifeSim` config at World Creation, fixed in `blk_static_rules` BP1 so prompt caching stays byte-identical across turns):
+  - `speechLanguage`: `'english' | 'romaji_en'`
+  - `longVowelStyle`: `'macron' | 'ou' | 'oh'` (default `'macron'`, e.g., `ō`, `ū`)
+  - *Optional detail:* `keepHonorifics?: boolean` (whether `-san / -kun / -chan` remain in English `text`).
+- **Locked display mode:** **Stacked** — Hepburn romaji prominent on top of the sticky note, dashed divider, italic English `text` underneath.
+- **Explicitly excluded:** **No word-by-word gloss** and **no Japanese script (`jp` kana/kanji) field**. Rejected alternate display modes: *Tap to translate* and *Inline + footnotes* (both omitted to keep scope lean).
+- **Schema (`src/types/llm.ts`):** Extend `LlmSegment` with one strictly optional field:
+  ```ts
+  romaji?: string; // Populated only in slice_of_life worlds with speechLanguage === 'romaji_en'
+  ```
+  `text` remains the English line in all modes so RPG mode and missing-`romaji` fallbacks require zero special casing.
+- **Prompt & validation rules (Stage 6):**
+  1. **Static prompt rule (BP1, `romaji_en` worlds only):** Each speech segment is **exactly ONE sentence** in modified Hepburn romaji (particles `wa / o / e`, consistent long-vowel style, names as written) paired with English translation in `text`, padded between speech segments by plain English narration. Player writes in English.
+  2. **Deterministic 1-sentence validator (`llmValidator.ts`):** Count sentence endings in `text` and `romaji`; if both have `>1` sentence and counts match, split into alternating/separate speech notes; if counts mismatch, keep the line intact and attach a non-destructive `⚠ long line` warning (never drop prose).
+  3. **Deterministic Hepburn normalizer:** Normalize long vowels (`ou/oo/ō` per `longVowelStyle`), trim whitespace, fix leading capitalization, convert Japanese punctuation (`、。！？「」`) to ASCII.
+  4. **Graceful fallback:** If `romaji` is absent or empty, render `text` cleanly as English. (Note: converting kanji → romaji deterministically in code requires a reading dictionary and is out of scope; the LLM emits `romaji` directly. Expect ~40–60% more speech tokens per turn when `romaji_en` is active.)
+
+### Open Visual Tweaks (To Confirm Before Implementing Stage 1)
+- **`theme-lamp` (Lamp-lit Desk) default behavior:** `Auto at Night` (switches cream → warm dark paper only on `Night` slot) vs `Always cream` vs `Manual light/dark toggle`.
+- **Handwritten accent webfont:** Pick an Android-safe bundled font (e.g., Patrick Hand / Caveat / Kalam via `@fontsource`) or keep serif + sans only.
+
+---
+
+## Bond, Pacing & RP Influence Specification (Locked)
+
+### Thresholds & Milestone Unlocks (`0–1000`, Tiers `0–5`)
+| Tier | Points | Label (Platonic / QPP / Romantic) | Balanced Pace | Unlocks With Target |
+| :---: | :---: | :--- | :--- | :--- |
+| **0** | `0–99` | *Stranger* | Day 1 | Free RP, 1 gift/day (no hints yet), daily `Advise`, basic schedule once met. |
+| **1** | `100–249` | *Acquaintance* | ~Day 1–2 | **Phone pings** start; **live location** in `Contacts`; **1st Gift hint** revealed; casual **walk/coffee** hangouts. |
+| **2** | `250–449` | *Friend* | ~Day 4–5 | **`✨ Synergy`** pin (`+35%` stat XP + bonus Bond on co-located work/study); **Heart Event #1**; Phone invites; **favorite date spot & birthday** reminder. |
+| **3** | `450–699` | *Close Friend / Ready!* | ~Day 7–10 | **Relationship Gate** (`Confess` / `Ask for QPP` / `Stay Friends`, zero penalty); **Heart Event #2**; **scheduled dates**; **home / private-spot visits**; personal worry/secret. |
+| **4** | `700–949` | *Trusted / Dating / QPP* | ~Day 14–18 | **Heart Event #3**; **late-night (`Night` slot) hangout/call**; **outfit bonus** boosted; optional **nickname**; proactive NPC invites; **one-time favor/backup** event (e.g., small rent shortfall). |
+| **5** | `950–1000` | *Soulbound / Partner / Anchor* | ~Day 24–28 | **Finale Event**; **unique Keepsake** item + **Profile Title**; **Anniversary** & festival variant; permanent **high-Synergy perk**; optional Memory Album **Epilogue CG** slot. |
+
+### Anti-Speedrun & Anti-Grind Rules
+- **`READY!` Milestone Gate:** Crossing a threshold sets `ready = true` and requires triggering that tier's Heart Event / milestone scene to advance (overflow banks cleanly up to the **next threshold − 1**, never lost).
+- **Max 1 Tier-up / NPC / In-Game Day:** Prevents stacked multipliers (e.g., `Birthday ×3`) from skipping two tiers in one click.
+- **≥1 Real Hangout/Date Before Tier 3:** Blocks reaching Tier 3 purely by gifting snacks at a doorway.
+- **Same-Gift Fatigue:** Identical gift on consecutive days scales `100% → 50% → 25%` (resets after giving a different item or skipping 2 days).
+- **Locked Pace Preset (`lifeSim.bondPace`, set at World Creation, never op-writable):**
+  - `story` (`×1.5`): fast-feeling (~5–6 days to Tier 3)
+  - `balanced` (`×1.0`, default): Tier 3 ~Day 7–10, Tier 5 ~late Season 2
+  - `slow_burn` (`×0.6`): Tier 3 ~Day 18–22
+- **Zero Idle Decay:** Bond never drops just for skipping days or focusing on work/other NPCs.
+
+### Bond Deltas & Daily Caps
+| Source | Bond Delta | Cap / Notes |
+| :--- | :---: | :--- |
+| Free LLM RP (`adjust_bond` op) | `-5` to `+3` per op | Hard cap **`+8` max / NPC / day** (~56 days alone to Tier 3; note: tighten further if Stage 7 explicit mode opts for deterministic-only positive bond). |
+| `Advise` (0 slots) | `+20` aligned / `+10` alt | 1 / NPC / day (never harsh loss). |
+| Gift (0 slots) | Loved `+80` · Liked `+45` · Neutral `+20` · Disliked `-20` · Hated `-40` | 1 / NPC / day; **`×3` on Birthday**; subject to same-gift fatigue. |
+| Phone quick-reply | `+10` to `+20` | Deterministic triggers (`≤2` NPC pings/day total). |
+| Synergy shift / study (1 slot) | `+20` | Co-located Tier 2+ NPC. |
+| Hangout / Date (1 slot) | Awkward `+10` · Nice `+40` · Great `+65` · Unforgettable `+90` | Stood-up scheduled date = **`-35` + `Tension`**. |
+| Errand for NPC | `+25` | Per completed Bulletin Board errand. |
+| Heart Event completion | `+25` to `+40` | Momentum burst toward the next tier. |
+| `Apologize / Talk It Out` (1 slot) | Clears `Tension`, `+15` | Restores normal RP tone & date/confession access. |
+
+### How Bond Tiers Influence RP (Cache-Safe)
+Static character sheets (`blk_cast_xml`, BP2) stay byte-identical. Each **present** NPC gets one compact line inside `blk_volatile_tail` (`<life_state>`):
+```text
+mika | T3 (Close Friend) | status=dating | register=casual_warm | address=first_name | boundary=affection_ok | tension=none
+```
+| Tier | English RP Behavior | Hepburn Romaji Register (`romaji_en` worlds) | Boundary / Romance Guardrail |
+| :---: | :--- | :--- | :--- |
+| **0** | Polite, brief small talk, guarded on personal topics. | Polite `desu/masu`, surname + `-san` (respecting voice). | No flirting, pet names, or trauma-dumping. |
+| **1** | Remembers habits/details, initiates greetings & light jokes. | Mostly polite, occasional `yo / ne`; still `-san`. | Friendly only; light compliments. |
+| **2** | Teasing, invites you into routine, mild vulnerability. | Mixed/softening; shifts toward first name or `-kun/-chan`. | Warm camaraderie; no assumed romance. |
+| **3** | Real trust, seeks advice, shares worries, notices mood/Condition. | Casual `tameguchi` default (shy/formal types soften subtly); first name. | Platonic = deeply loyal, no pushy flirting; open/confessing = reciprocal tension allowed. |
+| **4** | Attuned, inside jokes, supportive, initiates plans & check-ins. | Warm casual; optional nickname if player chose one. | Follows exact `status` (`dating`, `qpp`, or `platonic`). |
+| **5** | Unshakable bond, recalls shared history/keepsake, quiet comfort. | Most intimate natural register for that character. | Full route expression within chosen status & world boundaries. |
+
+- **`Tension` overlay (`status=tense`):** Short, guarded responses, declines dates/confessions, steps back a half-step in romaji warmth until repaired via `Apologize / Talk It Out` or a thoughtful gift.
+- **Status invariance:** `<life_state>` explicitly tags `platonic`, `qpp`, `dating`, or `partner` so the LLM never forces romance on a platonic Tier 5 friend or treats QPP as lesser. Breakup / `Transition to Friends` at Tier 3+ resets status to `platonic` with a brief awkward cooldown instead of wiping Bond to 0.
+- **Stage 7 `canBeIntimate` defaults:** `status === 'tense'` blocks until repaired; `status === 'platonic'` (`Stay Friends`) blocks until transitioned; `monogamous` mode hard-blocks a 2nd partner (switch to `polyamorous` for multi-partner/harem runs). `adjust_bond` remains clamped `[-5, +3]` / `+8` max per NPC per day (optional deterministic-only positive toggle deferred).
 
 ---
 
@@ -106,21 +222,22 @@ export interface PhoneThread {
   - Create: `src/engine/lifeClock.ts`
   - Create: `src/engine/lifeProfile.ts`
   - Create: `src/data/solTemplates.ts` (*Harborlight Town* only — 6–7 venues, 4 diverse adult characters, starter shops/items tagged with `lifeTags`, static schedules stubbed)
-  - Create: `src/components/life/MePanel.tsx`, `src/components/life/SoLHeaderExtras.tsx` (or mode branch inside `GameHeader.tsx`)
+  - Create: `src/components/life/MePanel.tsx`, `src/components/life/SoLHeaderExtras.tsx` (or mode branch inside `GameHeader.tsx`), `src/components/life/solTheme.css` (scoped `theme-cream` / `theme-lamp` tokens for Cozy Planner)
   - Edit minimally: `src/types/game.ts` (add strictly optional `lifeSim?`, `lifeProfile?`, `relationship?`, `lifeTags?`, `giftable?`, `energyRestore?`, `moodRestore?`, `outfitStyle?`)
   - Edit minimally: `src/engine/gameEngine.ts` (safe migration defaults + SoL actions: `SOL_PASS_SLOT`, `SOL_SLEEP`, `SOL_UPDATE_PROFILE`)
   - Edit minimally: `src/engine/index.ts` (exports)
   - Edit minimally: `src/data/sandboxWorld.ts` (SoL draft options & creator helper)
   - Edit minimally: `src/components/panels/PanelShared.tsx` (`bwh` strictly opt-in / decoupled from female-only regex when in SoL mode)
-  - Edit minimally: `src/components/campaign/WorldCreationStudio.tsx` (unlock `Slice-of-Life` card in Stage 1; template selector + minimal pairing/season/rent/identity controls for SoL)
-  - Edit minimally: `src/components/layout/GameHeader.tsx`, `src/components/layout/BottomNav.tsx`, `src/components/composer/ContextActions.tsx`, `src/components/panels/DrawerSheet.tsx`, `src/App.tsx` (mode-switched `Me · Bonds · Bag · Life · Town` shell; `Bonds`/`Life` can show clean placeholder cards for Stages 2–4; Phone icon stub optional/disabled until Stage 3)
+  - Edit minimally: `src/components/campaign/WorldCreationStudio.tsx` (unlock `Slice-of-Life` card in Stage 1; template selector + minimal pairing/season/rent/identity/`speechLanguage` controls for SoL)
+  - Edit minimally: `src/components/layout/GameHeader.tsx`, `src/components/layout/BottomNav.tsx`, `src/components/composer/ContextActions.tsx`, `src/components/panels/DrawerSheet.tsx`, `src/App.tsx` (Cozy Planner mode-switched `Me · Bonds · Bag · Life · Town` shell, taped polaroid scene card, desk-calendar header w/ optional Night `Lamp-lit Desk` toggle; `Bonds`/`Life` can show clean placeholder cards for Stages 2–4; Phone icon stub optional/disabled until Stage 3)
   - Create test: `src/__tests__/solStage1.test.ts`
 - **Checklist:**
   - [ ] `src/types/lifeSim.ts` defines `TimeSlot`, `Season`, `Weather`, `ConditionTier`, `StructuredPronouns`, `LifeProfile`, `RelationshipState`, `LifeSimState`, and `PhoneState` types (only `lifeSim` clock/stats/resources initialized in Stage 1).
   - [ ] `lifeClock.ts`: 4-slot progression (`Morning 08:00 → Afternoon 13:00 → Evening 18:00 → Night 21:30 → Sleep`), weekday (`Mon–Sun`), configurable 14/28-day season, deterministic weather (`rngSeed + day`), Condition tiers (`Slump → Normal → Good → Peak`), late-night fatigue (`80/100` Energy next morning if strenuous at Night), `06:00` rollover sync with `clock.ts`.
-  - [ ] `lifeProfile.ts`: structured pronoun presets (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`, custom) + `{sub}/{obj}/{pos}/{ref}/{is_are}` formatter; pairing compatibility helper (`everyone_open` vs `custom_orientations` + `platonic_only` + `monogamous`/`polyamorous`).
+  - [ ] `lifeProfile.ts`: structured pronoun presets (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`, custom) + `{sub}/{obj}/{pos}/{ref}/{is_are}` formatter; numeric `age` field on `LifeProfile` (enabling `age >= 18` invariant checks when explicit mode is used in Stage 7); pairing compatibility helper (`everyone_open` vs `custom_orientations` + `platonic_only` + `monogamous`/`polyamorous`).
   - [ ] *Harborlight Town* starter template with 4 diverse adult NPCs (varied genders/pronouns/personalities) and 5 Life Stats (`Charm`, `Wit`, `Craft`, `Fitness`, `Empathy`).
-  - [ ] SoL UI shell hides `HP`/`MP`, `BattleStage`, `Hunt`/`Forage`/`Chest`, `Skill Tree`, weapon/armor slots, and RPG attributes.
+  - [ ] SoL UI shell uses Cozy Planner styling (scoped cream paper / optional Night lamp-lit desk tokens, desk-calendar header, 4-slot stamps, taped polaroid scene card) and hides `HP`/`MP`, `BattleStage`, `Hunt`/`Forage`/`Chest`, `Skill Tree`, weapon/armor slots, and RPG attributes.
+  - [ ] `lifeSim` config saves `speechLanguage` (`'english' | 'romaji_en'`), `longVowelStyle` (`'macron' | 'ou' | 'oh'`), `bondPace` (`'story' | 'balanced' | 'slow_burn'`, default `'balanced'`), and `contentMode` (`'standard' | 'explicit'`, default `'standard'`; explicit runtime/audit features land in Stage 7).
   - [ ] Free movement between town locations consumes 0 slots & 0 Energy.
 - **Explicitly OUT OF SCOPE for Stage 1:** Bond progression/Confession Gate UI, Gift Matrix, `Advise`, Phone modal/pings, Jobs/Rent execution, Stamp Card, Dates, Minigames, Memory Album, Event Flowchart, SoL LLM prompt/ops changes, *Aoi Hill Sharehouse* template.
 - **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (including new `solStage1.test.ts` checking 4-slot rollover, 14/28-day season wrap, weather determinism, pronoun formatter, pairing compatibility matrix, free travel, and unchanged RPG/narrative tests); `npm.cmd run build`. **STOP after Stage 1.**
@@ -139,10 +256,10 @@ export interface PhoneThread {
   - Edit minimally: `src/components/layout/PartyStrip.tsx` (or SoL Town Strip), `src/components/composer/ContextActions.tsx` (`Give Gift`, `Advise`), `src/components/panels/InventoryPanel.tsx` (SoL giftable/snack tags & restore use), `src/components/panels/WorldPanel.tsx` (live NPC presence + `✨ Synergy` pins per venue), `src/components/panels/DrawerSheet.tsx`, `src/App.tsx`
   - Create test: `src/__tests__/solStage2.test.ts`
 - **Checklist:**
-  - [ ] Single unified Bond track (`0–1000`, Tiers `0–5`); Confession & QPP unlock strictly at `Tier 3+` (respecting `everyone_open` / `custom_orientations` / `platonic_only`).
+  - [ ] Single unified Bond track (`0–1000`, Tiers `0–5`: `0 / 100 / 250 / 450 / 700 / 950`) with `READY!` milestone gate (overflow banked up to next threshold − 1), max 1 tier-up/NPC/in-game day, **≥1 hangout/date required before Tier 3** (stub hangout counter tracked for Stage 5A dates), **zero idle decay**, and `bondPace` multiplier (`×1.5 / ×1.0 / ×0.6`). Confession & QPP unlock strictly at `Tier 3+` (respecting `everyone_open` / `custom_orientations` / `platonic_only`).
   - [ ] Platonic path never penalizes ignoring Confession; Mono mode triggers Tension on 2nd romantic confession, Poly mode allows multiple partners cleanly.
   - [ ] Weekday/weekend 4-slot schedules move NPCs across *Harborlight Town*; `Town` map and strip reflect current slot live + show `✨ Synergy` badge for Tier 2+ friends.
-  - [ ] 5-tier Gift Matrix (`Loved +80`, `Liked +45`, `Neutral +20`, `Disliked -20`, `Hated -40`, `Birthday ×3`, daily 1-gift cap) auto-logs discovered tags on the sheet.
+  - [ ] 5-tier Gift Matrix (`Loved +80`, `Liked +45`, `Neutral +20`, `Disliked -20`, `Hated -40`, `Birthday ×3`, daily 1-gift cap) with **same-gift fatigue (`100% → 50% → 25%`)** auto-logs discovered tags on the sheet.
   - [ ] `Advise` daily 0-slot prompt (`+20` aligned / `+10` alternate, never harsh loss) with affection popup toast + haptic tap (`reduceMotion`-safe).
   - [ ] Toggleable `Show Vibe Hints` setting for SoL.
 - **Explicitly OUT OF SCOPE for Stage 2:** In-game Phone UI/pings, Jobs/Rent/Stamp Card, Festivals/Heart Event cutscenes/Flowchart, Dates/Minigames, Memory Album/CGs, SoL LLM ops.
@@ -196,25 +313,30 @@ export interface PhoneThread {
 
 ---
 
-### Stage 5A — Dates & Activity Minigames (MVP Trio)
-**Goal:** Ship interactive Hangouts/Dates (3-beat flow, in-person or Phone-scheduled, optional AI aftermath narration button) and the 3 core activity-matched mobile minigames with `Quick Resolve` fallback.
+### Stage 5A — Dates, `ScenePulse` Shared Reducer & Activity Minigames (MVP Trio)
+**Goal:** Ship interactive Hangouts/Dates (in-person or Phone-scheduled, optional AI aftermath narration button), the reusable **`ScenePulse` deterministic 4-bar reducer** (with pluggable `SceneProfile` literal directives for small local models like Gemma/Qwen), and the 3 core tactile mobile minigames with `Quick Resolve` fallback.
 
 - **Allowed files (create/edit):**
-  - Create: `src/engine/dates.ts` (invite acceptance logic with clear hints, standing-up Tension penalty, 3-beat session state, Vibe `0–100` → `Awkward/Nice/Great/Unforgettable` rewards, Anniversary milestone logging)
-  - Create: `src/components/life/DateModal.tsx` (3-beat overlay + optional `"Narrate Scene (AI)"` hook)
+  - Create: `src/engine/scenePulse.ts` (mode-agnostic deterministic 4-bar reducer: `progress / comfort / intensity / energy`, derived `phase` `0–4`, cue matching, anti-repetition diminishing returns `1.0 → 0.6 → 0.3`, pure `SceneProfile` adapter emitting literal `MUST` / `DO NOT` lines in `blk_volatile_tail` — zero vague mood words for small 7B–27B local models)
+  - Create: `src/data/sceneProfiles.ts` (initial profiles: `date`, `repair` / `Apology`, `confession_dtr`, `comfort_friend` — each with distinct literal UI bar labels, phase names, actions, and `MUST`/`DO NOT` directive builders)
+  - Create: `src/components/life/ScenePulseStrip.tsx` (compact collapsible 4-bar watercolor strip tucked beneath Cozy Planner header; optional `Hints` toggle + `Quick Resolve` + toggleable off for pure prose)
+  - Create: `src/engine/dates.ts` (invite acceptance logic with clear hints, standing-up Tension penalty, conflict check for multi-partner double-booking, Date runner backed by `scenePulse.ts`, `Awkward/Nice/Great/Unforgettable` rewards, Anniversary milestone logging)
+  - Create: `src/components/life/DateModal.tsx` (Date runner overlay + optional `"Narrate Scene (AI)"` hook)
   - Create: `src/components/life/minigames/OrderBuilder.tsx` (cafe/cooking jobs & cooking dates)
   - Create: `src/components/life/minigames/ShelfMatch.tsx` (bookstore/study/tutoring memory flip)
   - Create: `src/components/life/minigames/ConversationDeck.tsx` (hangouts/dates/interviews/apologies — *FE Three Houses* Tea Time style, discovers sheet tags!)
-  - Edit minimally: `src/engine/gameEngine.ts` (actions: `SOL_SCHEDULE_DATE`, `SOL_START_DATE`, `SOL_FINISH_DATE`, `SOL_CANCEL_DATE`, `SOL_APPLY_MINIGAME_RESULT`)
+  - Edit minimally: `src/engine/gameEngine.ts` (actions: `SOL_SCHEDULE_DATE`, `SOL_START_DATE`, `SOL_SCENE_BEAT`, `SOL_FINISH_DATE`, `SOL_CANCEL_DATE`, `SOL_APPLY_MINIGAME_RESULT`)
   - Edit minimally: `src/components/life/BondsPanel.tsx`, `src/components/life/LifePanel.tsx`, `src/components/composer/ContextActions.tsx` (`Hang Out / Date`), `src/App.tsx` (wire minigame launch into shifts/study/dates with `Quick Resolve` toggle)
   - Create test: `src/__tests__/solStage5a.test.ts`
 - **Checklist:**
-  - [ ] Standing up a scheduled date adds `Tension` + memory note; showing up grants Mood/Bond.
+  - [ ] `scenePulse.ts` decouples math from wording: `date`, `repair`, `confession_dtr`, and `comfort_friend` run on the same reducer with distinct literal UI labels and short `MUST` / `DO NOT` small-LLM directives (explicitly forbidding premature scene endings).
+  - [ ] Freeform text + Intent pill mode routes through the exact same deterministic reducer (text never hacks the gauges).
+  - [ ] Standing up a scheduled date adds `Tension` + memory note; showing up grants Mood/Bond; double-booking flags a calendar conflict.
   - [ ] `Order Builder`, `Shelf Match`, and `Conversation Deck` all fit 480px portrait, require zero audio, respect `reduceMotion`, and offer `Quick Resolve`.
   - [ ] `Conversation Deck` reveals at least one undiscovered NPC preference/hint on strong performance.
   - [ ] Optional `"Narrate Scene (AI)"` uses existing narrator pattern without forcing an API call for offline play.
-- **Explicitly OUT OF SCOPE for Stage 5A:** `Rhythm Ring Tap` minigame, Outfit style matching, Memory Album/CG Gallery, Tier 5 Keepsakes/Titles, SoL LLM ops.
-- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (`solStage5a.test.ts` covering invite logic, stood-up penalty, Vibe tier rewards, minigame scoring + `Quick Resolve` fairness); `npm.cmd run build`. **STOP after Stage 5A.**
+- **Explicitly OUT OF SCOPE for Stage 5A:** `Rhythm Ring Tap` minigame, Outfit style matching, Memory Album/CG Gallery, Tier 5 Keepsakes/Titles, SoL LLM ops, Stage 7 explicit `SceneProfile`.
+- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (`solStage5a.test.ts` covering `ScenePulse` cue matching, diminishing returns, small-LLM literal directive output, invite logic, stood-up penalty, Vibe tier rewards, minigame scoring + `Quick Resolve` fairness); `npm.cmd run build`. **STOP after Stage 5A.**
 
 ---
 
@@ -236,19 +358,61 @@ export interface PhoneThread {
 
 ---
 
-### Stage 6 — SoL Prompt Contract, Bounded LLM Ops, AI Phone Reply & *Aoi Hill Sharehouse*
-**Goal:** Elevate LLM RP harmony cleanly *after* the life sim is rock-solid, ship the second starter template, and add SoL support to AI World Builder.
+### Stage 6 — SoL Prompt Contract, Bounded LLM Ops, Transactional Turns, AI Phone Reply & *Aoi Hill Sharehouse*
+**Goal:** Elevate LLM RP harmony cleanly *after* the life sim is rock-solid, add transactional turn rollback + `Regenerate / Swipe / Edit / Continue` (benefiting both RPG and SoL), ship the second starter template, and add SoL support to AI World Builder.
 
 - **Allowed files (create/edit):**
-  - Edit: `src/engine/promptBuilder.ts` (dedicated SoL `blk_static_rules` BP1 contract, static `LifeProfile` XML in `blk_cast_xml` BP2, compact volatile `<life_state>` + pending Phone/date summary in `blk_volatile_tail` — zero RPG combat text)
-  - Edit: `src/types/llm.ts`, `src/engine/llmValidator.ts`, `src/engine/llmOpNormalizer.ts` (bounded SoL ops strictly gated to `slice_of_life`: `adjust_bond`, `adjust_life_stat`, `adjust_energy_mood`, `gift_item`, `log_relationship_milestone`, `propose_date`, `send_phone_ping`, `update_life_profile_discovery`)
+  - Edit: `src/engine/promptBuilder.ts` (dedicated SoL `blk_static_rules` BP1 contract including `speechLanguage` rules for `romaji_en`: 1 sentence per speech line in modified Hepburn romaji padded by English narration, no gloss / no JP script; static `LifeProfile` XML in `blk_cast_xml` BP2; compact volatile `<life_state>` with per-NPC bond tier/status/romaji register/boundary/tension line + `player_partners=[...]` & `model=monogamous|polyamorous` + pending Phone/date summary in `blk_volatile_tail` — zero RPG combat text)
+  - Edit: `src/types/llm.ts`, `src/engine/llmValidator.ts`, `src/engine/llmOpNormalizer.ts`, `src/components/FeedMessage.tsx` (add strictly optional `romaji?: string` on `LlmSegment` with English in `text`; 1-sentence split/warn validator & Hepburn long-vowel/punctuation normalizer with English-only fallback; Stacked sticky-note renderer in SoL feed; bounded SoL ops strictly gated to `slice_of_life`: `adjust_bond` clamped `[-5, +3]` / `+8` max per NPC per day, `adjust_life_stat`, `adjust_energy_mood`, `gift_item`, `log_relationship_milestone`, `propose_date`, `send_phone_ping`, `update_life_profile_discovery`)
+  - Edit: `src/store/useGameStore.ts`, `src/engine/gameEngine.ts`, `src/components/FeedMessage.tsx`, `src/components/composer/RpComposer.tsx` (transactional turn wrapper `snapshot → apply → rollback`, plus `Regenerate / Swipe` alternatives, `Edit` message, and `Continue` controls available in both RPG and SoL)
   - Edit: `src/components/life/PhoneModal.tsx`, `src/store/useGameStore.ts` (optional isolated free-text AI reply inside Phone thread — never polluting `StoryFeed` prefix!)
   - Edit: `src/data/solTemplates.ts` (add Template #2: **Aoi Hill Sharehouse** — campus/roommates, 4 diverse adult characters, schedules, jobs, errands, events, phone pings)
-  - Edit: `src/engine/worldBuilder.ts` (SoL mode JSON schema for generating neighborhoods, jobs, schedules, and inclusive casts)
+  - Edit: `src/engine/worldBuilder.ts` (SoL mode JSON schema for generating neighborhoods, jobs, schedules, and inclusive casts with `age >= 18`)
   - Create test: `src/__tests__/solStage6.test.ts`
 - **Checklist:**
   - [ ] Static cache prefixes (`blk_static_rules`, `blk_cast_xml`) remain byte-identical across SoL turns; volatile life state stays exclusively in `blk_volatile_tail`.
+  - [ ] In `romaji_en` worlds, `LlmSegment.romaji` renders in Stacked layout above italic English `text`; multi-sentence speech splits cleanly when counts match or emits a non-destructive warning; missing `romaji` falls back cleanly to English; no gloss/JP script emitted.
+  - [ ] Transactional turn wrapper commits only on success and rolls back cleanly with zero state diff; `Regenerate / Swipe`, `Edit`, and `Continue` work in both RPG and SoL without corrupting cache prefixes.
   - [ ] Every new SoL op is clamped deterministically, blocked in `'rpg'` mode, and preserves existing `narrativeIntegration.test.ts` behavior.
   - [ ] Free-text Phone AI reply runs in isolation without breaking main-RP prompt cache.
-  - [ ] *Aoi Hill Sharehouse* passes all template integrity checks (unique IDs, valid schedules, valid gift tags, inclusive pronoun formatting).
-- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (full suite green including prompt-cache prefix hash checks, RPG isolation, and `narrativeIntegration.test.ts`); `npm.cmd run build`. **STOP after Stage 6 (ready for Android APK build & `v0.4.0` release review).**
+  - [ ] *Aoi Hill Sharehouse* passes all template integrity checks (unique IDs, valid schedules, valid gift tags, inclusive pronoun formatting, adult ages).
+- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (full suite green including prompt-cache prefix hash checks, transactional rollback tests, RPG isolation, and `narrativeIntegration.test.ts`); `npm.cmd run build`. **STOP after Stage 6 (ready for `v0.4.0` Cozy Life Sim APK review before Stage 7).**
+
+---
+
+### Stage 7 — Opt-In Explicit Mode Layer (Runtime-Only, Deterministic Gate & Audit)
+**Goal:** Add the opt-in adult romance / intimacy layer strictly gated to `slice_of_life` worlds where `contentMode === 'explicit'` and `age >= 18` holds for every character. Explicit prose is generated strictly at runtime by the user's LLM and is **never** committed to the repo, templates, tests, or docs. Zero effect on `'rpg'` or `'standard'` SoL worlds.
+
+- **Allowed files (create/edit):**
+  - Create: `src/engine/intimacyGate.ts` (pure derived `canBeIntimate(npc, state)` computed from **pre-turn snapshot** — never stored, never op-writable; blocks `sys_*` reserved flag namespace; checks `contentMode === 'explicit'`, `age >= 18`, pairing compat, `bondTier >= 3`, `status !== 'tense'`, `status !== 'platonic'`, and `monogamyClear`)
+  - Create: `src/engine/outputAudit.ts` (pre-persist audit: required `heat` `0–3` envelope tag + narrow lexicon tripwire scanning **both** narration and English `speech.text` + isolated prose-only classifier hook with zero player text + atomic rollback via Stage 6 transactional wrapper → 1 corrective regenerate note in `blk_volatile_tail` → deterministic in-character deflection fallback)
+  - Edit minimally: `src/data/sceneProfiles.ts` (add dedicated literal `SceneProfile` for Stage 7 wired into `scenePulse.ts` — unambiguous terminology for small local models like Gemma/Qwen, never reusing softened date euphemisms)
+  - Edit minimally: `src/types/lifeSim.ts` (`activeScene { partnerIds[], venue, stage, beatCount, pacing }` supporting multi-partner/poly runs, `scene_state` continuity scratchpad surviving compaction, `lastTags[]` anti-repetition list)
+  - Edit minimally: `src/engine/promptBuilder.ts`, `src/engine/llmValidator.ts`, `src/engine/worldBuilder.ts` (BP1 static agency/anti-meta rules for explicit mode; BP2 static character preference tags as flavor never gate; volatile `<intimacy_lock>` tag + XML-escaped isolated player block; op gate dropping `begin_scene` / `escalate_intimacy` when locked and triggering audit; `age >= 18` validation on world/character creation when `contentMode === 'explicit'`)
+  - Edit minimally: `src/components/composer/RpComposer.tsx`, `src/components/life/ScenePulseStrip.tsx` (optional beat length `Short / Standard / Long`, pacing `Slow burn / Natural / Direct`, +1 rung/turn pacing guard, optional player-initiated skip, optional darker candle/ember ambience strip — no extra nav tab or separate app)
+  - Create test: `src/__tests__/solStage7.test.ts` (uses abstract/non-explicit placeholder fixtures only)
+- **Checklist:**
+  - [ ] `contentMode === 'standard'` and `'rpg'` worlds completely skip Stage 7 rules, tags, and audit paths.
+  - [ ] Derived `canBeIntimate` enforces `age >= 18`, `bondTier >= 3`, pairing compat, `status !== 'tense'`, `status !== 'platonic'`, and `monogamyClear` from the pre-turn snapshot (same-turn threshold crossing cannot escalate).
+  - [ ] `set_flag('sys_...')` rejected; dropped `begin_scene` / `escalate_intimacy` ops below Tier 3 trigger audit rollback; player text XML-escaped in its own isolated block.
+  - [ ] Output audit scans **both** narration prose and English `speech.text` (for `romaji_en` worlds) using narrow tripwire + isolated prose-only classifier; failed audit rolls back cleanly with zero state diff (nothing enters `StoryFeed`, BP3, memory, phone, or save), retries once with a volatile corrective note, and falls back deterministically if retry fails.
+  - [ ] `activeScene.partnerIds[]` supports `Polyamorous` / multi-partner scenes cleanly without partner amnesia or accidental infidelity triggers.
+  - [ ] Tests cover forged XML/OOC injection, `sys_*` rejection, `adjust_bond` clamping, rollback zero-diff, `romaji_en` audit scanning, `status === 'tense'` / `'platonic'` / `monogamy` blocks, and clean Tier 3+ pass-through.
+- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test`; `npm.cmd run build`. **STOP after Stage 7 (ready for Android APK build & release review).**
+
+---
+
+## Multi-Partner / Harem Run Behavior (`Polyamorous` Mode)
+- Enabled cleanly by setting **Relationship Model = `Polyamorous`** at World Creation (with `Everyone Open` or matching custom orientations). No jealousy or `Tension` penalty from dating multiple partners (optional light rivalry/teasing stays flavor-only).
+- **Time is the real constraint:** 4 slots/day + weekly rent shifts means juggling 3–4 Tier 3+ partners naturally drives Phone & Calendar planning (double-booking triggers a conflict badge with `Reschedule` / `Invite Both` options; standing someone up still triggers `Tension`).
+- **Group scenes & stacked Synergy:** Co-located partners on the 4-slot schedule stack `✨ Synergy` bonuses and feed straight into `activeScene.partnerIds[]` for group hangouts/dates.
+- **Cache-safe awareness:** `<life_state>` injects one compact line per **present** partner plus `player_partners=[...] | model=polyamorous` so partners recognize each other without cheating false alarms or BP1/BP2 cache churn.
+- **Non-exclusive endings & Phone cap:** Every partner's Tier 5 Keepsake, Title, Anniversary, and Memory Album CG can be earned in the same save (plus an optional multi-partner Epilogue slot); Phone's `≤2` NPC pings/day cap still rotates fairly to prevent spam.
+- **Recommended pace:** `Balanced (×1.0)` spreads 4 partners across ~Weeks 2–4; pick `Story (×1.5)` for a brisker multi-partner run.
+
+---
+
+## Design Decisions History (Archived Notes)
+- Earlier ERP planning inputs were promoted into **Stage 7** above. Remaining deferred details: exact isolated classifier backend/model choice (handled by project owner at deployment) and whether `adjust_bond` should offer an optional strict `"deterministic-only positive bond"` toggle on top of the locked `[-5, +3]` / `+8` daily cap.
+- Local save editing remains out of scope (self-hosted single-player app).
+- No separate intimacy minigame is required as core loop — `ScenePulse` stays optional with `Quick Resolve`. Fade-to-black is never a forced default (player-initiated skip only).
