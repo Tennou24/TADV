@@ -114,8 +114,10 @@ describe('Universal LLM op normalizer & resilient runtime lookups', () => {
       expect(startOp.enemies?.[1].count).toBe(8); // clamped from 15
     }
 
+    // Start encounter hands off to BattleStage; mid-battle LLM combat ops (like end_combat) are skipped so battles are strictly played.
     state = dispatchGameAction(state, { type: 'APPLY_LLM_TURN', envelope: env.envelope }, RULESET, pack);
-    expect(state.combat?.active).toBeFalsy();
+    expect(state.combat?.active).toBe(true);
+    expect(state.feed[state.feed.length - 1]?.text ?? '').toBeDefined();
   });
 
   it('normalizes journal, clocks, items, shops, NPCs, companions, status, world, rest, XP, codex, and roll_request', () => {

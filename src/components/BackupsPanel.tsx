@@ -248,25 +248,33 @@ export function BackupsPanel({
         <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-300">
           Manual God Mode (Quick Fixes)
         </div>
+        {state.combat?.active && (
+          <div className="text-[10px] text-rose-300/80">
+            Disabled while combat is active.
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-1.5 text-[11px]">
           <button
             type="button"
+            disabled={Boolean(state.combat?.active)}
             onClick={() => dispatch({ type: 'GOD_MODE_PATCH', goldDelta: 100 })}
-            className="rounded-lg border border-amber-500/40 bg-amber-500/15 py-1.5 font-semibold text-amber-200"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/15 py-1.5 font-semibold text-amber-200 disabled:opacity-40"
           >
             +100g
           </button>
           <button
             type="button"
+            disabled={Boolean(state.combat?.active)}
             onClick={() => dispatch({ type: 'GOD_MODE_PATCH', healPartyFull: true })}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 py-1.5 font-semibold text-emerald-200"
+            className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 py-1.5 font-semibold text-emerald-200 disabled:opacity-40"
           >
             Full Heal/MP
           </button>
           <button
             type="button"
+            disabled={Boolean(state.combat?.active)}
             onClick={() => dispatch({ type: 'GOD_MODE_PATCH', advanceHours: 6 })}
-            className="rounded-lg border border-sky-500/40 bg-sky-500/15 py-1.5 font-semibold text-sky-200"
+            className="rounded-lg border border-sky-500/40 bg-sky-500/15 py-1.5 font-semibold text-sky-200 disabled:opacity-40"
           >
             +6 Hours
           </button>

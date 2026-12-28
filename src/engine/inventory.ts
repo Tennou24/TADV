@@ -180,7 +180,7 @@ export function rollLootTable(seed: number, table: LootTable): LootRollResult {
   for (const entry of table.entries) {
     const chanceStep = nextRandom(currentSeed);
     currentSeed = chanceStep.seed;
-    if (chanceStep.value <= entry.dropChance) {
+    if (entry.dropChance > 0 && chanceStep.value < entry.dropChance) {
       const qtyStep = randomInt(currentSeed, entry.minQty, entry.maxQty);
       currentSeed = qtyStep.seed;
       const existing = items.find((i) => i.itemId === entry.itemId);

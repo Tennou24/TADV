@@ -633,6 +633,21 @@ export function addEnemiesToEncounter(
     nextThreat[enemy.id] = row;
   }
 
+  const currentTurnOwnerId = state.combat.turnOrder[state.combat.activeIndex]?.entityId ?? null;
+  const getEntityDex = (entityId: string): number => {
+    const ent = nextEnemies[entityId] ?? state.entities[entityId];
+    return ent?.baseAttributes.dex ?? 10;
+  };
+  nextTurnOrder.sort(
+    (a, b) =>
+      b.initiative - a.initiative ||
+      getEntityDex(b.entityId) - getEntityDex(a.entityId) ||
+      a.entityId.localeCompare(b.entityId),
+  );
+  const nextActiveIndex = currentTurnOwnerId
+    ? Math.max(0, nextTurnOrder.findIndex((s) => s.entityId === currentTurnOwnerId))
+    : state.combat.activeIndex;
+
   let next: GameStateSnapshot = {
     ...state,
     rngSeed: seed,
@@ -641,6 +656,7 @@ export function addEnemiesToEncounter(
       enemies: nextEnemies,
       battleSkills: { ...(state.combat.battleSkills ?? {}), ...built.battleSkills },
       turnOrder: nextTurnOrder,
+      activeIndex: nextActiveIndex,
       threat: nextThreat,
     },
   };
@@ -678,16 +694,15 @@ export function endCombatEarly(
   const prevCombat = state.combat;
   const nextEntities = { ...state.entities };
 
-  // Non-lethal yield or truce recovers downed allies at 1 HP
+  // Non-lethal yield or truce recovers downed (not dead!) allies at 1 HP
   if (outcome === 'yielded' || outcome === 'parley') {
     for (const id of state.partyIds) {
       const ent = nextEntities[id];
-      if (!ent) continue;
-      if (ent.downed || ent.pools.hp <= 0) {
+      if (!ent || ent.dead) continue;
+      if (ent.downed) {
         nextEntities[id] = {
           ...ent,
           downed: false,
-          dead: false,
           deathSaves: { successes: 0, failures: 0 },
           statuses: ent.statuses.filter((s) => s.key !== 'downed'),
           pools: { ...ent.pools, hp: Math.max(1, ent.pools.hp) },
@@ -778,6 +793,8 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
           nextBounties = lootHook.bounties;
           questMessages.push(...lootHook.updates);
         }
+      } else if (enemy.goldReward && enemy.goldReward > 0) {
+        totalGold += enemy.goldReward;
       }
     } else if (enemy.goldReward && enemy.goldReward > 0) {
       totalGold += enemy.goldReward;
@@ -1070,7 +1087,12 @@ export function resolveBasicAttackWithRoll(
 ): GameStateSnapshot {
   const actor = getCombatant(state, actorId);
   const target = getCombatant(state, targetId);
-  if (!actor || !target || target.dead || !state.combat) return state;
+  if (!actor || !target || actor.dead || actor.downed || target.dead || !state.combat?.active) return state;
+  if (Boolean(actor.isEnemy) === Boolean(target.isEnemy)) return state;
+  const actorSlot = getSlot(state.combat, actor.id);
+  const targetSlot = getSlot(state.combat, target.id);
+  if (!actorSlot || !targetSlot) return state;
+  if (!canReachBand(weaponRange, actorSlot.band, targetSlot.band)) return state;
 
   const hitBonus = actor.derived.hit_bonus ?? 0;
   const formula = formatD20Formula(hitBonus);
@@ -1158,7 +1180,27 @@ export function resolveSkillWithRoll(
 ): GameStateSnapshot {
   const actor = getCombatant(state, actorId);
   const skill = getSkillDef(pack, skillId, state.combat, actor);
-  if (!actor || !skill) return state;
+  if (!actor || !skill || actor.dead || actor.downed) return state;
+
+  const inCombat = Boolean(state.combat?.active);
+  if (inCombat) {
+    if (!getSlot(state.combat!, actor.id)) return state;
+  } else if (!state.partyIds.includes(actor.id)) {
+    return state;
+  }
+
+  const ownsSkill =
+    Boolean(actor.isEnemy) ||
+    actor.skillIds.includes(skill.id) ||
+    Boolean(actor.equippedSkillIds?.includes(skill.id)) ||
+    Boolean(state.combat?.battleSkills?.[skill.id]);
+  if (!ownsSkill) {
+    return appendFeed(state, 'warning', `${actor.name} does not know ${skill.name}!`);
+  }
+
+  if ((actor.cooldowns[skill.id] ?? 0) > 0) {
+    return appendFeed(state, 'warning', `${skill.name} is on cooldown (${actor.cooldowns[skill.id]}t).`);
+  }
 
   if (skill.mpCost > 0 && isEntitySilenced(actor, ruleset)) {
     return appendFeed(state, 'warning', `${actor.name} is Silenced and cannot use ${skill.name}!`);
@@ -1168,12 +1210,33 @@ export function resolveSkillWithRoll(
     return appendFeed(state, 'warning', `${actor.name} lacks MP for ${skill.name}.`);
   }
 
-  // Validate single_ally team membership BEFORE paying MP/CD
+  // Validate targets BEFORE paying MP/CD
   if (skill.targetType === 'single_ally') {
     const candidate = getCombatant(state, targetId);
-    if (!candidate || candidate.dead || Boolean(candidate.isEnemy) !== Boolean(actor.isEnemy)) {
+    const validPresence = inCombat ? Boolean(candidate && getSlot(state.combat!, candidate.id)) : Boolean(candidate && state.partyIds.includes(candidate.id));
+    if (!candidate || !validPresence || candidate.dead || Boolean(candidate.isEnemy) !== Boolean(actor.isEnemy)) {
       return appendFeed(state, 'warning', `${skill.name} can only target an ally!`);
     }
+  } else if (skill.targetType === 'single_enemy') {
+    if (!inCombat || !state.combat) return state;
+    const candidate = getCombatant(state, targetId);
+    const actorSlot = getSlot(state.combat, actor.id);
+    const targetSlot = candidate ? getSlot(state.combat, candidate.id) : undefined;
+    if (!candidate || !actorSlot || !targetSlot || candidate.dead || Boolean(candidate.isEnemy) === Boolean(actor.isEnemy)) {
+      return appendFeed(state, 'warning', `${skill.name} requires a valid enemy target.`);
+    }
+    if (!canReachBand(skill.range, actorSlot.band, targetSlot.band)) {
+      return appendFeed(state, 'warning', `${candidate.name} is out of ${skill.range} range!`);
+    }
+  } else if (skill.targetType === 'all_enemies') {
+    if (!inCombat || !state.combat) return state;
+    const hasLiving = actor.isEnemy
+      ? state.partyIds.some((id) => {
+          const e = state.entities[id];
+          return Boolean(e && !e.dead && !e.downed);
+        })
+      : Object.values(state.combat.enemies).some((e) => !e.dead);
+    if (!hasLiving) return state;
   }
 
   // Pay MP and set cooldown immediately (respecting passive cooldownReduction, min 1)
@@ -1539,6 +1602,7 @@ export function resolveDeathSave(
   if (failures >= ruleset.diceRules.deathSaveFailuresNeeded) {
     dead = true;
     downed = false;
+    statuses = statuses.filter((s) => s.key !== 'downed');
     note = `${actor.name} has perished!`;
   } else if (successes >= ruleset.diceRules.deathSaveSuccessesNeeded) {
     successes = ruleset.diceRules.deathSaveSuccessesNeeded;
@@ -1822,13 +1886,26 @@ export function useConsumableItem(
   if (!item?.consumableEffect || !user || !target) {
     return appendFeed(state, 'warning', 'Cannot use that item right now.');
   }
+  if (user.dead || user.downed || user.isEnemy) {
+    return appendFeed(state, 'warning', `${user.name} cannot use items right now.`);
+  }
+  if (target.isEnemy) {
+    return appendFeed(state, 'warning', `${item.name} can only be used on party members.`);
+  }
 
   const inCombat = Boolean(state.combat?.active);
+  if (inCombat && (!state.partyIds.includes(user.id) || !state.partyIds.includes(target.id))) {
+    return appendFeed(state, 'warning', `${item.name} can only target active party members.`);
+  }
   if (inCombat && !item.consumableEffect.usableInCombat) {
     return appendFeed(state, 'warning', `${item.name} can only be used outside combat.`);
   }
   if (!inCombat && !item.consumableEffect.usableOutOfCombat) {
     return appendFeed(state, 'warning', `${item.name} can only be used during combat.`);
+  }
+  const eff = item.consumableEffect;
+  if (!eff.partyHealHp && !eff.guaranteedFlee && target.dead) {
+    return appendFeed(state, 'warning', `${target.name} has already fallen — ${item.name} has no effect.`);
   }
 
   const removed = removeItemFromInventory(state.inventory, itemId, 1);
@@ -1837,7 +1914,6 @@ export function useConsumableItem(
   }
 
   let next: GameStateSnapshot = { ...state, inventory: removed.inventory };
-  const eff = item.consumableEffect;
   const pills: string[] = [`-1 ${item.name}`];
 
   if (eff.partyHealHp && !inCombat) {
@@ -1949,8 +2025,23 @@ export function executeBoundedAdHocAction(
   const clampedNotes: string[] = [];
   const actor = getCombatant(state, actorId);
   const target = getCombatant(state, targetId);
-  if (!actor || !target || !state.combat) {
+  if (!actor || !target || !state.combat?.active) {
     return { state, clampedNotes: ['No active target'] };
+  }
+  if (actor.dead || actor.downed) {
+    return { state, clampedNotes: [`${actor.name} cannot act while fallen`] };
+  }
+  if (target.dead) {
+    return { state, clampedNotes: [`${target.name} is already defeated`] };
+  }
+  if (!getSlot(state.combat, actor.id) || !getSlot(state.combat, target.id)) {
+    return { state, clampedNotes: ['Actor and target must be in the active encounter'] };
+  }
+  if (actor.isEnemy) {
+    return { state, clampedNotes: ['Only party members can perform ad-hoc actions'] };
+  }
+  if (Boolean(actor.isEnemy) === Boolean(target.isEnemy)) {
+    return { state, clampedNotes: ['Ad-hoc damage must target the opposing team'] };
   }
 
   const maxDmg = Math.max(1, actor.level * ruleset.safetyBounds.maxAdHocDamagePerLevel);
@@ -1959,28 +2050,45 @@ export function executeBoundedAdHocAction(
     clampedNotes.push(`Damage clamped from ${requestedDamage} to ${safeDmg} (max ${maxDmg})`);
   }
 
+  const validStatusDef = statusKey
+    ? ruleset.statusEffects.find((s) => s.key === statusKey)
+    : undefined;
+  if (statusKey && !validStatusDef) {
+    clampedNotes.push(`Unknown status "${statusKey}" ignored`);
+  }
+
   let next = state;
-  if (safeDmg > 0) {
-    const newHp = Math.max(0, target.pools.hp - safeDmg);
-    const dead = Boolean(target.isEnemy && newHp <= 0);
-    const downed = !target.isEnemy && newHp <= 0;
-    let updated: Entity = {
-      ...target,
-      pools: { ...target.pools, hp: newHp },
-      dead: target.dead || dead,
-      downed: target.downed || downed,
-    };
-    if (statusKey) {
+  if (safeDmg > 0 || validStatusDef) {
+    let updated: Entity = target;
+    if (safeDmg > 0) {
+      const newHp = Math.max(0, target.pools.hp - safeDmg);
+      const dead = Boolean(target.isEnemy && newHp <= 0);
+      const downed = !target.isEnemy && newHp <= 0;
+      updated = {
+        ...updated,
+        pools: { ...updated.pools, hp: newHp },
+        dead: updated.dead || dead,
+        downed: updated.downed || downed,
+      };
+      if (downed && !target.downed) {
+        updated = applyStatusEffect(updated, 'downed', 99, actor.id, ruleset, pack).entity;
+      }
+    }
+    if (validStatusDef && !updated.dead) {
       const maxDur = ruleset.safetyBounds.maxAdHocStatusDuration;
       const safeDur = Math.min(Math.max(1, Math.round(statusDuration ?? 2)), maxDur);
       if (statusDuration !== undefined && safeDur !== statusDuration) {
         clampedNotes.push(`Status duration clamped from ${statusDuration} to ${safeDur}`);
       }
-      updated = applyStatusEffect(updated, statusKey, safeDur, actor.id, ruleset, pack).entity;
+      updated = applyStatusEffect(updated, validStatusDef.key, safeDur, actor.id, ruleset, pack).entity;
     }
     next = setCombatant(next, updated);
-    next = appendFeed(next, 'combat', `${actor.name}: ${description} (-${safeDmg} HP to ${target.name}).`, {
-      pills: [`-${safeDmg} HP`, ...(clampedNotes.length ? ['Clamped'] : [])],
+    const effectText =
+      safeDmg > 0
+        ? `-${safeDmg} HP${validStatusDef ? `, +${validStatusDef.label}` : ''}`
+        : `+${validStatusDef!.label}`;
+    next = appendFeed(next, 'combat', `${actor.name}: ${description} (${effectText} to ${target.name}).`, {
+      pills: [effectText, ...(clampedNotes.length ? ['Clamped'] : [])],
     });
   }
   return { state: next, clampedNotes };
@@ -2433,7 +2541,7 @@ export function requestPlayerRollOrExecute(
     return executePendingRollPurpose(
       state,
       { ...rest, id: `auto_${state.nextIdCounter}`, critThreshold, optionalModifiers },
-      'normal',
+      rest.advantageMode,
       autoExtras,
       ruleset,
       pack,

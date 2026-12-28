@@ -559,11 +559,14 @@ export function applyValidatedEnvelopeExtras(
   let next = state;
   const warnings: string[] = [...envelope.warnings];
   const appliedNotes: string[] = [];
-  const node = findWorldNode(pack, next, next.currentNodeId);
-  const presentIds = new Set([
-    ...next.partyIds,
-    ...(node?.ambientNpcs.map((a) => a.id) ?? []),
-  ]);
+
+  const getPresentIds = (st: GameStateSnapshot): Set<string> => {
+    const curNode = findWorldNode(pack, st, st.currentNodeId);
+    return new Set([
+      ...st.partyIds,
+      ...(curNode?.ambientNpcs.map((a) => a.id) ?? []),
+    ]);
+  };
 
   // Keep livePack synced as dynamic items are created during this turn
   const mergePack = (st: GameStateSnapshot): WorldPack => {
@@ -586,6 +589,7 @@ export function applyValidatedEnvelopeExtras(
     return curNode?.ambientNpcs.find((a) => a.id === idOrName || a.name.toLowerCase() === lower);
   };
   const resolveEntityOrAmbient = (st: GameStateSnapshot, idOrName: string) => {
+    const presentIds = getPresentIds(st);
     const lower = idOrName.trim().toLowerCase();
     const ent =
       st.entities[idOrName] ??
@@ -597,24 +601,50 @@ export function applyValidatedEnvelopeExtras(
     if (amb) return { kind: 'ambient' as const, ambient: amb };
     return null;
   };
-  const resolveEntityByIdOrName = (st: GameStateSnapshot, idOrName: string): Entity | undefined => {
-    const direct = getCombatant(st, idOrName) ?? st.entities[idOrName];
-    if (direct) return direct;
+  const resolvePresentLivingEntity = (st: GameStateSnapshot, idOrName: string): Entity | undefined => {
+    const presentIds = getPresentIds(st);
+    const direct = st.entities[idOrName];
+    if (direct && presentIds.has(direct.id) && !direct.isEnemy && !direct.dead) return direct;
     const lower = idOrName.trim().toLowerCase();
     if (!lower) return undefined;
     if (lower === 'player' || lower === 'protagonist' || lower === 'self') {
-      return st.partyIds.map((id) => st.entities[id]).find((e) => e?.isPlayer);
+      const player = st.partyIds.map((id) => st.entities[id]).find((e) => e?.isPlayer);
+      return player && !player.dead ? player : undefined;
     }
-    const byEntName = Object.values(st.entities).find((e) => e.name.toLowerCase() === lower);
-    if (byEntName) return byEntName;
-    if (st.combat?.active) {
-      return Object.values(st.combat.enemies).find((e) => e.name.toLowerCase() === lower);
-    }
-    return undefined;
+    return Object.values(st.entities).find(
+      (e) => !e.isEnemy && !e.dead && presentIds.has(e.id) && e.name.toLowerCase() === lower,
+    );
   };
 
   // Apply non-dispatch entity/memory/affinity/ad-hoc/discovery/world/economy/cast ops directly here
+  const COMBAT_BLOCKED_EXTRA_OPS = new Set([
+    'discover_location',
+    'adjust_hp',
+    'adjust_mp',
+    'start_story_arc',
+    'advance_story_arc',
+    'create_contract',
+    'progress_contract',
+    'complete_contract',
+    'grant_item',
+    'remove_item',
+    'adjust_currency',
+    'equip_item',
+    'register_shop',
+    'spawn_npc',
+    'recruit_companion',
+    'leave_party',
+    'apply_status',
+    'clear_status',
+    'advance_time',
+    'rest',
+    'grant_xp',
+  ]);
   for (const op of envelope.engine_ops) {
+    if (next.combat?.active && COMBAT_BLOCKED_EXTRA_OPS.has(op.op)) {
+      warnings.push(`Skipped ${op.op} (blocked during active combat)`);
+      continue;
+    }
     if (op.op === 'discover_location') {
       const livePack = mergePack(next);
       const res = applyDiscoverLocation(next, livePack, {
@@ -644,12 +674,17 @@ export function applyValidatedEnvelopeExtras(
       if (res.warning) warnings.push(res.warning);
       if (res.entered || res.exitAdded) appliedNotes.push(res.note);
     } else if (op.op === 'ad_hoc_action') {
-      const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
-      const actorId = op.actorId && getCombatant(next, op.actorId) ? op.actorId : player?.id;
-      if (!actorId || !next.combat?.active) {
-        warnings.push('Skipped ad_hoc_action (not in active combat)');
+      if ((next.gameMode ?? 'rpg') !== 'rpg' || !next.combat?.active) {
+        warnings.push('Skipped ad_hoc_action (battles are played directly inside BattleStage)');
         continue;
       }
+      const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
+      const actorId = op.actorId && getCombatant(next, op.actorId) ? op.actorId : player?.id;
+      if (!actorId) {
+        warnings.push('Skipped ad_hoc_action (no active player)');
+        continue;
+      }
+      const prevFeedLen = next.feed.length;
       const res = executeBoundedAdHocAction(
         next,
         actorId,
@@ -663,7 +698,9 @@ export function applyValidatedEnvelopeExtras(
       );
       next = res.state;
       warnings.push(...res.clampedNotes);
-      appliedNotes.push(`ad_hoc:${op.description}`);
+      if (next.feed.length > prevFeedLen) {
+        appliedNotes.push(`ad_hoc:${op.description}`);
+      }
     } else if (op.op === 'grant_affinity') {
       const resolved = resolveEntityOrAmbient(next, op.entityId);
       if (!resolved) {
@@ -730,9 +767,9 @@ export function applyValidatedEnvelopeExtras(
         appliedNotes.push(`Memory logged for ${amb.name}`);
       }
     } else if (op.op === 'adjust_hp' || op.op === 'adjust_mp') {
-      const ent = resolveEntityByIdOrName(next, op.entityId);
+      const ent = resolvePresentLivingEntity(next, op.entityId);
       if (!ent) {
-        warnings.push(`Skipped ${op.op} (unknown entity "${op.entityId}")`);
+        warnings.push(`Skipped ${op.op} (missing, absent, or dead entity "${op.entityId}")`);
         continue;
       }
       const poolKey = op.op === 'adjust_hp' ? 'hp' : 'mp';
@@ -740,11 +777,22 @@ export function applyValidatedEnvelopeExtras(
       const cap = Math.max(5, Math.round(maxVal * 0.5));
       const clampedDelta = Math.max(-cap, Math.min(cap, Math.round(op.delta)));
       const nextVal = Math.max(0, Math.min(maxVal, ent.pools[poolKey] + clampedDelta));
-      const updated: Entity = {
+      const becomingDowned = poolKey === 'hp' && nextVal <= 0 && !ent.downed;
+      const recoveringFromDowned = poolKey === 'hp' && nextVal > 0 && ent.downed;
+      let updated: Entity = {
         ...ent,
         pools: { ...ent.pools, [poolKey]: nextVal },
-        downed: poolKey === 'hp' && nextVal <= 0 ? true : poolKey === 'hp' && nextVal > 0 ? false : ent.downed,
+        downed: poolKey === 'hp' && nextVal <= 0 ? true : recoveringFromDowned ? false : ent.downed,
       };
+      if (becomingDowned) {
+        updated = applyStatusEffect(updated, 'downed', 99, 'narrative', ruleset, mergePack(next)).entity;
+      } else if (recoveringFromDowned) {
+        updated = {
+          ...updated,
+          deathSaves: { successes: 0, failures: 0 },
+          statuses: updated.statuses.filter((s) => s.key !== 'downed'),
+        };
+      }
       next = { ...next, entities: { ...next.entities, [ent.id]: updated } };
       appliedNotes.push(`${ent.name} ${clampedDelta >= 0 ? `+${clampedDelta}` : clampedDelta} ${poolKey.toUpperCase()}`);
     } else if (op.op === 'start_story_arc') {
@@ -928,18 +976,28 @@ export function applyValidatedEnvelopeExtras(
         warnings.push(`Skipped complete_contract (no matching contract)`);
         continue;
       }
+      const curNode = findWorldNode(pack, next, next.currentNodeId);
+      const canTurnInHere =
+        quest.turnInMode === 'anywhere' ||
+        (quest.turnInMode === 'giver_node' && quest.giverNodeId === next.currentNodeId) ||
+        (!quest.giverNodeId && Boolean(curNode?.hasBountyBoard));
+      if (!canTurnInHere) {
+        warnings.push(`Skipped complete_contract ("${quest.title}" must be turned in at ${quest.giverName || 'its turn-in location'})`);
+        continue;
+      }
       const nextBounties = next.bounties.map((q) =>
         q.id === quest.id ? { ...q, progress: q.requiredCount, status: 'turned_in' as const } : q,
       );
       const nextEntities = { ...next.entities };
       const lvlMsgs: string[] = [];
+      const livePack = mergePack(next);
       for (const id of next.partyIds) {
         const ent = nextEntities[id];
-        if (!ent) continue;
-        const g = grantXp(ent, quest.rewardXp, ruleset, pack);
+        if (!ent || ent.dead) continue;
+        const g = grantXp(ent, quest.rewardXp, ruleset, livePack);
         const progressed =
           g.leveledUp && !g.entity.isPlayer && (g.entity.buildMode ?? 'auto') === 'auto'
-            ? autoInvestSkillPoints(g.entity, ruleset, pack)
+            ? autoInvestSkillPoints(g.entity, ruleset, livePack)
             : g.entity;
         nextEntities[id] = progressed;
         if (g.leveledUp) lvlMsgs.push(`${progressed.name} reached Lv ${progressed.level}!`);
@@ -1002,6 +1060,10 @@ export function applyValidatedEnvelopeExtras(
         continue;
       }
       const target = clocks[idx];
+      if (target.completed) {
+        warnings.push(`Skipped tick_clock (clock "${target.label}" is already completed)`);
+        continue;
+      }
       const delta = Math.max(-2, Math.min(3, Math.round(op.delta ?? 1)));
       const filled = Math.max(0, Math.min(target.segments, target.filled + delta));
       const nowDone = filled >= target.segments;
@@ -1091,9 +1153,9 @@ export function applyValidatedEnvelopeExtras(
     } else if (op.op === 'equip_item') {
       const livePack = mergePack(next);
       const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
-      const ent = op.entityId ? resolveEntityByIdOrName(next, op.entityId) : player;
-      if (!ent) {
-        warnings.push('Skipped equip_item (entity not found)');
+      const ent = op.entityId ? resolvePresentLivingEntity(next, op.entityId) : player;
+      if (!ent || !next.partyIds.includes(ent.id)) {
+        warnings.push('Skipped equip_item (party member not found)');
         continue;
       }
       const normName = op.name?.trim().toLowerCase();
@@ -1136,6 +1198,11 @@ export function applyValidatedEnvelopeExtras(
           const slug = spec.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || 'item';
           const newId = spec.itemId?.trim() || `dyn_item_${slug}_${counter++}`;
           const itemType = spec.type ?? (spec.slot ? 'trinket' : 'consumable');
+          const clampedMods: Record<string, number> | undefined = spec.statModifiers
+            ? Object.fromEntries(
+                Object.entries(spec.statModifiers).map(([k, v]) => [k, Math.max(-5, Math.min(20, Math.round(v)))]),
+              )
+            : undefined;
           def = {
             id: newId,
             name: spec.name.trim(),
@@ -1146,7 +1213,7 @@ export function applyValidatedEnvelopeExtras(
             stackable: itemType === 'consumable' || itemType === 'material',
             maxStack: itemType === 'consumable' || itemType === 'material' ? 99 : 1,
             baseValue: Math.max(1, Math.min(5000, Math.round(spec.baseValue ?? spec.priceOverride ?? 20))),
-            statModifiers: spec.statModifiers,
+            statModifiers: clampedMods,
           };
           dynItems.push(def);
         }
@@ -1204,7 +1271,7 @@ export function applyValidatedEnvelopeExtras(
       );
       if (alreadyEnt && !alreadyEnt.isEnemy) {
         if (!next.partyIds.includes(alreadyEnt.id)) {
-          const addNow = op.addToParty !== false;
+          const addNow = op.addToParty !== false && next.partyIds.length < 6;
           next = {
             ...next,
             partyIds: addNow ? [...next.partyIds, alreadyEnt.id] : next.partyIds,
@@ -1244,7 +1311,7 @@ export function applyValidatedEnvelopeExtras(
       if (tracked?.affinity !== undefined) entity.affinity = tracked.affinity;
       if (tracked?.mood) entity.mood = tracked.mood;
 
-      const addNow = op.addToParty !== false;
+      const addNow = op.addToParty !== false && next.partyIds.length < 6;
       next = {
         ...next,
         entities: { ...next.entities, [newId]: entity },
@@ -1309,9 +1376,9 @@ export function applyValidatedEnvelopeExtras(
       }
       appliedNotes.push(`Mood: ${cleanMood}`);
     } else if (op.op === 'apply_status') {
-      const target = resolveEntityByIdOrName(next, op.entityId);
+      const target = resolvePresentLivingEntity(next, op.entityId);
       if (!target) {
-        warnings.push(`Skipped apply_status (unknown "${op.entityId}")`);
+        warnings.push(`Skipped apply_status (missing, absent, or dead "${op.entityId}")`);
         continue;
       }
       const normStatus = op.statusKey.trim().toLowerCase();
@@ -1327,9 +1394,9 @@ export function applyValidatedEnvelopeExtras(
       next = setCombatant(next, applied.entity);
       appliedNotes.push(`${target.name}: +${statusDef.label}(${dur}t)`);
     } else if (op.op === 'clear_status') {
-      const target = resolveEntityByIdOrName(next, op.entityId);
+      const target = resolvePresentLivingEntity(next, op.entityId);
       if (!target) {
-        warnings.push(`Skipped clear_status (unknown "${op.entityId}")`);
+        warnings.push(`Skipped clear_status (missing, absent, or dead "${op.entityId}")`);
         continue;
       }
       const normStatus = op.statusKey.trim().toLowerCase();

@@ -256,10 +256,11 @@ export function grantXp(
   };
 
   if (levelsGained > 0) {
-    updated = recalculateEntityDerived(updated, ruleset, pack, { fillPools: true });
-    updated.downed = false;
-    updated.dead = false;
-    updated.statuses = updated.statuses.filter((s) => s.key !== 'downed');
+    const canFillPools = !updated.dead && !updated.downed;
+    updated = recalculateEntityDerived(updated, ruleset, pack, { fillPools: canFillPools });
+    if (updated.dead || updated.downed) {
+      updated.pools = { ...updated.pools, hp: 0 };
+    }
   }
 
   return { entity: updated, leveledUp: levelsGained > 0, levelsGained, statPointsGained, skillPointsGained };

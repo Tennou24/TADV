@@ -181,8 +181,13 @@ export function WorldCreationStudio({
   const startBgUrl = useAssetUrl(draft.startingBackgroundId);
   const naiReady = isNovelAiConfigured(novelAi);
 
-  // Auto-save draft so switching to Settings never loses work
+  // Auto-save draft so switching to Settings never loses work, without clobbering an existing saved draft on fresh mount
+  const draftDirtyRef = useRef(resumeDraft);
   useEffect(() => {
+    if (!draftDirtyRef.current) {
+      draftDirtyRef.current = true;
+      return;
+    }
     try {
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
     } catch {
@@ -1734,7 +1739,9 @@ export function WorldCreationStudio({
                       ...prev,
                       protagonist: {
                         ...prev.protagonist,
-                        baseAttributes: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+                        baseAttributes: Object.fromEntries(
+                          ACTIVE_RULESET.attributes.map((a) => [a.key, a.defaultValue ?? 10]),
+                        ),
                       },
                     }))
                   }

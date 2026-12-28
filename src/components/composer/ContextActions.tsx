@@ -16,6 +16,7 @@ interface ContextActionsProps {
   currencyShortLabel?: string;
   readyQuestCount: number;
   chestLooted: boolean;
+  combatEnabled?: boolean;
   onFight: () => void;
   onGather: () => void;
   onOpenChest: () => void;
@@ -40,6 +41,7 @@ export function ContextActions({
   currencyShortLabel = 'g',
   readyQuestCount,
   chestLooted,
+  combatEnabled = true,
   onFight,
   onGather,
   onOpenChest,
@@ -55,7 +57,7 @@ export function ContextActions({
   return (
     <div className="fade-enter space-y-2 pb-1">
       <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
-        {node.encounterTable.length > 0 && <ActionChip icon={<Swords size={13} />} label="Hunt" onClick={onFight} accent />}
+        {combatEnabled && node.encounterTable.length > 0 && <ActionChip icon={<Swords size={13} />} label="Hunt" onClick={onFight} accent />}
         {node.gatherTableId && <ActionChip icon={<Leaf size={13} />} label="Forage" onClick={onGather} />}
         {node.chestLootTableId && !chestLooted && <ActionChip icon={<PackageOpen size={13} />} label="Open chest" onClick={onOpenChest} accent />}
         {canRest && <ActionChip icon={<BedDouble size={13} />} label={restLabel} onClick={onRest} />}

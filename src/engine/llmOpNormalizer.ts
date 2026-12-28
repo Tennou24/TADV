@@ -1389,7 +1389,7 @@ export function normalizeRawEngineOp(raw: unknown): unknown {
       if (label) cleaned.label = label;
       const deltaRaw = cleaned.delta ?? cleaned.amount ?? cleaned.ticks ?? cleaned.steps;
       if (deltaRaw !== undefined) {
-        const d = coerceClampedInt(deltaRaw, -4, 4);
+        const d = coerceClampedInt(deltaRaw, -2, 3);
         if (d !== undefined) cleaned.delta = d;
         else delete cleaned.delta;
       }
@@ -1538,8 +1538,10 @@ export function normalizeRawEngineOp(raw: unknown): unknown {
     case 'advance_time': {
       const mins = coerceNumber(cleaned.minutes ?? cleaned.amount ?? cleaned.delta);
       const hrs = coerceNumber(cleaned.hours);
+      const days = coerceNumber(cleaned.days);
       if (mins !== undefined) cleaned.minutes = mins;
       else if (hrs !== undefined) cleaned.minutes = Math.round(hrs * 60);
+      else if (days !== undefined) cleaned.minutes = Math.round(days * 1440);
       return cleaned;
     }
 

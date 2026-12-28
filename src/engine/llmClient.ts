@@ -929,22 +929,32 @@ export async function callLlmChatCompletion(options: {
  * Uses CapacitorHttp on Android to bypass CORS and falls back cleanly on any endpoint error.
  */
 export async function fetchAvailableModels(
-  profile: Pick<ApiProfile, 'baseUrl' | 'apiKey' | 'provider' | 'customHeadersJson'>,
+  profile: Pick<ApiProfile, 'baseUrl' | 'apiKey' | 'provider' | 'customHeadersJson' | 'customOai'>,
 ): Promise<{ ok: true; models: ModelOption[] } | { ok: false; error: string }> {
   const base = profile.baseUrl.trim().replace(/\/+$/, '');
   if (!base) {
     return { ok: false, error: 'Enter a Base URL before loading models.' };
   }
-  const trimmedBase = base.endsWith('/chat/completions')
-    ? base.slice(0, -'/chat/completions'.length)
-    : base.endsWith('/responses')
-      ? base.slice(0, -'/responses'.length)
-      : base.endsWith(':generateContent')
-        ? base.replace(/\/v1beta\/models\/[^/]+:generateContent$/, '/v1').replace(/\/v1\/models\/[^/]+:generateContent$/, '/v1')
-        : base.endsWith('/v1beta')
-          ? `${base.slice(0, -'/v1beta'.length)}/v1`
-          : base;
-  const url = trimmedBase.endsWith('/models') ? trimmedBase : `${trimmedBase}/models`;
+  const isGeminiNative =
+    profile.provider === 'custom_oai' && profile.customOai?.apiProtocol === 'gemini_native';
+  const trimmedBase = isGeminiNative
+    ? base
+        .replace(/\/(v1beta|v1)\/models\/[^/]+:generateContent$/, '/$1')
+        .replace(/\/models\/[^/]+$/, '')
+    : base.endsWith('/chat/completions')
+      ? base.slice(0, -'/chat/completions'.length)
+      : base.endsWith('/responses')
+        ? base.slice(0, -'/responses'.length)
+        : base.endsWith(':generateContent')
+          ? base.replace(/\/v1beta\/models\/[^/]+:generateContent$/, '/v1').replace(/\/v1\/models\/[^/]+:generateContent$/, '/v1')
+          : base.endsWith('/v1beta')
+            ? `${base.slice(0, -'/v1beta'.length)}/v1`
+            : base;
+  const url = trimmedBase.endsWith('/models')
+    ? trimmedBase
+    : isGeminiNative && !/\/(v1beta|v1)$/.test(trimmedBase)
+      ? `${trimmedBase}/v1beta/models`
+      : `${trimmedBase}/models`;
 
   const customHeaders = safeParseJsonObject(profile.customHeadersJson);
   const headers: Record<string, string> = {
@@ -952,7 +962,11 @@ export async function fetchAvailableModels(
     ...Object.fromEntries(Object.entries(customHeaders).map(([k, v]) => [k, String(v)])),
   };
   if (profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+    if (isGeminiNative) {
+      headers['x-goog-api-key'] = profile.apiKey.trim();
+    } else {
+      headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+    }
   }
   if (profile.provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://maverick.local';
@@ -1009,10 +1023,16 @@ export async function fetchAvailableModels(
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id : typeof rec.name === 'string' ? rec.name : '';
+    const rawId = typeof rec.id === 'string' ? rec.id : typeof rec.name === 'string' ? rec.name : '';
+    const id = isGeminiNative ? rawId.replace(/^models\//, '') : rawId;
     if (!id) continue;
-    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
-    const ctxRaw = rec.context_length ?? rec.max_context_length;
+    const name =
+      typeof rec.displayName === 'string' && rec.displayName.trim()
+        ? rec.displayName.trim()
+        : typeof rec.name === 'string' && rec.name.trim()
+          ? rec.name.trim()
+          : id;
+    const ctxRaw = rec.context_length ?? rec.max_context_length ?? rec.inputTokenLimit;
     const contextLength = typeof ctxRaw === 'number' && Number.isFinite(ctxRaw) ? ctxRaw : undefined;
 
     let pricingHint: string | undefined;

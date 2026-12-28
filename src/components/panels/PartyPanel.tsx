@@ -60,7 +60,7 @@ function OperationMessage({ result }: { result: OperationResult }) {
 function lowestHealthPartyMemberId(props: DrawerProps, fallback: string): string {
   const members = props.state.partyIds
     .map((id) => props.state.entities[id])
-    .filter((entity): entity is Entity => Boolean(entity));
+    .filter((entity): entity is Entity => Boolean(entity && !entity.dead));
 
   return (
     [...members].sort(
@@ -83,8 +83,8 @@ function PartyMemberCard({
 }) {
   const inCombat = Boolean(props.state.combat?.active);
   const detailsId = `party-member-details-${entity.id}`;
-  const outOfCombatSkills = entity.skillIds
-    .map((skillId) => getSkillDef(props.pack, skillId))
+  const outOfCombatSkills = (entity.equippedSkillIds?.length ? entity.equippedSkillIds : entity.skillIds)
+    .map((skillId) => getSkillDef(props.pack, skillId, null, entity))
     .filter((skill) => skill?.canUseOutOfCombat);
 
   return (
@@ -388,9 +388,9 @@ function RecruitCompanion({ props }: { props: DrawerProps }) {
       />
 
       {!open ? (
-        <ActionButton className="w-full" onClick={() => setOpen(true)}>
+        <ActionButton className="w-full" disabled={Boolean(props.state.combat?.active)} onClick={() => setOpen(true)}>
           <UserPlus size={17} />
-          Recruit a companion
+          {props.state.combat?.active ? 'Recruit unavailable in combat' : 'Recruit a companion'}
         </ActionButton>
       ) : (
         <div className="space-y-3 border-t border-white/[0.07] pt-4">

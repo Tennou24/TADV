@@ -15,6 +15,7 @@ import {
   createCodexEntry,
   createInitialGameState,
   dispatchGameAction,
+  executeBoundedAdHocAction,
   matchRelevantCodex,
   migrateGameState,
   parseSseResponseBody,
@@ -176,7 +177,8 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
     const beforeHp = state.combat!.enemies[enemyId].pools.hp;
     const maxSafe = state.entities.pc_rowan.level * RULESET.safetyBounds.maxAdHocDamagePerLevel;
 
-    state = dispatchGameAction(
+    // Mid-battle LLM ad_hoc_action is skipped because battles are strictly played inside BattleStage.
+    const blocked = dispatchGameAction(
       state,
       {
         type: 'APPLY_LLM_TURN',
@@ -193,7 +195,22 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
       RULESET,
       PACK,
     );
-    expect(state.combat!.enemies[enemyId].pools.hp).toBe(Math.max(0, beforeHp - maxSafe));
+    expect(blocked.combat!.enemies[enemyId].pools.hp).toBe(beforeHp);
+
+    // Direct engine helper executeBoundedAdHocAction still strictly clamps damage.
+    const adHocRes = executeBoundedAdHocAction(
+      state,
+      'pc_rowan',
+      enemyId,
+      999,
+      'Drop stalactite',
+      undefined,
+      undefined,
+      RULESET,
+      PACK,
+    );
+    expect(adHocRes.state.combat!.enemies[enemyId].pools.hp).toBe(Math.max(0, beforeHp - maxSafe));
+    state = { ...adHocRes.state, previousState: null };
 
     // Legacy migration keeps existing saves valid
     const legacy = {

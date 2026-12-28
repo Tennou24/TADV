@@ -140,7 +140,7 @@ export function JournalPanel(props: DrawerProps) {
   const canTurnInQuest = (quest: typeof bounties[number]) =>
     quest.turnInMode === 'anywhere' ||
     (quest.turnInMode === 'giver_node' && quest.giverNodeId === props.state.currentNodeId) ||
-    boardHere;
+    (!quest.giverNodeId && boardHere);
 
   const createArc = () => {
     if (!title.trim()) return;

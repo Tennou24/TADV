@@ -1,5 +1,6 @@
 import { jsonrepair } from 'jsonrepair';
 import {
+  createEmptyWorldDraft,
   CustomWorldDraft,
   DraftLoreEntry,
   DraftPersonEntry,
@@ -690,9 +691,8 @@ export function mergeWorldPatchIntoDraft(
   }
 
   if (patch.loreEntries && patch.loreEntries.length > 0) {
-    const existingTitles = new Set(next.loreEntries.map((e) => e.title.toLowerCase()));
     const incomingLore: DraftLoreEntry[] = patch.loreEntries
-      .filter((item) => item.title.trim() && (mode === 'overwrite_present' || !existingTitles.has(item.title.trim().toLowerCase())))
+      .filter((item) => item.title.trim())
       .map((item, idx) => ({
         id: `lore_${Date.now()}_${idx}`,
         title: item.title.trim(),
@@ -702,49 +702,91 @@ export function mergeWorldPatchIntoDraft(
         pinned: Boolean(item.pinned),
       }));
     if (incomingLore.length > 0) {
-      next.loreEntries = mode === 'overwrite_present' && next.loreEntries.length === 0 ? incomingLore : [...next.loreEntries, ...incomingLore];
-      summary.push(`${incomingLore.length} Lore entries`);
+      if (mode === 'overwrite_present') {
+        const merged = [...next.loreEntries];
+        let changed = 0;
+        for (const inc of incomingLore) {
+          const idx = merged.findIndex((e) => e.title.toLowerCase() === inc.title.toLowerCase());
+          if (idx === -1) {
+            merged.push(inc);
+            changed += 1;
+          } else {
+            merged[idx] = { ...merged[idx], ...inc, id: merged[idx].id };
+            changed += 1;
+          }
+        }
+        next.loreEntries = merged;
+        if (changed > 0) summary.push(`${changed} Lore entries`);
+      } else {
+        const existingTitles = new Set(next.loreEntries.map((e) => e.title.toLowerCase()));
+        const fresh = incomingLore.filter((item) => !existingTitles.has(item.title.toLowerCase()));
+        if (fresh.length > 0) {
+          next.loreEntries = [...next.loreEntries, ...fresh];
+          summary.push(`${fresh.length} Lore entries`);
+        }
+      }
     }
   }
 
   if (patch.races && patch.races.length > 0) {
-    const existingNames = new Set(next.races.map((r) => r.name.toLowerCase()));
-    const addedRaces: WorldRaceDef[] = patch.races
-      .filter((r) => r.name.trim() && !existingNames.has(r.name.trim().toLowerCase()))
-      .map((r, idx) => ({
+    const mergedRaces = [...next.races];
+    let changed = 0;
+    patch.races.forEach((r, idx) => {
+      if (!r.name.trim()) return;
+      const incoming: WorldRaceDef = {
         id: `race_${Date.now()}_${idx}`,
         name: r.name.trim(),
         description: r.description.trim(),
         statBonuses: r.statBonuses,
-      }));
-    if (addedRaces.length > 0) {
-      next.races = [...next.races, ...addedRaces];
-      summary.push(`${addedRaces.length} Races/Origins`);
+      };
+      const existingIdx = mergedRaces.findIndex((x) => x.name.toLowerCase() === incoming.name.toLowerCase());
+      if (existingIdx === -1) {
+        mergedRaces.push(incoming);
+        changed += 1;
+      } else if (mode === 'overwrite_present') {
+        mergedRaces[existingIdx] = { ...incoming, id: mergedRaces[existingIdx].id };
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      next.races = mergedRaces;
+      summary.push(`${changed} Races/Origins`);
     }
   }
 
   if (patch.classes && patch.classes.length > 0) {
-    const existingNames = new Set(next.classes.map((c) => c.name.toLowerCase()));
-    const addedClasses: WorldClassDef[] = patch.classes
-      .filter((c) => c.name.trim() && !existingNames.has(c.name.trim().toLowerCase()))
-      .map((c, idx) => ({
+    const mergedClasses = [...next.classes];
+    let changed = 0;
+    patch.classes.forEach((c, idx) => {
+      if (!c.name.trim()) return;
+      const incoming: WorldClassDef = {
         id: `cls_${Date.now()}_${idx}`,
         name: c.name.trim(),
         role: safeRole(c.role, 'DPS'),
         description: c.description.trim(),
         statBonuses: c.statBonuses,
-      }));
-    if (addedClasses.length > 0) {
-      next.classes = [...next.classes, ...addedClasses];
-      summary.push(`${addedClasses.length} Classes`);
+      };
+      const existingIdx = mergedClasses.findIndex((x) => x.name.toLowerCase() === incoming.name.toLowerCase());
+      if (existingIdx === -1) {
+        mergedClasses.push(incoming);
+        changed += 1;
+      } else if (mode === 'overwrite_present') {
+        mergedClasses[existingIdx] = { ...incoming, id: mergedClasses[existingIdx].id };
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      next.classes = mergedClasses;
+      summary.push(`${changed} Classes`);
     }
   }
 
   if (patch.people && patch.people.length > 0) {
-    const existingNames = new Set(next.people.map((p) => p.name.toLowerCase()));
-    const addedPeople: DraftPersonEntry[] = patch.people
-      .filter((p) => p.name.trim() && !existingNames.has(p.name.trim().toLowerCase()))
-      .map((p, idx) => ({
+    const mergedPeople = [...next.people];
+    let changed = 0;
+    patch.people.forEach((p, idx) => {
+      if (!p.name.trim()) return;
+      const incoming: DraftPersonEntry = {
         id: `ppl_${Date.now()}_${idx}`,
         name: p.name.trim(),
         kind: p.kind ?? 'npc',
@@ -754,47 +796,84 @@ export function mergeWorldPatchIntoDraft(
         voice: p.voice?.trim() ?? '',
         never: p.never?.trim() ?? '',
         samples: Array.isArray(p.samples) ? p.samples.join('\n') : '',
-      }));
-    if (addedPeople.length > 0) {
-      next.people = [...next.people, ...addedPeople];
-      summary.push(`${addedPeople.length} People`);
+      };
+      const existingIdx = mergedPeople.findIndex((x) => x.name.toLowerCase() === incoming.name.toLowerCase());
+      if (existingIdx === -1) {
+        mergedPeople.push(incoming);
+        changed += 1;
+      } else if (mode === 'overwrite_present') {
+        mergedPeople[existingIdx] = { ...incoming, id: mergedPeople[existingIdx].id };
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      next.people = mergedPeople;
+      summary.push(`${changed} People`);
     }
   }
 
   if (patch.exits && patch.exits.length > 0) {
-    const existingLabels = new Set(next.exits.map((e) => e.label.toLowerCase()));
-    const addedExits = patch.exits
-      .filter((e) => e.label.trim() && !existingLabels.has(e.label.trim().toLowerCase()))
-      .map((e, idx) => ({
+    const mergedExits = [...next.exits];
+    let changed = 0;
+    patch.exits.forEach((e, idx) => {
+      if (!e.label.trim()) return;
+      const incoming = {
         id: `exit_${Date.now()}_${idx}`,
         label: e.label.trim(),
         travelMinutes: Math.max(5, Math.round(e.travelMinutes ?? 15)),
         uncharted: true,
         rumorHook: e.rumorHook?.trim() ?? '',
-      }));
-    if (addedExits.length > 0) {
-      next.exits = [...next.exits, ...addedExits];
-      summary.push(`${addedExits.length} Paths`);
+      };
+      const existingIdx = mergedExits.findIndex((x) => x.label.toLowerCase() === incoming.label.toLowerCase());
+      if (existingIdx === -1) {
+        mergedExits.push(incoming);
+        changed += 1;
+      } else if (mode === 'overwrite_present') {
+        mergedExits[existingIdx] = { ...incoming, id: mergedExits[existingIdx].id };
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      next.exits = mergedExits;
+      summary.push(`${changed} Paths`);
     }
   }
 
   if (patch.mechanics) {
     const m = patch.mechanics;
-    if (m.presetId) {
+    const defaultMech = createEmptyWorldDraft().mechanics;
+    const canFill = (curVal: string, defVal: string) =>
+      mode === 'overwrite_present' || !curVal.trim() || curVal === defVal;
+    let mechChanged = false;
+    if (m.presetId && canFill(draft.mechanics.presetId, defaultMech.presetId)) {
       const preset = WORLD_MECHANIC_PRESETS.find((p) => p.id === m.presetId);
-      if (preset) {
+      if (preset && preset.id !== next.mechanics.presetId) {
         next.mechanics.presetId = preset.id;
         next.mechanics.attributeLabels = structuredClone(preset.attributeLabels);
+        mechChanged = true;
       }
     }
-    if (m.currencyName?.trim()) next.mechanics.currencyName = m.currencyName.trim();
-    if (m.currencyShortLabel?.trim()) next.mechanics.currencyShortLabel = m.currencyShortLabel.trim();
-    if (typeof m.startingCurrency === 'number' && Number.isFinite(m.startingCurrency)) {
-      next.mechanics.startingCurrency = Math.max(0, Math.round(m.startingCurrency));
+    if (m.currencyName?.trim() && canFill(draft.mechanics.currencyName, defaultMech.currencyName)) {
+      next.mechanics.currencyName = m.currencyName.trim();
+      mechChanged = true;
     }
-    if (m.hpLabel?.trim()) next.mechanics.hpLabel = m.hpLabel.trim();
-    if (m.mpLabel?.trim()) next.mechanics.mpLabel = m.mpLabel.trim();
-    if (m.attributeLabels) {
+    if (m.currencyShortLabel?.trim() && canFill(draft.mechanics.currencyShortLabel, defaultMech.currencyShortLabel)) {
+      next.mechanics.currencyShortLabel = m.currencyShortLabel.trim();
+      mechChanged = true;
+    }
+    if (typeof m.startingCurrency === 'number' && Number.isFinite(m.startingCurrency) && mode === 'overwrite_present') {
+      next.mechanics.startingCurrency = Math.max(0, Math.round(m.startingCurrency));
+      mechChanged = true;
+    }
+    if (m.hpLabel?.trim() && canFill(draft.mechanics.hpLabel, defaultMech.hpLabel)) {
+      next.mechanics.hpLabel = m.hpLabel.trim();
+      mechChanged = true;
+    }
+    if (m.mpLabel?.trim() && canFill(draft.mechanics.mpLabel, defaultMech.mpLabel)) {
+      next.mechanics.mpLabel = m.mpLabel.trim();
+      mechChanged = true;
+    }
+    if (m.attributeLabels && mode === 'overwrite_present') {
       for (const [key, val] of Object.entries(m.attributeLabels)) {
         if (next.mechanics.attributeLabels[key] && val.label?.trim()) {
           next.mechanics.attributeLabels[key] = {
@@ -802,10 +881,11 @@ export function mergeWorldPatchIntoDraft(
             shortLabel: val.shortLabel?.trim() || next.mechanics.attributeLabels[key].shortLabel,
             description: val.description?.trim() ?? next.mechanics.attributeLabels[key].description,
           };
+          mechChanged = true;
         }
       }
     }
-    summary.push('Mechanics');
+    if (mechChanged) summary.push('Mechanics');
   }
 
   return { draft: next, summary };

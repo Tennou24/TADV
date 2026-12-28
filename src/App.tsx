@@ -154,7 +154,12 @@ export function App() {
     () => estimateContextTokens(state, pack, mainProfile.contextBudgetTokens),
     [state, pack, mainProfile.contextBudgetTokens],
   );
-  const showBattleStage = !showWelcome && !studioMode && battleViewMode === 'stage' && Boolean(state.combat?.active || isPlayingAnim || hasEndBanner || combatDefeat);
+  const isRpgMode = (state.gameMode ?? 'rpg') === 'rpg';
+  const showBattleStage =
+    !showWelcome &&
+    !studioMode &&
+    isRpgMode &&
+    Boolean(state.combat?.active || (battleViewMode === 'stage' && (isPlayingAnim || hasEndBanner || combatDefeat)));
 
   const hpLabel = ruleset.resourcePools.find((p) => p.key === 'hp')?.label ?? 'Health';
   const mpLabel = ruleset.resourcePools.find((p) => p.key === 'mp')?.label ?? 'Focus';
@@ -188,11 +193,13 @@ export function App() {
   useEffect(() => {
     if (!showBattleStage) return;
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'feed' } });
+      if (event.key === 'Escape' && !state.combat?.active) {
+        dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'feed' } });
+      }
     };
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [showBattleStage, dispatch]);
+  }, [showBattleStage, state.combat?.active, dispatch]);
 
   const closeDrawer = useCallback(() => setDrawer(null), []);
   const closeCampaigns = useCallback(() => setCampaignOpen(false), []);
@@ -499,6 +506,7 @@ export function App() {
                 currencyShortLabel={currencyLabel}
                 readyQuestCount={readyQuestCount}
                 chestLooted={Boolean(state.nodeChestLooted[node.id])}
+                combatEnabled={isRpgMode}
                 onFight={() => dispatch({ type: 'START_ENCOUNTER' })}
                 onGather={() => dispatch({ type: 'GATHER' })}
                 onOpenChest={() => dispatch({ type: 'OPEN_CHEST' })}
@@ -561,7 +569,7 @@ export function App() {
           onSelectAlly={setSelectedAllyId}
           llmReady={llmReady}
           onNarrateAftermath={narrateBattleAftermath}
-          onSendParley={llmReady ? (text) => void sendLlmTurn(text, 'all') : undefined}
+          onResolveRoll={resolvePendingRoll}
           onSkipAnim={skipAnimations}
           onCloseToFeed={() => dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'feed' } })}
           onDismissEndBanner={dismissEndBanner}

@@ -685,6 +685,7 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'DISCOVER_LOCATION') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
     const res = applyDiscoverLocation(base, pack, action.input);
     let next = res.state;
@@ -721,6 +722,8 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'COMMIT_EXPANDED_NODE') {
+    if (state.pendingRoll || state.combat?.active) return state;
+    const safeTravelMinutes = Math.max(5, Math.min(1440, Math.round(action.travelMinutes)));
     const base = stripPrevious(state);
     const fromNodeRaw = findWorldNode(pack, base, action.fromNodeId);
     const hasBackExit = action.node.exits.some((e) => e.toNodeId === action.fromNodeId);
@@ -729,7 +732,7 @@ export function dispatchGameAction(
         ? {
             ...action.node,
             exits: [
-              { toNodeId: fromNodeRaw.id, label: fromNodeRaw.name, travelMinutes: Math.max(5, action.travelMinutes) },
+              { toNodeId: fromNodeRaw.id, label: fromNodeRaw.name, travelMinutes: safeTravelMinutes },
               ...action.node.exits,
             ],
           }
@@ -744,7 +747,7 @@ export function dispatchGameAction(
     const visited = base.visitedNodeIds.includes(committedNode.id)
       ? base.visitedNodeIds
       : [...base.visitedNodeIds, committedNode.id];
-    const clockRes = advanceClockMinutes(base, action.travelMinutes, ruleset, pack);
+    const clockRes = advanceClockMinutes(base, safeTravelMinutes, ruleset, pack);
     let next: GameStateSnapshot = {
       ...clockRes.state,
       dynamicNodes,
@@ -762,6 +765,7 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'CREATE_STORY_ARC') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
     const arc: StoryArc = {
       id: `arc_${base.nextIdCounter}`,
@@ -772,7 +776,7 @@ export function dispatchGameAction(
       involvedIds: [...base.partyIds],
       completedStageSummaries: [],
       clues: [],
-      deadlineDay: action.deadlineDays ? base.clock.day + action.deadlineDays : undefined,
+      deadlineDay: action.deadlineDays ? base.clock.day + Math.max(1, Math.round(action.deadlineDays)) : undefined,
       consequenceFlags: {},
       currentStage: {
         title: 'Opening Beat',
@@ -790,7 +794,10 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'ADVANCE_STORY_ARC') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
+    const targetArc = (base.storyArcs ?? []).find((arc) => arc.id === action.arcId);
+    if (!targetArc) return state;
     const arcs = (base.storyArcs ?? []).map((arc) => {
       if (arc.id !== action.arcId) return arc;
       return {
@@ -903,6 +910,7 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'ADD_CONTRACTS') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
     const existingTitles = new Set((base.bounties ?? []).map((q) => q.title.trim().toLowerCase()));
     const fresh = action.contracts.filter((c) => !existingTitles.has(c.title.trim().toLowerCase()));
@@ -924,12 +932,21 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'RECRUIT_COMPANION') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
+    if (base.entities[action.entity.id] || base.partyIds.includes(action.entity.id)) {
+      return withSnapshot(
+        state,
+        appendFeed(base, 'warning', `${action.entity.name} is already in your roster.`),
+        false,
+      );
+    }
+    const addNow = action.addToParty && base.partyIds.length < 6;
     const nextEntities = { ...base.entities, [action.entity.id]: action.entity };
-    const nextParty = action.addToParty
+    const nextParty = addNow
       ? [...base.partyIds, action.entity.id]
       : base.partyIds;
-    const nextBench = action.addToParty
+    const nextBench = addNow
       ? base.benchedCompanionIds
       : [...base.benchedCompanionIds, action.entity.id];
     let next: GameStateSnapshot = {
@@ -942,15 +959,17 @@ export function dispatchGameAction(
       next,
       'system',
       `Recruited Tier 2 Companion: ${action.entity.name} (${action.entity.role}, Lv ${action.entity.level})!`,
-      { pills: [action.addToParty ? 'Joined Party' : 'Benched'] },
+      { pills: [addNow ? 'Joined Party' : 'Benched'] },
     );
     return withSnapshot(state, next, true);
   }
 
   if (action.type === 'APPLY_COMPACTION') {
+    if (state.pendingRoll || state.combat?.active) return state;
     const base = stripPrevious(state);
     const { draft } = action;
-    const remainingFeed = base.feed.slice(Math.min(draft.removeCount, base.feed.length));
+    const safeRemoveCount = Math.max(0, Math.min(Math.floor(draft.removeCount), base.feed.length));
+    const remainingFeed = base.feed.slice(safeRemoveCount);
     let next: GameStateSnapshot = {
       ...base,
       feed: remainingFeed,
@@ -1013,6 +1032,13 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'GOD_MODE_PATCH') {
+    if (state.pendingRoll || state.combat?.active) {
+      return withSnapshot(
+        state,
+        appendFeed(stripPrevious(state), 'warning', 'God Mode edits are disabled during active combat or a pending roll.'),
+        false,
+      );
+    }
     const base = stripPrevious(state);
     let next = base;
     const notes: string[] = [];
@@ -1057,6 +1083,7 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'SET_PENDING_LLM_ROLL') {
+    if (state.pendingRoll || state.combat?.active) return state;
     return {
       ...state,
       pendingRoll: action.request,
@@ -1064,18 +1091,43 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'APPLY_LLM_TURN') {
+    if (state.pendingRoll) return state;
     let next = stripPrevious(state);
     const warnings: string[] = [];
+    const isRpgMode = (next.gameMode ?? 'rpg') === 'rpg';
+    const MID_BATTLE_LLM_OPS = new Set([
+      'add_enemies',
+      'end_combat',
+      'attack',
+      'skill',
+      'guard',
+      'move',
+      'flee',
+      'ad_hoc_action',
+    ]);
 
     // Execute standard deterministic engine ops via the same action pipeline
     let hadStartEncounter = false;
     let hadAdvanceArc = false;
+    const sanitizedOps = [];
     for (const op of action.envelope.engine_ops) {
+      if (op.op === 'start_encounter' && !isRpgMode) {
+        warnings.push(`Skipped start_encounter (combat is only enabled in RPG mode)`);
+        continue;
+      }
+      if (MID_BATTLE_LLM_OPS.has(op.op)) {
+        warnings.push(
+          isRpgMode
+            ? `Skipped ${op.op} (battles are played directly inside BattleStage)`
+            : `Skipped ${op.op} (combat is only enabled in RPG mode)`,
+        );
+        continue;
+      }
       if (op.op === 'start_encounter') hadStartEncounter = true;
       if (op.op === 'advance_story_arc') hadAdvanceArc = true;
+      sanitizedOps.push(op);
       if (
         op.op === 'discover_location' ||
-        op.op === 'ad_hoc_action' ||
         op.op === 'grant_affinity' ||
         op.op === 'add_npc_memory' ||
         op.op === 'adjust_hp' ||
@@ -1205,7 +1257,11 @@ export function dispatchGameAction(
 
     const extraRes = applyValidatedEnvelopeExtras(
       next,
-      { ...action.envelope, warnings: [...action.envelope.warnings, ...warnings] },
+      {
+        ...action.envelope,
+        engine_ops: sanitizedOps,
+        warnings: [...action.envelope.warnings, ...warnings],
+      },
       ruleset,
       pack,
       {
@@ -1458,16 +1514,18 @@ export function dispatchGameAction(
 
     case 'WAIT_MINUTES': {
       if (base.combat?.active) return state;
-      const clockRes = advanceClockMinutes(base, action.minutes, ruleset, pack);
-      let next = appendFeed(clockRes.state, 'system', `Passed ${action.minutes} minutes.`, {
-        pills: [`+${action.minutes}m`],
+      const safeMinutes = Math.max(0, Math.floor(action.minutes));
+      if (safeMinutes === 0) return state;
+      const clockRes = advanceClockMinutes(base, safeMinutes, ruleset, pack);
+      let next = appendFeed(clockRes.state, 'system', `Passed ${safeMinutes} minutes.`, {
+        pills: [`+${safeMinutes}m`],
       });
       for (const m of clockRes.messages) next = appendFeed(next, 'system', m, { pills: ['Clock Reset'] });
       return withSnapshot(state, next, true);
     }
 
     case 'START_ENCOUNTER': {
-      if (base.combat?.active) return state;
+      if (base.combat?.active || (base.gameMode ?? 'rpg') !== 'rpg') return state;
       const next = startEncounter(base, ruleset, pack, action.mobIds, {
         encounterLabel: action.encounterLabel,
         stakes: action.stakes,
@@ -1709,6 +1767,10 @@ export function dispatchGameAction(
       if (!user) return state;
       if (base.combat?.active && !isPlayerTurn(base)) return state;
       let next = useConsumableItem(base, user.id, action.targetId, action.itemId, ruleset, pack);
+      const consumed = next.inventory !== base.inventory || next.combat?.active !== base.combat?.active;
+      if (!consumed) {
+        return withSnapshot(state, next, false);
+      }
       if (next.combat?.active) {
         next = processCurrentAndSubsequentTurns(next, ruleset, pack);
       }
@@ -1717,13 +1779,23 @@ export function dispatchGameAction(
 
     case 'USE_SKILL_OOC': {
       if (base.combat?.active) return state;
-      const skill = getSkillDef(pack, action.skillId);
+      const actor = base.entities[action.actorId];
+      const target = base.entities[action.targetId];
+      if (!actor || !base.partyIds.includes(actor.id) || actor.dead || actor.downed) return state;
+      if (!target || !base.partyIds.includes(target.id) || target.dead) return state;
+      const skill = getSkillDef(pack, action.skillId, null, actor);
       if (!skill?.canUseOutOfCombat) return state;
+      const prevMp = actor.pools.mp;
+      const prevFeedLen = base.feed.length;
       const next = resolveSkillWithRoll(base, action.actorId, action.skillId, action.targetId, 'normal', [], ruleset, pack);
-      return withSnapshot(state, next, true);
+      const didCast = next.entities[actor.id]?.pools.mp !== prevMp || next.feed.length > prevFeedLen && next.feed[next.feed.length - 1]?.kind !== 'warning';
+      return withSnapshot(state, next, didCast);
     }
 
     case 'EQUIP_ITEM': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Cannot change equipment during active combat.'), false);
+      }
       const entity = base.entities[action.entityId];
       if (!entity) return state;
       const res = equipItemOnEntity(entity, base.inventory, action.itemId, ruleset, pack);
@@ -1737,6 +1809,9 @@ export function dispatchGameAction(
     }
 
     case 'UNEQUIP_SLOT': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Cannot change equipment during active combat.'), false);
+      }
       const entity = base.entities[action.entityId];
       if (!entity) return state;
       const res = unequipSlotOnEntity(entity, base.inventory, action.slot, ruleset, pack);
@@ -1750,6 +1825,9 @@ export function dispatchGameAction(
     }
 
     case 'BUY_ITEM': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Cannot shop during active combat.'), false);
+      }
       const stock = base.shopStock[base.currentNodeId];
       if (!stock) return state;
       const res = buyShopItem(stock, base.inventory, base.currencies.gold ?? 0, action.itemId, ruleset, pack);
@@ -1768,6 +1846,9 @@ export function dispatchGameAction(
     }
 
     case 'SELL_ITEM': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Cannot shop during active combat.'), false);
+      }
       const node = findWorldNode(pack, base, base.currentNodeId);
       if (!node?.hasShop) return state;
       const res = sellInventoryItem(base.inventory, base.currencies.gold ?? 0, action.itemId, ruleset, pack);
@@ -1781,6 +1862,9 @@ export function dispatchGameAction(
     }
 
     case 'CRAFT_RECIPE': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Cannot craft during active combat.'), false);
+      }
       const recipe = pack.craftingRecipes.find((r) => r.id === action.recipeId);
       if (!recipe) return state;
       const res = craftRecipe(recipe, base.inventory, base.currencies.gold ?? 0, pack);
@@ -1818,13 +1902,16 @@ export function dispatchGameAction(
     }
 
     case 'TURN_IN_BOUNTY': {
+      if (base.combat?.active) {
+        return withSnapshot(state, appendFeed(base, 'warning', 'Finish combat before turning in contracts.'), false);
+      }
       const node = findWorldNode(pack, base, base.currentNodeId);
       const quest = base.bounties.find((q) => q.id === action.questId);
       if (!quest || quest.status !== 'completed') return state;
       const canTurnInHere =
         quest.turnInMode === 'anywhere' ||
         (quest.turnInMode === 'giver_node' && quest.giverNodeId === base.currentNodeId) ||
-        Boolean(node?.hasBountyBoard);
+        (!quest.giverNodeId && Boolean(node?.hasBountyBoard));
       if (!canTurnInHere) {
         const msg =
           quest.turnInMode === 'giver_node' && quest.giverName
@@ -1849,7 +1936,7 @@ export function dispatchGameAction(
       const lvlMsgs: string[] = [];
       for (const id of base.partyIds) {
         const ent = nextEntities[id];
-        if (!ent) continue;
+        if (!ent || ent.dead) continue;
         const g = grantXp(ent, quest.rewardXp, ruleset, pack);
         const progressed =
           g.leveledUp && !g.entity.isPlayer && (g.entity.buildMode ?? 'auto') === 'auto'

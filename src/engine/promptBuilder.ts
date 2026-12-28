@@ -728,7 +728,19 @@ export function buildCacheFirstMessages(options: {
     parsed_ops_summary: parsedOpsSummary ? `EXECUTED ENGINE OPS: ${parsedOpsSummary}` : '',
   };
 
-  const blocks = (settings.promptBlocksByTask[task] ?? []).filter((b) => b.enabled);
+  const isRpgMode = (state.gameMode ?? 'rpg') === 'rpg';
+  const blocks = (settings.promptBlocksByTask[task] ?? [])
+    .filter((b) => b.enabled)
+    .map((b) => {
+      if (isRpgMode) return b;
+      const cleanedContent = b.content
+        .replace(/CRITICAL COMBAT TRIGGER RULE:\n[^\n]*\n?/g, '')
+        .replace(/COMBAT RULE:[^\n]*\n?/g, '')
+        .replace(/- Combat:[^\n]*\n?/g, '')
+        .replace(/combat \(`start_encounter`\),?\s*/g, '')
+        .replace(/\n{3,}/g, '\n\n');
+      return cleanedContent === b.content ? b : { ...b, content: cleanedContent };
+    });
   const postProcessing: PromptPostProcessing = profile.promptPostProcessing ?? 'none';
   const hasHistoryLogBlock = blocks.some((b) => /\{\{\s*history_log\s*\}\}/.test(b.content));
   // Semi-strict / Strict replay the whole feed as alternating user/assistant turns (SillyTavern parity).
@@ -816,6 +828,8 @@ export function buildCacheFirstMessages(options: {
       // Next turn, this exact text becomes the closed `user` turn — making it a byte-prefix of this message.
       if (pendingUserText) {
         messages.push({ role: 'user', content: pendingUserText });
+        // Avoid duplicating the current player input in blk_volatile_tail when already emitted as a user turn.
+        vars.player_input = '';
       }
       continue;
     }

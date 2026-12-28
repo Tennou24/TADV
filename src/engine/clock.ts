@@ -33,8 +33,16 @@ function computeEffectiveRefreshDay(totalMinutes: number): number {
   return Math.floor((totalMinutes - 360) / 1440) + 1;
 }
 
-export function restockShops(pack: WorldPack): GameStateSnapshot['shopStock'] {
+export function restockShops(
+  pack: WorldPack,
+  existingShopStock?: GameStateSnapshot['shopStock'],
+): GameStateSnapshot['shopStock'] {
   const out: GameStateSnapshot['shopStock'] = {};
+  if (existingShopStock) {
+    for (const [nodeId, entries] of Object.entries(existingShopStock)) {
+      out[nodeId] = entries.map((e) => ({ ...e, currentQty: e.baseQty }));
+    }
+  }
   for (const [nodeId, entries] of Object.entries(pack.shops)) {
     out[nodeId] = entries.map((e) => ({ ...e, currentQty: e.baseQty }));
   }
@@ -96,7 +104,7 @@ export function advanceClockMinutes(
 
   if (newRefreshDay > prevRefreshDay) {
     nextClock = { ...nextClock, lastRefreshDay: newDay };
-    nextShopStock = restockShops(pack);
+    nextShopStock = restockShops(pack, state.shopStock);
     const expiredRes = expireOverdueContracts(state.bounties, newDay);
     for (const title of expiredRes.expired) {
       messages.push(`Contract expired: ${title}.`);

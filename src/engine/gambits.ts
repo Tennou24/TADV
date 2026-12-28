@@ -141,6 +141,14 @@ export function evaluateCompanionGambit(
           ? [...livingEnemies].sort((a, b) => a.pools.hp - b.pools.hp)[0]
           : pickHighestThreatEnemy(combat, actor.id);
       if (!target) continue;
+      const weapon = actor.equipment.weapon
+        ? pack.items.find((i) => i.id === actor.equipment.weapon)
+        : undefined;
+      const weaponRange = weapon?.weaponRange ?? 'Melee';
+      const targetBand = combat.turnOrder.find((s) => s.entityId === target.id)?.band ?? target.defaultBand;
+      if (!canRangeReach(weaponRange, actorBand, targetBand)) {
+        return { kind: 'advance', targetId: target.id, ruleLabel: `${rule.label} (close in)` };
+      }
       return { kind: 'basic_attack', targetId: target.id, ruleLabel: rule.label };
     }
 

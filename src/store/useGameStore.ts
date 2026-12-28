@@ -199,6 +199,9 @@ export function useGameStore() {
 
   const mountedRef = useRef(false);
   const campaignTransitionRef = useRef(0);
+  const llmGenerationRef = useRef(0);
+  const sendTurnInFlightRef = useRef(false);
+  const compactionMetaRef = useRef<{ campaignId: string; feedLength: number } | null>(null);
   const campaignListRequestRef = useRef(0);
   const backupRefreshRequestRef = useRef(0);
   const saveRequestRef = useRef(0);
@@ -252,6 +255,9 @@ export function useGameStore() {
   }, []);
 
   const clearTransientCampaignState = useCallback((next?: GameState) => {
+    llmGenerationRef.current += 1;
+    sendTurnInFlightRef.current = false;
+    compactionMetaRef.current = null;
     setLlmBusy(false);
     setLlmFailure(null);
     setPendingExpansion(null);
@@ -545,9 +551,10 @@ export function useGameStore() {
       userMessage: string,
       targetId: string,
       options?: { rollResultText?: string; skipPlayerEcho?: boolean },
-    ) => {
+    ): Promise<boolean> => {
       const cleaned = userMessage.trim();
-      if (!cleaned && !options?.rollResultText) return;
+      if (!cleaned && !options?.rollResultText) return false;
+      if (sendTurnInFlightRef.current) return false;
 
       const settings = llmSettingsRef.current;
       const mainProfile = resolveProfileForTask(settings, 'main_rp');
@@ -561,15 +568,25 @@ export function useGameStore() {
           rawOutput: '',
           errorMessage: 'No AI Narrator is configured yet. Open Settings → Narrator to connect OpenRouter or a custom endpoint.',
         });
-        return;
+        return false;
       }
 
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
+
+      sendTurnInFlightRef.current = true;
+      const preSendState = stateRef.current;
       setLlmFailure(null);
       if (!options?.skipPlayerEcho && cleaned) {
         dispatch({ type: 'SEND_FREEFORM_MESSAGE', text: cleaned, targetId });
       }
 
       setLlmBusy(true);
+      let appliedParserOps = false;
       try {
         let parsedOpsSummary: string | undefined;
         const liveRuleset = getLiveRuleset(stateRef.current);
@@ -582,7 +599,7 @@ export function useGameStore() {
             (r) =>
               r.task === 'intent_parser' &&
               r.blockBreakdown.length > 0 &&
-              (!r.campaignId || r.campaignId === stateRef.current.campaignId),
+              (!r.campaignId || r.campaignId === reqCampaignId),
           )?.blockBreakdown;
           const parserPrompt = buildCacheFirstMessages({
             task: 'intent_parser',
@@ -598,9 +615,10 @@ export function useGameStore() {
           const parserRes = await callLlmChatCompletion({
             profile: parserProfile,
             task: 'intent_parser',
-            campaignId: stateRef.current.campaignId,
+            campaignId: reqCampaignId,
             ...parserPrompt,
           });
+          if (isStale()) return false;
           recordInspector(parserRes.inspector);
           if (parserRes.ok) {
             updateLlmSettings((prev) => ({
@@ -610,6 +628,7 @@ export function useGameStore() {
             const pVal = repairAndValidateTurnEnvelope(parserRes.rawText);
             if (pVal.ok && pVal.envelope.engine_ops.length > 0) {
               parsedOpsSummary = pVal.envelope.engine_ops.map((o) => o.op).join(', ');
+              appliedParserOps = true;
               dispatch({
                 type: 'APPLY_LLM_TURN',
                 envelope: { ...pVal.envelope, segments: [] },
@@ -624,7 +643,7 @@ export function useGameStore() {
             r.task === 'main_rp' &&
             r.blockBreakdown.length > 0 &&
             !r.strictIsolated &&
-            (!r.campaignId || r.campaignId === stateRef.current.campaignId),
+            (!r.campaignId || r.campaignId === reqCampaignId),
         )?.blockBreakdown;
         const mainPrompt = buildCacheFirstMessages({
           task: 'main_rp',
@@ -643,11 +662,15 @@ export function useGameStore() {
         const res = await callLlmChatCompletion({
           profile: mainProfile,
           task: 'main_rp',
-          campaignId: stateRef.current.campaignId,
+          campaignId: reqCampaignId,
           ...mainPrompt,
         });
+        if (isStale()) return false;
 
         if (!res.ok) {
+          if (appliedParserOps) {
+            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+          }
           recordInspector(res.inspector);
           setLlmFailure({
             id: `fail_${Date.now()}`,
@@ -657,11 +680,14 @@ export function useGameStore() {
             errorMessage: res.error ?? 'Request failed.',
             inspectorId: res.inspector.id,
           });
-          return;
+          return false;
         }
 
         const validated = repairAndValidateTurnEnvelope(res.rawText);
         if (!validated.ok) {
+          if (appliedParserOps) {
+            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+          }
           const failedInspector: RequestInspectorRecord = {
             ...res.inspector,
             parseError: validated.error,
@@ -675,7 +701,7 @@ export function useGameStore() {
             errorMessage: validated.error,
             inspectorId: failedInspector.id,
           });
-          return;
+          return false;
         }
 
         const warnings = [...validated.envelope.warnings];
@@ -720,10 +746,11 @@ export function useGameStore() {
               const isoRes = await callLlmChatCompletion({
                 profile: mainProfile,
                 task: 'main_rp',
-                campaignId: stateRef.current.campaignId,
+                campaignId: reqCampaignId,
                 strictIsolated: true,
                 ...isoPrompt,
               });
+              if (isStale()) return false;
               recordInspector(isoRes.inspector);
               if (isoRes.ok) {
                 const isoParsed = repairAndValidateTurnEnvelope(isoRes.rawText);
@@ -784,7 +811,7 @@ export function useGameStore() {
               inspectorId: doneInspector.id,
             });
             dispatch({ type: 'SET_PENDING_LLM_ROLL', request: pending });
-            return;
+            return true;
           }
         }
 
@@ -795,8 +822,10 @@ export function useGameStore() {
           usagePill: formatUsagePill(res.usage),
           inspectorId: doneInspector.id,
         });
+        return true;
       } finally {
-        setLlmBusy(false);
+        sendTurnInFlightRef.current = false;
+        if (!isStale()) setLlmBusy(false);
       }
     },
     [dispatch, getLivePack, getLiveRuleset, recordInspector, updateLlmSettings],
@@ -1054,6 +1083,13 @@ export function useGameStore() {
         .slice(0, 8)
         .map((c) => ({ title: c.title, category: c.category, summary: c.summary }));
 
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
+
       let expandedNode;
       if (mode === 'llm' && isProfileConfigured(profile)) {
         setLlmBusy(true);
@@ -1073,7 +1109,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'world_expansion',
-            campaignId: liveState.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'Return ONLY a single raw JSON object (no markdown fences, no commentary).' },
               { role: 'user', content: prompt },
@@ -1084,6 +1120,7 @@ export function useGameStore() {
             hasExplicitCacheBreakpoints: false, // Never trigger cache writes on rare one-shot call
             minMaxTokens: 2048,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; expansion cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Expansion call failed.' };
           const parsed = parseExpandedNodeJson(res.rawText, {
@@ -1099,7 +1136,7 @@ export function useGameStore() {
             allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
           }));
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
       } else {
         expandedNode = createOfflineExpandedNode({
@@ -1127,6 +1164,12 @@ export function useGameStore() {
 
   const advanceStoryArc = useCallback(
     async (arc: StoryArc, resolutionText: string, mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const profile = resolveProfileForTask(llmSettingsRef.current, 'director_beat');
       if (mode === 'llm' && isProfileConfigured(profile)) {
         setLlmBusy(true);
@@ -1135,7 +1178,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'director_beat',
-            campaignId: stateRef.current.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'You are the Story Arc Director. Return strict JSON only.' },
               { role: 'user', content: prompt },
@@ -1145,6 +1188,7 @@ export function useGameStore() {
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; arc update cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Director Beat failed.' };
           const parsed = parseDirectorBeatJson(res.rawText);
@@ -1163,7 +1207,7 @@ export function useGameStore() {
           });
           return { ok: true, message: parsed.arcCompleted ? 'Story Arc completed!' : 'Next stage generated!' };
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
       }
 
@@ -1183,7 +1227,13 @@ export function useGameStore() {
 
   const generateArcHook = useCallback(
     async (mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const reqGen = llmGenerationRef.current;
       const liveState = stateRef.current;
+      const reqCampaignId = liveState.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const livePack = getLivePack(liveState);
       const node = findWorldNode(livePack, liveState, liveState.currentNodeId);
       const profile = resolveProfileForTask(llmSettingsRef.current, 'director_beat');
@@ -1195,7 +1245,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'director_beat',
-            campaignId: liveState.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'Return strict JSON only for a single Story Arc hook.' },
               { role: 'user', content: prompt },
@@ -1205,6 +1255,7 @@ export function useGameStore() {
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; arc generation cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Arc hook generation failed.' };
           const parsed = parseArcHookJson(res.rawText, liveState);
@@ -1223,7 +1274,7 @@ export function useGameStore() {
           });
           return { ok: true, message: `Created arc: ${parsed.arc.title}` };
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
       }
 
@@ -1242,7 +1293,13 @@ export function useGameStore() {
 
   const generateLocalContracts = useCallback(
     async (mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const reqGen = llmGenerationRef.current;
       const liveState = stateRef.current;
+      const reqCampaignId = liveState.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const livePack = getLivePack(liveState);
       const node = findWorldNode(livePack, liveState, liveState.currentNodeId);
       const profile = resolveProfileForTask(llmSettingsRef.current, 'director_beat');
@@ -1254,7 +1311,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'director_beat',
-            campaignId: liveState.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'Return strict JSON only for local RPG contracts.' },
               { role: 'user', content: prompt },
@@ -1264,6 +1321,7 @@ export function useGameStore() {
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; contract generation cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Contract generation failed.' };
           const parsed = parseLocalContractsJson(res.rawText, liveState);
@@ -1275,7 +1333,7 @@ export function useGameStore() {
           dispatch({ type: 'ADD_CONTRACTS', contracts: parsed.contracts });
           return { ok: true, message: `Added ${parsed.contracts.length} local contract(s).` };
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
       }
 
@@ -1294,6 +1352,15 @@ export function useGameStore() {
       addToParty: boolean;
       mode: 'llm' | 'offline';
     }): Promise<{ ok: boolean; message: string }> => {
+      if (stateRef.current.combat?.active) {
+        return { ok: false, message: 'Cannot recruit companions during active combat.' };
+      }
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const schema = llmSettingsRef.current.npcSheetSchema;
       const profile = resolveProfileForTask(llmSettingsRef.current, 'npc_sheet_gen');
       let rawJson: string | undefined;
@@ -1310,7 +1377,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'npc_sheet_gen',
-            campaignId: stateRef.current.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'Generate one RPG companion sheet in strict JSON only.' },
               { role: 'user', content: prompt },
@@ -1320,6 +1387,7 @@ export function useGameStore() {
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; recruitment cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'NPC Sheet Gen failed.' };
           rawJson = res.rawText;
@@ -1328,8 +1396,11 @@ export function useGameStore() {
             allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
           }));
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
+      }
+      if (stateRef.current.combat?.active) {
+        return { ok: false, message: 'Cannot recruit companions during active combat.' };
       }
 
       const player = stateRef.current.partyIds
@@ -1357,6 +1428,12 @@ export function useGameStore() {
 
   const personalizeSkillTreeAi = useCallback(
     async (entityId: string): Promise<{ ok: boolean; message: string }> => {
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const entity = stateRef.current.entities[entityId];
       if (!entity) return { ok: false, message: 'Character not found.' };
       const profile = resolveProfileForTask(llmSettingsRef.current, 'skill_tree_gen');
@@ -1371,7 +1448,7 @@ export function useGameStore() {
         const res = await callLlmChatCompletion({
           profile,
           task: 'skill_tree_gen',
-          campaignId: stateRef.current.campaignId,
+          campaignId: reqCampaignId,
           messages: [
             { role: 'system', content: 'Return strict JSON only for naming a 3x10 RPG skill tree.' },
             { role: 'user', content: prompt },
@@ -1382,6 +1459,7 @@ export function useGameStore() {
           hasExplicitCacheBreakpoints: false,
           minMaxTokens: 2200,
         });
+        if (isStale()) return { ok: false, message: 'Campaign changed; skill tree update cancelled.' };
         recordInspector(res.inspector);
         if (!res.ok) return { ok: false, message: res.error ?? 'Skill tree generation failed.' };
         const skinned = applyLlmSkillTreeFlavor(baseTree, res.rawText);
@@ -1393,7 +1471,7 @@ export function useGameStore() {
         dispatch({ type: 'SET_SKILL_TREE', entityId, tree: skinned.tree });
         return { ok: true, message: `Personalized ${ready.name}'s 3×10 skill tree!` };
       } finally {
-        setLlmBusy(false);
+        if (!isStale()) setLlmBusy(false);
       }
     },
     [dispatch, recordInspector, updateLlmSettings],
@@ -1401,6 +1479,12 @@ export function useGameStore() {
 
   const generateCompactionDraft = useCallback(
     async (keepRecent: number, mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = stateRef.current.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
       const feedLen = stateRef.current.feed.length;
       const safeKeep = Math.max(2, Math.min(keepRecent, feedLen));
       const removeCount = feedLen - safeKeep;
@@ -1420,7 +1504,7 @@ export function useGameStore() {
           const res = await callLlmChatCompletion({
             profile,
             task: 'compaction',
-            campaignId: stateRef.current.campaignId,
+            campaignId: reqCampaignId,
             messages: [
               { role: 'system', content: 'Return strict JSON only for compaction summary and sweep checklist.' },
               { role: 'user', content: prompt },
@@ -1430,6 +1514,7 @@ export function useGameStore() {
             totalEstTokens: Math.ceil(prompt.length / 4),
             hasExplicitCacheBreakpoints: false,
           });
+          if (isStale()) return { ok: false, message: 'Campaign changed; compaction cancelled.' };
           recordInspector(res.inspector);
           if (!res.ok) return { ok: false, message: res.error ?? 'Compaction call failed.' };
           const parsed = parseCompactionJson(res.rawText, stateRef.current, removeCount, safeKeep);
@@ -1438,14 +1523,16 @@ export function useGameStore() {
             ...prev,
             allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
           }));
+          compactionMetaRef.current = { campaignId: reqCampaignId, feedLength: feedLen };
           setCompactionDraft(parsed.draft);
           return { ok: true, message: 'Draft ready — review checklist before saving!' };
         } finally {
-          setLlmBusy(false);
+          if (!isStale()) setLlmBusy(false);
         }
       }
 
       const draft = createOfflineCompactionDraft(stateRef.current, removeCount, safeKeep);
+      compactionMetaRef.current = { campaignId: reqCampaignId, feedLength: feedLen };
       setCompactionDraft(draft);
       return { ok: true, message: 'Offline draft ready — review & edit before confirming.' };
     },
@@ -1454,8 +1541,19 @@ export function useGameStore() {
 
   const confirmCompaction = useCallback(
     async (draft: CompactionDraft) => {
+      const meta = compactionMetaRef.current;
+      if (
+        !meta ||
+        meta.campaignId !== stateRef.current.campaignId ||
+        meta.feedLength !== stateRef.current.feed.length
+      ) {
+        compactionMetaRef.current = null;
+        setCompactionDraft(null);
+        return;
+      }
       await recordRollingSnapshot('Before compaction');
       dispatch({ type: 'APPLY_COMPACTION', draft });
+      compactionMetaRef.current = null;
       setCompactionDraft(null);
     },
     [dispatch, recordRollingSnapshot],
@@ -1591,13 +1689,34 @@ export function useGameStore() {
         visitedNodeIds: [startNodeId],
         dialogueFlags: [],
         clock: { day: 1, hour: 9, minute: 0, totalMinutes: 540, totalRounds: 0, lastRefreshDay: 1 },
+        currencies: { gold: 0 },
+        inventory: [],
+        shopStock: {},
+        bounties: [],
+        dynamicItems: [],
+        nodeGatherReadyDay: {},
+        nodeChestLooted: {},
+        ambientNpcState: {},
         entities: resetEntities,
         combat: null,
         pendingRoll: null,
+        lastBattleReport: null,
         chapterSummaries: [],
+        campaignUsage: { ...EMPTY_USAGE_TOTALS },
         dynamicNodes: startNode ? [startNode] : current.dynamicNodes.slice(0, 1),
         resolvedExitTargets: [],
         storyArcs: [],
+        storyClocks: [],
+        storyDirector: {
+          pacing: 'balanced',
+          proseLength: 'medium',
+          dangerLevel: 'standard',
+          tensionPhase: 'calm',
+          turnsSinceArcBeat: 0,
+          turnsSinceEncounter: 0,
+          authorNote: '',
+          pendingNudge: null,
+        },
         feed: current.feed.slice(0, 1),
         previousState: null,
       };
@@ -1783,9 +1902,10 @@ export function useGameStore() {
   const narrateBattleAftermath = useCallback(() => {
     const report = stateRef.current.lastBattleReport;
     if (!report) return;
-    dispatch({ type: 'CLEAR_BATTLE_REPORT' });
     const prompt = `[POST-BATTLE REPORT — narrate the immediate aftermath concisely, stay in character, do NOT re-run combat] Outcome: ${report.outcome.toUpperCase()} | Encounter: ${report.encounterLabel} | Location: ${report.nodeName} | Rounds: ${report.rounds} | Enemies: ${report.enemiesFaced.join(', ')} | Defeated: ${report.defeatedEnemies.join(', ') || 'none'} | XP: +${report.xpGained} | Gold: +${report.goldGained}${report.lootNames.length ? ` | Loot: ${report.lootNames.join(', ')}` : ''}${report.downedAllies.length ? ` | Downed allies: ${report.downedAllies.join(', ')}` : ''}.`;
-    void sendLlmTurn(prompt, 'all', { skipPlayerEcho: true });
+    void sendLlmTurn(prompt, 'all', { skipPlayerEcho: true }).then((ok) => {
+      if (ok) dispatch({ type: 'CLEAR_BATTLE_REPORT' });
+    });
   }, [dispatch, sendLlmTurn]);
 
   const isPlayingAnim =

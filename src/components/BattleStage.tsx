@@ -1,12 +1,10 @@
-import { CSSProperties, useMemo, useState } from 'react';
+import { CSSProperties, useEffect, useMemo, useState } from 'react';
 import {
   Dices,
   Flag,
   Info,
   List,
-  MessageSquare,
   RotateCcw,
-  Send,
   SkipForward,
   Sparkles,
   Swords,
@@ -42,7 +40,7 @@ interface BattleStageProps {
   onSelectAlly?: (id: string) => void;
   llmReady?: boolean;
   onNarrateAftermath?: () => void;
-  onSendParley?: (text: string) => void;
+  onResolveRoll?: (advantageMode: 'normal' | 'advantage' | 'disadvantage', enabledModifierIds: string[]) => void;
   onSkipAnim: () => void;
   onCloseToFeed: () => void;
   onDismissEndBanner: () => void;
@@ -608,7 +606,7 @@ export function BattleStage({
   onSelectAlly,
   llmReady,
   onNarrateAftermath,
-  onSendParley,
+  onResolveRoll,
   onSkipAnim,
   onCloseToFeed,
   onDismissEndBanner,
@@ -617,8 +615,16 @@ export function BattleStage({
   fallbackTurnOrder,
 }: BattleStageProps) {
   const [inspectedId, setInspectedId] = useState<string | null>(null);
-  const [parleyOpen, setParleyOpen] = useState(false);
-  const [parleyText, setParleyText] = useState('');
+  const lockBattleStage = Boolean(state.combat?.active && (state.gameMode ?? 'rpg') === 'rpg');
+
+  useEffect(() => {
+    if (!inspectedId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setInspectedId(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [inspectedId]);
 
   const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
   const snap = activeEvent?.snapshot;
@@ -730,18 +736,6 @@ export function BattleStage({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {onSendParley && state.combat?.active && (
-              <button
-                type="button"
-                onClick={() => setParleyOpen((o) => !o)}
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
-                  parleyOpen ? 'border-amber-300/60 bg-amber-500/20 text-amber-200' : 'border-slate-700 bg-slate-900 text-slate-300'
-                }`}
-                title="Improvise or Parley"
-              >
-                <span className="inline-flex items-center gap-1"><MessageSquare size={11} />RP</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => dispatch({ type: 'SET_AUTO_ROLL', enabled: !state.autoRoll })}
@@ -757,14 +751,16 @@ export function BattleStage({
                 {state.autoRoll ? 'Auto' : 'Roll'}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={onCloseToFeed}
-              className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
-              title="Switch to Classic Feed View"
-            >
-              <span className="inline-flex items-center gap-1"><List size={11} />Feed</span>
-            </button>
+            {!lockBattleStage && (
+              <button
+                type="button"
+                onClick={onCloseToFeed}
+                className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                title="Switch to Classic Feed View"
+              >
+                <span className="inline-flex items-center gap-1"><List size={11} />Feed</span>
+              </button>
+            )}
             <button
               type="button"
               aria-label="Undo last turn"
@@ -813,33 +809,6 @@ export function BattleStage({
           })}
         </div>
 
-        {/* Optional Improvise / Parley Bar */}
-        {parleyOpen && onSendParley && state.combat?.active && (
-          <form
-            className="mt-1.5 flex gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const clean = parleyText.trim();
-              if (!clean) return;
-              onSendParley(clean);
-              setParleyText('');
-              setParleyOpen(false);
-            }}
-          >
-            <input
-              value={parleyText}
-              onChange={(e) => setParleyText(e.target.value)}
-              placeholder="Improvise a move, drop a chandelier, or offer truce..."
-              className="flex-1 rounded-lg border border-amber-300/30 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1.5 text-[10px] font-bold text-slate-950"
-            >
-              <Send size={11} />Send
-            </button>
-          </form>
-        )}
       </header>
 
       {/* Main Parallel JRPG Arena */}
@@ -1182,7 +1151,9 @@ export function BattleStage({
               key={state.pendingRoll.id}
               request={state.pendingRoll}
               onRoll={(adv, ids) =>
-                dispatch({ type: 'RESOLVE_PENDING_ROLL', advantageMode: adv, enabledModifierIds: ids })
+                onResolveRoll
+                  ? onResolveRoll(adv, ids)
+                  : dispatch({ type: 'RESOLVE_PENDING_ROLL', advantageMode: adv, enabledModifierIds: ids })
               }
               onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })}
             />

@@ -174,14 +174,24 @@ export function LlmSettingsPanels({
 
   function deleteSelectedProfile() {
     if (llmSettings.profiles.length <= 1) return;
+    const remaining = llmSettings.profiles.filter((p) => p.id !== profile.id);
+    const nextMain = llmSettings.mainProfileId === profile.id ? remaining[0].id : llmSettings.mainProfileId;
+    setSelectedProfileId(nextMain);
     onUpdateLlmSettings((prev) => {
-      const remaining = prev.profiles.filter((p) => p.id !== profile.id);
-      const nextMain = prev.mainProfileId === profile.id ? remaining[0].id : prev.mainProfileId;
-      setSelectedProfileId(nextMain);
+      const nextRemaining = prev.profiles.filter((p) => p.id !== profile.id);
+      if (nextRemaining.length === 0) return prev;
+      const safeMain = prev.mainProfileId === profile.id ? nextRemaining[0].id : prev.mainProfileId;
+      const nextRoutes = { ...prev.taskRoutes };
+      for (const taskKey of Object.keys(nextRoutes) as (keyof typeof nextRoutes)[]) {
+        if (nextRoutes[taskKey] === profile.id) {
+          nextRoutes[taskKey] = safeMain;
+        }
+      }
       return {
         ...prev,
-        profiles: remaining,
-        mainProfileId: nextMain,
+        profiles: nextRemaining,
+        mainProfileId: safeMain,
+        taskRoutes: nextRoutes,
       };
     });
   }
