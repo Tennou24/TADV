@@ -21,6 +21,17 @@ export function RhythmRingTap({
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
+
+  useEffect(() => {
     if (reduceMotion) return;
     let raf = 0;
     let start = performance.now();
@@ -51,7 +62,12 @@ export function RhythmRingTap({
   const ringScale = reduceMotion ? 1 : Math.max(0.45, 1.35 - progress * 0.9);
 
   return (
-    <div className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Rhythm Ring Tap"
+      className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}
+    >
       <div className="sol-card w-full max-w-[380px] space-y-3 rounded-3xl p-4 text-center" style={{ background: 'var(--p-paper)' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">

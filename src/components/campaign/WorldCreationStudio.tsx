@@ -78,8 +78,12 @@ export function hasSavedWorldDraft(): boolean {
     return Boolean(
       parsed.worldName?.trim() ||
         parsed.worldBible?.trim() ||
+        parsed.startingLocationDesc?.trim() ||
         parsed.protagonist?.name?.trim() ||
-        (parsed.loreEntries && parsed.loreEntries.length > 0),
+        (parsed.loreEntries && parsed.loreEntries.length > 0) ||
+        (parsed.solVenues && parsed.solVenues.length > 0) ||
+        (parsed.solJobs && parsed.solJobs.length > 0) ||
+        (parsed.people && parsed.people.length > 0),
     );
   } catch {
     return false;
@@ -452,6 +456,17 @@ export function WorldCreationStudio({
         setStep(3);
         setStatusToast(ageCheck.error);
         return;
+      }
+      if (solTemplate === 'custom') {
+        for (const p of draft.people) {
+          if (!p.name.trim()) continue;
+          const npcCheck = validateAdultAge(p.profile?.age);
+          if (!npcCheck.ok) {
+            setStep(2);
+            setStatusToast(`${p.name}: ${npcCheck.error}`);
+            return;
+          }
+        }
       }
     }
     setLaunching(true);
@@ -878,6 +893,36 @@ export function WorldCreationStudio({
                             }
                             className="text-rose-300/80"
                             aria-label={`Remove ${p.name}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+                  {(draft.solJobs?.length ?? 0) > 0 && (
+                    <section className="surface space-y-2 rounded-2xl p-3.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Drafted Jobs ({draft.solJobs!.length})
+                      </div>
+                      {draft.solJobs!.map((j, idx) => (
+                        <div key={`${j.id}_${idx}`} className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px]">
+                          <div className="min-w-0">
+                            <span className="font-bold text-white">{j.title}</span>{' '}
+                            <span className="text-[10px] text-slate-400">
+                              ({j.statKey} · {j.basePay}¢)
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                solJobs: (prev.solJobs ?? []).filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="text-rose-300/80"
+                            aria-label={`Remove ${j.title}`}
                           >
                             <Trash2 size={12} />
                           </button>
@@ -2304,17 +2349,28 @@ export function WorldCreationStudio({
                     <div key={key} className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[9.5px] font-bold uppercase text-slate-400">{label}</span>
-                        <input
-                          placeholder="+ custom tag (Enter)"
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              addCustomTag(key, e.currentTarget.value);
-                              e.currentTarget.value = '';
-                            }
+                        <form
+                          className="flex items-center gap-1"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const input = e.currentTarget.elements.namedItem('customTag') as HTMLInputElement | null;
+                            if (!input) return;
+                            addCustomTag(key, input.value);
+                            input.value = '';
                           }}
-                          className="h-6 w-32 rounded border border-white/10 bg-black/30 px-1.5 text-[10px] text-white"
-                        />
+                        >
+                          <input
+                            name="customTag"
+                            placeholder="+ custom tag"
+                            className="h-6 w-28 rounded border border-white/10 bg-black/30 px-1.5 text-[10px] text-white"
+                          />
+                          <button
+                            type="submit"
+                            className="h-6 rounded border border-rose-300/40 bg-rose-400/15 px-1.5 text-[10px] font-bold text-rose-100"
+                          >
+                            +
+                          </button>
+                        </form>
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {Array.from(new Set([...presets, ...(ep[key] ?? [])])).map((tag) => {
@@ -2331,7 +2387,7 @@ export function WorldCreationStudio({
                                   : 'border-white/10 bg-black/25 text-slate-400',
                               )}
                             >
-                              {tag.replace('_', ' ')}
+                              {tag.replace(/_/g, ' ')}
                             </button>
                           );
                         })}

@@ -146,7 +146,7 @@ export function PhoneModal({
                         className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-extrabold text-white"
                         style={{ background: isSystem ? 'var(--p-acc)' : npc?.accentColor ?? '#6b7280' }}
                       >
-                        {isSystem ? 'H' : npc?.monogram ?? '?'}
+                        {isSystem ? state.campaignName.slice(0, 1).toUpperCase() : npc?.monogram ?? '?'}
                         {thread.unread && (
                           <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white bg-rose-500" />
                         )}
@@ -157,7 +157,7 @@ export function PhoneModal({
                             className={cn('truncate text-xs', thread.unread ? 'font-extrabold' : 'font-bold')}
                             style={{ color: 'var(--p-ink)' }}
                           >
-                            {isSystem ? 'Harborlight Town' : npc?.name ?? thread.entityId}
+                            {isSystem ? state.campaignName : npc?.name ?? thread.entityId}
                           </span>
                           <span className="shrink-0 font-mono text-[9px]" style={{ color: 'var(--p-mute)' }}>
                             {last?.timestampLabel ?? ''}
@@ -188,7 +188,7 @@ export function PhoneModal({
                 </button>
                 <span className="sol-hand truncate text-lg" style={{ color: 'var(--p-ink)' }}>
                   {activeThread.entityId === SYSTEM_TOWN_ID
-                    ? 'Harborlight Town'
+                    ? state.campaignName
                     : activeNpc?.name ?? activeThread.entityId}
                 </span>
               </div>
@@ -361,7 +361,10 @@ export function PhoneModal({
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] font-bold">
                     {d.rentDue && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/10 px-2 py-0.5 text-amber-700">
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5"
+                        style={{ background: 'var(--p-warn-bg)', borderColor: 'var(--p-warn-line)', color: 'var(--p-warn)' }}
+                      >
                         <Coins size={10} /> Rent due ({lifeSim.config.weeklyRent}¢)
                       </span>
                     )}
@@ -376,7 +379,8 @@ export function PhoneModal({
                       return (
                         <span
                           key={dt.id}
-                          className="inline-flex items-center gap-1 rounded-full border border-sky-400/40 bg-sky-500/10 px-2 py-0.5 text-sky-700"
+                          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5"
+                          style={{ background: 'var(--p-info-bg)', borderColor: 'var(--p-info-line)', color: 'var(--p-info)' }}
                         >
                           <Sparkles size={10} /> {dt.kind === 'date' ? 'Date' : 'Hangout'}: {npcName} @ {venue} ({SLOT_META[dt.slot].label})
                         </span>

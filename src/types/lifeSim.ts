@@ -486,4 +486,7 @@ export interface LifeSimState {
   memoryAlbum?: MemoryAlbumEntry[];
   keepsakes?: KeepsakeRecord[];
   earnedTitles?: string[];
+  jobs?: JobDef[];
+  events?: LifeEventDef[];
+  indoorNodeIds?: string[];
 }

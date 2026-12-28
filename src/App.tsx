@@ -23,7 +23,7 @@ import { ShelfMatch } from './components/life/minigames/ShelfMatch';
 import { PhoneModal } from './components/life/PhoneModal';
 import { ScenePulseStrip } from './components/life/ScenePulseStrip';
 import { SoLHeader, SoLPolaroidStrip } from './components/life/SoLHeaderExtras';
-import { HARBORLIGHT_EVENTS, HARBORLIGHT_JOBS } from './data/solTemplates';
+import { getSolWorldEvents, getSolWorldJobs } from './data/solTemplates';
 import { MinigameId } from './types/lifeSim';
 import { BottomNav } from './components/layout/BottomNav';
 import { GameHeader } from './components/layout/GameHeader';
@@ -191,13 +191,21 @@ export function App() {
     [isSolMode, state.entities, state.lifeSim, state.currentNodeId],
   );
   const phoneUnreadCount = isSolMode ? getUnreadThreadCount(state.lifeSim?.phone) : 0;
+  const solWorldJobs = useMemo(
+    () => (isSolMode ? getSolWorldJobs(state) : []),
+    [isSolMode, state.lifeSim?.jobs, state.lifeSim?.config.templateId],
+  );
+  const solWorldEvents = useMemo(
+    () => (isSolMode ? getSolWorldEvents(state) : []),
+    [isSolMode, state.lifeSim?.events, state.lifeSim?.config.templateId],
+  );
   const activeLifeEvent = useMemo(() => {
     if (!isSolMode || !state.lifeSim?.activeEventId) return null;
-    return HARBORLIGHT_EVENTS.find((e) => e.id === state.lifeSim!.activeEventId) ?? null;
-  }, [isSolMode, state.lifeSim?.activeEventId]);
+    return solWorldEvents.find((e) => e.id === state.lifeSim!.activeEventId) ?? null;
+  }, [isSolMode, solWorldEvents, state.lifeSim?.activeEventId]);
   const solJobHere = useMemo(
-    () => (isSolMode ? HARBORLIGHT_JOBS.find((j) => j.venueNodeId === state.currentNodeId) : undefined),
-    [isSolMode, state.currentNodeId],
+    () => (isSolMode ? solWorldJobs.find((j) => j.venueNodeId === state.currentNodeId) : undefined),
+    [isSolMode, solWorldJobs, state.currentNodeId],
   );
   const solTrainHere = useMemo(() => {
     if (!isSolMode) return undefined;
@@ -207,13 +215,19 @@ export function App() {
       case 'hl_park': return { statKey: 'empathy' as const, label: 'Volunteer · +Empathy' };
       case 'hl_home': return { statKey: 'craft' as const, label: 'Sketch / Craft' };
       case 'hl_cafe': return { statKey: 'charm' as const, label: 'Chat & Learn · +Charm' };
+      case 'ah_campus': return { statKey: 'wit' as const, label: 'Study · +Wit' };
+      case 'ah_kitchen': return { statKey: 'craft' as const, label: 'Cook / Prep · +Craft' };
+      case 'ah_rooftop': return { statKey: 'empathy' as const, label: 'Tend Herbs · +Empathy' };
+      case 'ah_cafe': return { statKey: 'charm' as const, label: 'Chat & Learn · +Charm' };
+      case 'ah_living': return { statKey: 'fitness' as const, label: 'Stretch · +Fitness' };
+      case 'sol_origin': return { statKey: 'craft' as const, label: 'Practice / Craft' };
       default: return undefined;
     }
   }, [isSolMode, state.currentNodeId]);
   const solEventHere = useMemo(() => {
     if (!isSolMode) return undefined;
-    return getAvailableEventsAtCurrentVenue(state, HARBORLIGHT_EVENTS)[0];
-  }, [isSolMode, state]);
+    return getAvailableEventsAtCurrentVenue(state, solWorldEvents)[0];
+  }, [isSolMode, state, solWorldEvents]);
   const adviseNpc = adviseNpcId ? state.entities[adviseNpcId] ?? null : null;
   const showBattleStage =
     !showWelcome &&
@@ -249,6 +263,11 @@ export function App() {
     setDrawer(null);
     setSelectedTargetId(null);
     setChatTargetId('all');
+    setPhoneOpen(false);
+    setDateModalOpen(false);
+    setAdviseNpcId(null);
+    setActiveMinigame(null);
+    setSolToast(null);
   }, [state.campaignId]);
   useEffect(() => {
     if (!showBattleStage) return;
@@ -273,6 +292,11 @@ export function App() {
       else if (compactionDraft) setCompactionDraft(null);
       else if (pendingExpansion) setPendingExpansion(null);
       else if (inspectedAmbient) setInspectedAmbient(null);
+      else if (activeMinigame) setActiveMinigame(null);
+      else if (dateModalOpen) setDateModalOpen(false);
+      else if (adviseNpcId) setAdviseNpcId(null);
+      else if (phoneOpen) setPhoneOpen(false);
+      else if (activeLifeEvent) dispatch({ type: 'SOL_CLEAR_ACTIVE_EVENT' });
       else if (campaignOpen) setCampaignOpen(false);
       else if (drawer) setDrawer(null);
       else if (studioMode) setStudioMode(null);
@@ -282,7 +306,7 @@ export function App() {
       else void CapacitorApp.exitApp();
     });
     return () => { void listener.then((handle) => handle.remove()); };
-  }, [portraitTarget, bgTarget, inspectedRecord, compactionDraft, pendingExpansion, inspectedAmbient, campaignOpen, drawer, studioMode, showBattleStage, showWelcome, dispatch, returnToLanding, setCompactionDraft, setPendingExpansion]);
+  }, [portraitTarget, bgTarget, inspectedRecord, compactionDraft, pendingExpansion, inspectedAmbient, activeMinigame, dateModalOpen, adviseNpcId, phoneOpen, activeLifeEvent, campaignOpen, drawer, studioMode, showBattleStage, showWelcome, dispatch, returnToLanding, setCompactionDraft, setPendingExpansion]);
 
   function openSettings(section: SettingsSection = 'general') {
     setSettingsSection(section);
@@ -392,6 +416,11 @@ export function App() {
       isLandingSettings={showWelcome || Boolean(studioMode)}
       onTravelExit={handleExit}
       onFastTravel={handleFastTravel}
+      onStartDate={(entityIds, venueNodeId) => {
+        dispatch({ type: 'SOL_START_DATE', entityIds, venueNodeId, profileId: 'date' });
+        setDrawer(null);
+        setDateModalOpen(true);
+      }}
       textScale={textScale}
       onTextScaleChange={setTextScale}
       reduceMotion={reduceMotion}
@@ -465,7 +494,7 @@ export function App() {
   const contextAvailable = Boolean(
     node && !state.pendingRoll && !combatDefeat && (state.combat?.active ? playerCanAct : hasExplorationActions),
   );
-  const interfaceBlocked = showBattleStage || Boolean(drawer || phoneOpen || dateModalOpen || activeMinigame || activeLifeEvent || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget || bgTarget);
+  const interfaceBlocked = showBattleStage || Boolean(drawer || phoneOpen || dateModalOpen || adviseNpc || activeMinigame || activeLifeEvent || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget || bgTarget);
 
   return (
     <div
@@ -641,9 +670,9 @@ export function App() {
                 dispatch({ type: 'SOL_SET_EXPLICIT_POSITION', position, customPosition })
               }
               onTapCommand={(cmd, note) => {
+                if (llmBusy) return;
                 const activeScene = state.lifeSim!.activeScene!;
-                const targetId =
-                  activeScene.targetId !== 'all' ? activeScene.targetId : activeScene.partnerIds[0] ?? 'all';
+                const targetId = activeScene.targetId;
                 dispatch({
                   type: 'SOL_EXPLICIT_COMMAND',
                   commandId: cmd.id,
@@ -806,6 +835,7 @@ export function App() {
       {isSolMode && (
         <div className={`sol-shell sol-theme-${effectiveSolTheme}`}>
           <AdviseModal
+            key={adviseNpc?.id ?? 'advise_none'}
             npc={adviseNpc}
             state={state}
             onAnswer={(entityId, choiceId) => {

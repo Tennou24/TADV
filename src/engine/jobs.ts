@@ -11,6 +11,26 @@ export const SYNERGY_XP_MULTIPLIER = 1.35;
 export const SYNERGY_BOND_BONUS = 20;
 export const RAINY_INDOOR_XP_MULTIPLIER = 1.25;
 export const INDOOR_VENUE_IDS = new Set(['hl_cafe', 'hl_bookstore', 'hl_library', 'hl_gym', 'hl_home']);
+const AOI_HILL_FALLBACK_INDOOR_IDS = new Set(['ah_living', 'ah_kitchen', 'ah_cafe', 'ah_mart']);
+
+export function getWorldJobs(state: Pick<GameStateSnapshot, 'lifeSim'>): JobDef[] {
+  return Array.isArray(state.lifeSim?.jobs) ? state.lifeSim!.jobs! : [];
+}
+
+export function isIndoorVenue(
+  state: Pick<GameStateSnapshot, 'lifeSim'>,
+  venueNodeId: string,
+): boolean {
+  const custom = state.lifeSim?.indoorNodeIds;
+  if (Array.isArray(custom)) return custom.includes(venueNodeId);
+  if (state.lifeSim?.config.templateId === 'aoi_hill') {
+    return AOI_HILL_FALLBACK_INDOOR_IDS.has(venueNodeId);
+  }
+  if (state.lifeSim?.config.templateId === 'harborlight') {
+    return INDOOR_VENUE_IDS.has(venueNodeId);
+  }
+  return false;
+}
 
 const CONDITION_PAY_MULT: Record<ConditionTier, number> = {
   slump: 0.85,
@@ -100,7 +120,7 @@ export function previewJobShift(
   const synergyNpcs = getSynergyNpcsAtVenue(state, job.venueNodeId);
   const synergyActive = synergyNpcs.length > 0;
   const basePay = Math.round(job.basePay * levelMult * reliabilityMult * conditionMult);
-  const rainMult = life.weather === 'rainy' && INDOOR_VENUE_IDS.has(job.venueNodeId) ? RAINY_INDOOR_XP_MULTIPLIER : 1;
+  const rainMult = life.weather === 'rainy' && isIndoorVenue(state, job.venueNodeId) ? RAINY_INDOOR_XP_MULTIPLIER : 1;
   const xpGain = Math.round(job.statXp * (synergyActive ? SYNERGY_XP_MULTIPLIER : 1) * rainMult);
   return {
     basePay,
@@ -164,9 +184,12 @@ export function performJobShift(
 
   const nextGold = (state.currencies.gold ?? 0) + totalPay;
   const energySpent = life.energy < job.energyCost ? life.energy : job.energyCost;
+  const targetNodeId = state.dynamicNodes.some((n) => n.id === job.venueNodeId)
+    ? job.venueNodeId
+    : state.currentNodeId;
   const baseWithWork: GameStateSnapshot = {
     ...state,
-    currentNodeId: job.venueNodeId,
+    currentNodeId: targetNodeId,
     currencies: { ...state.currencies, gold: nextGold },
     entities: nextEntities,
     lifeSim: {
@@ -231,7 +254,7 @@ export function performTrainActivity(
     return { ok: false, state, xpGain: 0, slept: false, message: 'No Slice of Life state.', pills: [] };
   }
   const synergyNpcs = getSynergyNpcsAtVenue(state, venueNodeId);
-  const rainMult = life.weather === 'rainy' && INDOOR_VENUE_IDS.has(venueNodeId) ? RAINY_INDOOR_XP_MULTIPLIER : 1;
+  const rainMult = life.weather === 'rainy' && isIndoorVenue(state, venueNodeId) ? RAINY_INDOOR_XP_MULTIPLIER : 1;
   const xpGain = Math.round(45 * (synergyNpcs.length > 0 ? SYNERGY_XP_MULTIPLIER : 1) * rainMult);
   const statRes = addLifeStatXp(life.stats, statKey, xpGain);
 
@@ -308,7 +331,17 @@ export function payRentNow(
   }
 
   if (mode === 'loan') {
-    const loanAmt = rent.overdueAmount > 0 ? rent.overdueAmount : life.config.weeklyRent;
+    const existingLoan = rent.loanBalance ?? 0;
+    const maxLoan = rent.overdueAmount > 0 ? rent.overdueAmount : life.config.weeklyRent;
+    if (existingLoan >= maxLoan) {
+      return {
+        ok: false,
+        state,
+        paid: 0,
+        message: `You already have an active ${existingLoan}¢ Harbor Loan covering this balance. Repay it before borrowing again.`,
+      };
+    }
+    const loanAmt = Math.max(0, maxLoan - existingLoan);
     return {
       ok: true,
       state: {
@@ -318,7 +351,7 @@ export function payRentNow(
           ...life,
           rent: {
             ...rent,
-            loanBalance: (rent.loanBalance ?? 0) + loanAmt,
+            loanBalance: existingLoan + loanAmt,
           },
         },
       },
@@ -394,7 +427,7 @@ export function processSundayRentRollover(
     };
   }
 
-  const nextMood = Math.max(10, life.mood - 12);
+  const nextMood = Math.min(life.mood, Math.max(10, life.mood - 12));
   return {
     state: {
       ...state,
@@ -429,6 +462,7 @@ export function createStarterErrands(day = 1): BountyQuest[] {
       rewardGold: 45,
       rewardXp: 0,
       status: 'available',
+      isDynamic: true,
       createdDay: day,
       category: 'deliver',
       giverName: 'Mika Sato',
@@ -447,6 +481,7 @@ export function createStarterErrands(day = 1): BountyQuest[] {
       rewardGold: 40,
       rewardXp: 0,
       status: 'available',
+      isDynamic: true,
       createdDay: day,
       category: 'investigate',
       giverName: 'Ren Takahashi',
@@ -465,6 +500,7 @@ export function createStarterErrands(day = 1): BountyQuest[] {
       rewardGold: 38,
       rewardXp: 0,
       status: 'available',
+      isDynamic: true,
       createdDay: day,
       category: 'investigate',
       giverName: 'Noa Lind',
@@ -483,6 +519,7 @@ export function createStarterErrands(day = 1): BountyQuest[] {
       rewardGold: 42,
       rewardXp: 0,
       status: 'available',
+      isDynamic: true,
       createdDay: day,
       category: 'deliver',
       giverName: 'Devon Reyes',

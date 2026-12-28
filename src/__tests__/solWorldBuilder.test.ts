@@ -85,7 +85,7 @@ describe('Slice-of-Life World Builder autocomplete & Aoi Hill routing', () => {
     expect(world.entities.sol_npc_1.lifeProfile?.sexRole).toBe('service');
   });
 
-  it('supports SoL protagonist AI polish with adult age floor and optional explicitProfile', () => {
+  it('rejects underage protagonist age in parseSolProtagonistAssistJson and parses explicitProfile', () => {
     const draft = createEmptyWorldDraft();
     draft.gameMode = 'slice_of_life';
     draft.solConfig = { templateId: 'custom', contentMode: 'explicit' };
@@ -93,10 +93,21 @@ describe('Slice-of-Life World Builder autocomplete & Aoi Hill routing', () => {
     expect(p).toContain('integer age >= 18');
     expect(p).toContain('explicitProfile');
 
-    const parsed = parseSolProtagonistAssistJson(
+    const bad = parseSolProtagonistAssistJson(
       JSON.stringify({
         name: 'Sam',
         age: '16',
+        pronouns: 'they/them',
+        background: 'Barista in town.',
+      }),
+      { explicitMode: true },
+    );
+    expect(bad.ok).toBe(false);
+
+    const parsed = parseSolProtagonistAssistJson(
+      JSON.stringify({
+        name: 'Sam',
+        age: '24',
         pronouns: 'they/them',
         background: 'Barista in town.',
         explicitProfile: { preferredTempo: 'steady', sexRole: 'switch', turnOns: ['eye_contact'] },

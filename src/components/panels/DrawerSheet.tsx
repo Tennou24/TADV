@@ -44,6 +44,7 @@ export function DrawerSheet(
     onOpenAdvise?: (npcId: string) => void;
     onSolToast?: (toast: AffectionToastData) => void;
     onOpenEvent?: (eventId: string) => void;
+    onStartDate?: (entityIds: string[], venueNodeId: string) => void;
   },
 ) {
   if (!props.tab) return null;
@@ -64,9 +65,9 @@ export function DrawerSheet(
       tall
     >
       {tab === 'character' && (isSol ? <MePanel {...props} /> : <CharacterPanel {...props} />)}
-      {tab === 'party' && (isSol ? <BondsPanel {...props} onOpenAdvise={props.onOpenAdvise} onToast={props.onSolToast} onOpenEvent={props.onOpenEvent} /> : <PartyPanel {...props} />)}
+      {tab === 'party' && (isSol ? <BondsPanel {...props} onOpenAdvise={props.onOpenAdvise} onToast={props.onSolToast} onOpenEvent={props.onOpenEvent} onStartDate={props.onStartDate} /> : <PartyPanel {...props} />)}
       {(tab === 'bag' || tab === 'shop') && (isSol ? <SolBagPanel {...props} /> : <InventoryPanel {...props} />)}
-      {tab === 'quests' && (isSol ? <LifePanel {...props} onOpenEvent={props.onOpenEvent} /> : <JournalPanel {...props} />)}
+      {tab === 'quests' && (isSol ? <LifePanel {...props} onOpenEvent={props.onOpenEvent} onStartDate={props.onStartDate} /> : <JournalPanel {...props} />)}
       {(tab === 'map' || tab === 'codex') && (isSol ? <SolTownPanel {...props} /> : <WorldPanel {...props} />)}
       {tab === 'settings' && <SettingsPanel {...props} />}
     </BottomSheet>

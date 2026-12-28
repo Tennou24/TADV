@@ -254,7 +254,7 @@ export function sleepLifeRollover(
   const weather = computeWeather(state.rngSeed, nextDay, season);
   const energy = fatigued ? Math.min(life.maxEnergy, 80) : life.maxEnergy;
   const nextMood = clamp100(fatigued ? life.mood - 5 : Math.max(life.mood, Math.min(72, life.mood + 8)));
-  const condition = computeCondition(nextMood, energy, fatigued);
+  const condition = computeCondition(nextMood, energy, false);
 
   const nextLife: LifeSimState = {
     ...life,
@@ -267,11 +267,8 @@ export function sleepLifeRollover(
     energy,
     mood: nextMood,
     condition,
-    lateNightFatigue: fatigued,
+    lateNightFatigue: false,
   };
-
-  // Clear temporary fatigue flag on the morning after once applied to morning Energy.
-  nextLife.lateNightFatigue = false;
 
   const messages: string[] = [];
   const labelPrefix = options.reason ? `${options.reason} ` : '';
@@ -312,7 +309,14 @@ export function advanceLifeSlot(
   const currentIdx = TIME_SLOTS.indexOf(life.slot);
 
   if (currentIdx === TIME_SLOTS.length - 1) {
-    return sleepLifeRollover(state, ruleset, pack, {
+    const moodAdjustedState: GameStateSnapshot =
+      options.moodDelta && options.moodDelta !== 0
+        ? {
+            ...state,
+            lifeSim: { ...life, mood: clamp100(life.mood + options.moodDelta) },
+          }
+        : state;
+    return sleepLifeRollover(moodAdjustedState, ruleset, pack, {
       lateNight: Boolean(options.strenuous || life.lateNightFatigue),
       reason: options.reason ?? 'Turned in after a late night.',
     });
@@ -325,8 +329,7 @@ export function advanceLifeSlot(
 
   const energy = clamp100(life.energy + (options.energyDelta ?? 0));
   const mood = clamp100(life.mood + (options.moodDelta ?? 0));
-  const lateNightFatigue =
-    life.lateNightFatigue || (life.slot === 'night' && Boolean(options.strenuous));
+  const lateNightFatigue = life.lateNightFatigue;
   const condition = computeCondition(mood, energy, lateNightFatigue);
 
   const nextLife: LifeSimState = {

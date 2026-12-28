@@ -170,10 +170,19 @@ export function FeedMessage({
                 </div>
               </div>
             ) : entry.romaji ? (
-              <div className="inline-block w-full rounded-2xl border border-[#E6D8C0] bg-[#FFFDF7] px-3 py-2 text-left text-[#3C3328] shadow-xs">
+              <div
+                className="inline-block w-full rounded-2xl border px-3 py-2 text-left shadow-xs"
+                style={{
+                  background: 'var(--p-card, #FFFDF7)',
+                  borderColor: 'var(--p-line, #E6D8C0)',
+                  color: 'var(--p-ink, #3C3328)',
+                }}
+              >
                 <div className="font-serif text-[14px] font-semibold leading-5">{entry.romaji}</div>
-                <div className="my-1 border-t border-dashed border-[#D8C7AB]" />
-                <div className="text-[11.5px] italic leading-4 text-[#7E6F59]">{entry.text}</div>
+                <div className="my-1 border-t border-dashed" style={{ borderColor: 'var(--p-line, #D8C7AB)' }} />
+                <div className="text-[11.5px] italic leading-4" style={{ color: 'var(--p-sub, #7E6F59)' }}>
+                  {entry.text}
+                </div>
               </div>
             ) : (
               <div className={cn('story-copy inline-block text-left', isPlayer ? 'rounded-2xl rounded-tr-sm border border-amber-200/12 bg-amber-200/[0.05] px-3 py-1.5 text-amber-50/90' : 'text-slate-200')}>

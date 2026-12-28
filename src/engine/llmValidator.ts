@@ -24,6 +24,7 @@ import { getPartyAverageLevel } from './dynamicEnemies';
 import { addLifeStatXp } from './jobs';
 import { computeCondition } from './lifeClock';
 import { appendPhoneMessage, ensurePhoneState } from './lifePhone';
+import { getNpcsAtVenue } from './lifeSchedules';
 import { scheduleDate } from './dates';
 import { applyBondDelta, createInitialRelationship, giveGiftToNpc } from './relationships';
 import { normalizeRomajiSegments } from './romaji';
@@ -539,8 +540,14 @@ export function repairAndValidateTurnEnvelope(
 
   const turn_cost = obj.turn_cost === 'action' ? 'action' : 'free';
   let heat: HeatLevel | undefined;
-  if (typeof obj.heat === 'number' && Number.isFinite(obj.heat)) {
-    heat = Math.max(0, Math.min(3, Math.round(obj.heat))) as HeatLevel;
+  const rawHeat =
+    typeof obj.heat === 'number'
+      ? obj.heat
+      : typeof obj.heat === 'string' && obj.heat.trim() !== ''
+        ? Number(obj.heat.trim())
+        : NaN;
+  if (Number.isFinite(rawHeat)) {
+    heat = Math.max(0, Math.min(3, Math.round(rawHeat))) as HeatLevel;
   }
 
   if (segments.length === 0 && engine_ops.length === 0 && !roll_request && codex_ops.length === 0) {
@@ -719,9 +726,33 @@ export function applyValidatedEnvelopeExtras(
     'rest',
     'grant_xp',
   ]);
+  const RPG_ONLY_EXTRA_OPS = new Set([
+    'discover_location',
+    'adjust_hp',
+    'adjust_mp',
+    'start_story_arc',
+    'advance_story_arc',
+    'create_contract',
+    'progress_contract',
+    'complete_contract',
+    'start_clock',
+    'tick_clock',
+    'equip_item',
+    'recruit_companion',
+    'leave_party',
+    'apply_status',
+    'clear_status',
+    'advance_time',
+    'rest',
+    'grant_xp',
+  ]);
   for (const op of envelope.engine_ops) {
     if (next.combat?.active && COMBAT_BLOCKED_EXTRA_OPS.has(op.op)) {
       warnings.push(`Skipped ${op.op} (blocked during active combat)`);
+      continue;
+    }
+    if ((next.gameMode ?? 'rpg') === 'slice_of_life' && next.lifeSim && RPG_ONLY_EXTRA_OPS.has(op.op)) {
+      warnings.push(`Blocked RPG op "${op.op}" in slice_of_life mode`);
       continue;
     }
     if (op.op === 'discover_location') {
@@ -1592,8 +1623,8 @@ export function applyValidatedEnvelopeExtras(
       const life = next.lifeSim;
       if (op.op === 'adjust_bond') {
         const ent = next.entities[op.entityId];
-        if (!ent || ent.isPlayer) {
-          warnings.push(`Skipped adjust_bond (unknown NPC "${op.entityId}")`);
+        if (!ent || ent.isPlayer || ent.relationship?.archived) {
+          warnings.push(`Skipped adjust_bond (unknown or archived NPC "${op.entityId}")`);
           continue;
         }
         const clamped = Math.max(-5, Math.min(3, Math.round(op.delta)));
@@ -1627,8 +1658,8 @@ export function applyValidatedEnvelopeExtras(
         const ent = next.entities[op.entityId];
         const invIdx = next.inventory.findIndex((e) => e.itemId === op.itemId && e.qty > 0);
         const itemDef = mergePack(next).items.find((i) => i.id === op.itemId);
-        if (!ent || ent.isPlayer || invIdx === -1 || !itemDef) {
-          warnings.push(`Skipped gift_item (missing NPC or item "${op.itemId}")`);
+        if (!ent || ent.isPlayer || ent.relationship?.archived || invIdx === -1 || !itemDef || itemDef.giftable === false) {
+          warnings.push(`Skipped gift_item (missing/archived NPC or non-giftable item "${op.itemId}")`);
           continue;
         }
         const gRes = giveGiftToNpc(ent, itemDef, life);
@@ -1647,7 +1678,8 @@ export function applyValidatedEnvelopeExtras(
         appliedNotes.push(gRes.message);
       } else if (op.op === 'log_relationship_milestone') {
         const ent = next.entities[op.entityId];
-        if (!ent || ent.isPlayer) continue;
+        const cleanLabel = op.label.trim().slice(0, 80);
+        if (!ent || ent.isPlayer || ent.relationship?.archived || !cleanLabel) continue;
         const rel = ent.relationship ?? createInitialRelationship({ met: true });
         next = {
           ...next,
@@ -1659,14 +1691,14 @@ export function applyValidatedEnvelopeExtras(
                 ...rel,
                 milestones: [
                   ...(rel.milestones ?? []),
-                  { id: `ms_rp_${next.nextIdCounter}`, tier: rel.tier, day: life.day, label: op.label.trim().slice(0, 80) },
+                  { id: `ms_rp_${next.nextIdCounter}`, tier: rel.tier, day: life.day, label: cleanLabel },
                 ],
               },
             },
           },
           nextIdCounter: next.nextIdCounter + 1,
         };
-        appliedNotes.push(`Milestone: ${op.label.slice(0, 32)}`);
+        appliedNotes.push(`Milestone: ${cleanLabel.slice(0, 32)}`);
       } else if (op.op === 'propose_date') {
         const sched = scheduleDate(next, {
           entityId: op.entityId,
@@ -1682,6 +1714,11 @@ export function applyValidatedEnvelopeExtras(
           warnings.push(sched.message);
         }
       } else if (op.op === 'send_phone_ping') {
+        const ent = next.entities[op.entityId];
+        if (!ent || ent.isPlayer || ent.relationship?.archived) {
+          warnings.push(`Skipped send_phone_ping (invalid or archived NPC "${op.entityId}")`);
+          continue;
+        }
         const phone = ensurePhoneState(life);
         const dailyReset = phone.lastPingDay !== life.day;
         const count = dailyReset ? 0 : phone.dailyNpcPingCount;
@@ -1693,14 +1730,15 @@ export function applyValidatedEnvelopeExtras(
           { ...phone, lastPingDay: life.day, dailyNpcPingCount: count + 1, lastPingByEntity: { ...phone.lastPingByEntity, [op.entityId]: life.day } },
           op.entityId,
           { id: `pm_rp_${next.nextIdCounter}`, sender: 'npc', text: op.text.trim().slice(0, 280), day: life.day, slot: life.slot, timestampLabel: `D${life.day} ${life.slot}` },
+          { markUnread: true },
         );
         next = { ...next, nextIdCounter: next.nextIdCounter + 1, lifeSim: { ...life, phone: nextPhone } };
         appliedNotes.push('Phone text received');
       } else if (op.op === 'update_life_profile_discovery') {
         const ent = next.entities[op.entityId];
-        if (!ent || ent.isPlayer) continue;
-        const rel = ent.relationship ?? createInitialRelationship({ met: true });
         const tag = op.tag.trim().toLowerCase();
+        if (!ent || ent.isPlayer || ent.relationship?.archived || !tag) continue;
+        const rel = ent.relationship ?? createInitialRelationship({ met: true });
         next = {
           ...next,
           entities: {
@@ -1748,6 +1786,10 @@ export function applyValidatedEnvelopeExtras(
       const customPos = posPreset === 'custom' && op.position ? op.position.trim().slice(0, 48) : undefined;
 
       if (op.op === 'begin_scene') {
+        if (next.lifeSim?.activeScene) {
+          warnings.push('Skipped begin_scene (an explicit scene is already active)');
+          continue;
+        }
         const created = createActiveExplicitScene(next, partnerIds, {
           tempo: op.tempo,
           position: posPreset,
@@ -1761,11 +1803,17 @@ export function applyValidatedEnvelopeExtras(
         appliedNotes.push(`Started explicit scene`);
       } else if (next.lifeSim?.activeScene) {
         const cur = next.lifeSim.activeScene;
+        const activeGate = canGroupBeIntimate(cur.partnerIds, preTurnSnapshot);
+        if (!activeGate.allowed) {
+          warnings.push(`Dropped escalate_intimacy (active scene locked: ${activeGate.blockedReasons.join(' | ')})`);
+          continue;
+        }
         const requestedHeat = op.targetHeat ?? cur.heat;
         const clampedHeat =
           cur.pacing !== 'direct' && requestedHeat > cur.heat + 1
             ? (Math.min(3, cur.heat + 1) as HeatLevel)
             : requestedHeat;
+        const nextPosition = posPreset ?? cur.position;
         next = {
           ...next,
           lifeSim: {
@@ -1773,8 +1821,8 @@ export function applyValidatedEnvelopeExtras(
             activeScene: {
               ...cur,
               tempo: op.tempo ?? cur.tempo,
-              position: posPreset ?? cur.position,
-              customPosition: customPos ?? cur.customPosition,
+              position: nextPosition,
+              customPosition: nextPosition === 'custom' ? (customPos ?? cur.customPosition) : undefined,
               heat: clampedHeat,
             },
           },
@@ -1796,19 +1844,20 @@ export function applyValidatedEnvelopeExtras(
     }
   }
 
-  // Soft non-blocking warning if a locked SoL turn emits heat >= 2 (no extra LLM call, no retry loop).
+  // Soft non-blocking warning if a locked SoL turn emits heat >= 2 (scoped strictly to active/present non-archived NPCs).
   if (
     (preTurnSnapshot.gameMode ?? 'rpg') === 'slice_of_life' &&
     envelope.heat !== undefined &&
     envelope.heat >= 2
   ) {
     const activeIds = preTurnSnapshot.lifeSim?.activeScene?.partnerIds ?? [];
-    const anyAllowedActive =
-      activeIds.length > 0 && canGroupBeIntimate(activeIds, preTurnSnapshot).allowed;
-    const anyPresentAllowed = Object.values(preTurnSnapshot.entities).some(
-      (e) => !e.isPlayer && canBeIntimate(e, preTurnSnapshot).allowed,
-    );
-    if (!anyAllowedActive && !anyPresentAllowed) {
+    const allowed =
+      activeIds.length > 0
+        ? canGroupBeIntimate(activeIds, preTurnSnapshot).allowed
+        : getNpcsAtVenue(preTurnSnapshot, preTurnSnapshot.currentNodeId).some(
+            (e) => !e.isPlayer && !e.relationship?.archived && canBeIntimate(e, preTurnSnapshot).allowed,
+          );
+    if (!allowed) {
       warnings.push(`Turn emitted heat ${envelope.heat} while explicit scene is locked — review or Retry/Edit.`);
     }
   }

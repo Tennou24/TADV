@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Coffee, FastForward, X } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 
@@ -36,6 +36,16 @@ export function OrderBuilder({
   const [picked, setPicked] = useState<string[]>([]);
   const [hits, setHits] = useState(0);
   const ticket = TICKETS[round];
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
 
   function toggle(id: string) {
     setPicked((prev) =>
@@ -57,7 +67,12 @@ export function OrderBuilder({
   }
 
   return (
-    <div className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Order Builder"
+      className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}
+    >
       <div className="sol-card w-full max-w-[400px] space-y-3 rounded-3xl p-4" style={{ background: 'var(--p-paper)' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">

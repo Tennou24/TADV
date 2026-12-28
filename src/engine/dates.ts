@@ -10,6 +10,7 @@ import {
 } from '../types/lifeSim';
 import { Ruleset } from '../types/ruleset';
 import { advanceLifeSlot, computeCondition, TIME_SLOTS } from './lifeClock';
+import { validateAdultAge } from './lifeProfile';
 import {
   applyBondDelta,
   createInitialRelationship,
@@ -59,8 +60,21 @@ export function scheduleDate(
   if (!npc || npc.isPlayer || npc.relationship?.archived) {
     return { ok: false, state, conflicts: [], message: 'Resident not found.' };
   }
-  if ((npc.lifeProfile?.age ?? 0) < 18) {
-    return { ok: false, state, conflicts: [], message: 'Character must be 18+.' };
+  if (!validateAdultAge(npc.lifeProfile?.age).ok) {
+    return { ok: false, state, conflicts: [], message: 'Character must be an adult aged 18+.' };
+  }
+  if (input.day < life.day || (input.day === life.day && TIME_SLOTS.indexOf(input.slot) < TIME_SLOTS.indexOf(life.slot))) {
+    return { ok: false, state, conflicts: [], message: 'Cannot schedule plans in the past.' };
+  }
+  const existingSameNpc = (life.scheduledDates ?? []).some(
+    (d) =>
+      d.status === 'scheduled' &&
+      d.entityId === input.entityId &&
+      d.day === input.day &&
+      d.slot === input.slot,
+  );
+  if (existingSameNpc) {
+    return { ok: false, state, conflicts: [], message: `${npc.name} is already scheduled in that slot.` };
   }
   if (npc.relationship?.status === 'tense') {
     return { ok: false, state, conflicts: [], message: `${npc.name} is tense right now — apologize first before booking plans.` };
@@ -136,12 +150,25 @@ export function startDateSession(
 ): { ok: boolean; state: GameStateSnapshot; message: string } {
   const life = state.lifeSim;
   if (!life) return { ok: false, state, message: 'No Slice of Life state.' };
-  const validIds = entityIds.filter((id) => {
+  if (profileId === 'explicit') {
+    return {
+      ok: false,
+      state,
+      message: 'Explicit sex scenes must start through createActiveExplicitScene / SOL_BEGIN_EXPLICIT_SCENE.',
+    };
+  }
+  const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
+  const playerAgeVal = player?.lifeProfile?.age ?? player?.age;
+  if (!player || !validateAdultAge(playerAgeVal).ok) {
+    return { ok: false, state, message: 'Protagonist must be an adult aged 18 or older.' };
+  }
+  const validIds = Array.from(new Set(entityIds)).filter((id) => {
     const ent = state.entities[id];
-    return Boolean(ent && !ent.isPlayer && !ent.relationship?.archived);
+    const ageVal = ent?.lifeProfile?.age ?? ent?.age;
+    return Boolean(ent && !ent.isPlayer && !ent.relationship?.archived && validateAdultAge(ageVal).ok);
   });
   if (validIds.length === 0) {
-    return { ok: false, state, message: 'Select at least one resident to spend time with.' };
+    return { ok: false, state, message: 'Select at least one adult resident (18+) to spend time with.' };
   }
   const pulse = createScenePulseState(profileId, validIds, venueNodeId, life.energy);
   const names = validIds.map((id) => state.entities[id].name.split(' ')[0]).join(' & ');
@@ -316,13 +343,16 @@ export function finishDateSession(
     const totalRawBond = reward.bond + outfitBonus;
 
     // Increment hangoutsCompleted FIRST so crossing into Tier 3 unlocks cleanly!
+    const repaired = rel.status === 'tense' && pulse.profileId === 'repair' && vibe !== 'awkward';
+    const restoredStatus =
+      rel.previousRomanticStatus ??
+      (rel.tier >= 3 ? 'close_friend' : rel.tier === 2 ? 'friend' : 'acquaintance');
     const baseRel = {
       ...rel,
       met: true,
-      status: rel.status === 'unmet' ? 'acquaintance' : rel.status === 'tense' && pulse.profileId === 'repair' && vibe !== 'awkward'
-        ? (rel.tier >= 3 ? 'close_friend' : rel.tier === 2 ? 'friend' : 'acquaintance')
-        : rel.status,
-      tensionReason: pulse.profileId === 'repair' && vibe !== 'awkward' ? undefined : rel.tensionReason,
+      status: rel.status === 'unmet' ? 'acquaintance' : repaired ? restoredStatus : rel.status,
+      previousRomanticStatus: repaired ? undefined : rel.previousRomanticStatus,
+      tensionReason: repaired ? undefined : rel.tensionReason,
       hangoutsCompleted: rel.hangoutsCompleted + 1,
       lastMetDay: life.day,
     };
@@ -351,7 +381,7 @@ export function finishDateSession(
         kind: 'anniversary',
       });
     } else if (vibe === 'unforgettable') {
-      milestones.push({ id: `ms_${id}_date_${life.day}`, tier: bondRes.relationship.tier, day: life.day, label: `Unforgettable date at ${state.currentNodeId}` });
+      milestones.push({ id: `ms_${id}_date_${life.day}_${milestones.length}`, tier: bondRes.relationship.tier, day: life.day, label: `Unforgettable date at ${state.currentNodeId}` });
       nextAlbum.push({
         id: `mem_date_${id}_${life.day}_${nextAlbum.length}`,
         title: `Unforgettable outing with ${ent.name.split(' ')[0]}`,
@@ -381,7 +411,7 @@ export function finishDateSession(
       : d,
   );
 
-  const energyDelta = Math.max(-25, pulse.energy - life.energy);
+  const energyDelta = Math.min(0, Math.max(-25, pulse.energy - life.energy));
   const pre: GameStateSnapshot = {
     ...state,
     entities: nextEntities,
@@ -466,16 +496,21 @@ export function checkMissedScheduledDates(
         text: `Felt hurt after being stood up for a ${d.kind} on Day ${d.day}.`,
         day: newDay,
       };
+      const savedRomantic =
+        rel.status === 'dating' || rel.status === 'partner' || rel.status === 'qpp'
+          ? rel.status
+          : rel.previousRomanticStatus;
       nextEntities[d.entityId] = {
         ...npc,
         memoryNotes: [...(npc.memoryNotes ?? []), mem].slice(-12),
         relationship: {
           ...bRes.relationship,
           status: 'tense',
+          previousRomanticStatus: savedRomantic,
           tensionReason: reason,
           milestones: [
             ...(bRes.relationship.milestones ?? []),
-            { id: `ms_${npc.id}_missed_${d.day}`, tier: bRes.relationship.tier, day: newDay, label: reason },
+            { id: `ms_${npc.id}_missed_${d.day}_${d.slot}`, tier: bRes.relationship.tier, day: newDay, label: reason },
           ],
         },
       };

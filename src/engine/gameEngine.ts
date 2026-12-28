@@ -32,6 +32,7 @@ import {
   sleepLifeRollover,
 } from './lifeClock';
 import { formatPronounLabel, validateAdultAge } from './lifeProfile';
+import { canGroupBeIntimate } from './intimacyGate';
 import { syncEntityLocationsForSlot } from './lifeSchedules';
 import {
   applyPhoneChoice,
@@ -74,7 +75,7 @@ import {
   resolveEventChoice,
   rollStreetEncounter,
 } from './lifeEvents';
-import { HARBORLIGHT_EVENTS, HARBORLIGHT_JOBS } from '../data/solTemplates';
+import { getSolWorldEvents, getSolWorldJobs } from '../data/solTemplates';
 import { getSceneProfile } from '../data/sceneProfiles';
 import {
   applyDateSceneBeat,
@@ -462,6 +463,11 @@ export function migrateGameState(raw: Partial<GameState> & Pick<GameState, 'camp
               earnedTitles: Array.isArray(snap.lifeSim.earnedTitles)
                 ? snap.lifeSim.earnedTitles
                 : [],
+              jobs: Array.isArray(snap.lifeSim.jobs) ? snap.lifeSim.jobs : undefined,
+              events: Array.isArray(snap.lifeSim.events) ? snap.lifeSim.events : undefined,
+              indoorNodeIds: Array.isArray(snap.lifeSim.indoorNodeIds)
+                ? snap.lifeSim.indoorNodeIds
+                : undefined,
             }
           : createInitialLifeSimState(undefined, typeof snap.rngSeed === 'number' ? snap.rngSeed : 1)
         : snap.lifeSim,
@@ -789,6 +795,32 @@ export function dispatchGameAction(
   if (action.type === 'SET_ENTITY_PROFILE') {
     const ent = state.entities[action.entityId];
     if (!ent) return state;
+    if (
+      (state.gameMode ?? 'rpg') === 'slice_of_life' &&
+      action.patch.age !== undefined &&
+      action.patch.age !== ''
+    ) {
+      const ageCheck = validateAdultAge(action.patch.age);
+      if (!ageCheck.ok) {
+        return withSnapshot(
+          state,
+          appendFeed(stripPrevious(state), 'warning', ageCheck.error, { pills: ['Age 18+'] }),
+          false,
+        );
+      }
+      const normalizedAge = String(ageCheck.age);
+      const mergedProfile = { ...(ent.profile ?? {}), ...action.patch, age: normalizedAge };
+      const updated: Entity = {
+        ...ent,
+        profile: mergedProfile,
+        age: normalizedAge,
+        lifeProfile: ent.lifeProfile ? { ...ent.lifeProfile, age: ageCheck.age } : ent.lifeProfile,
+      };
+      return {
+        ...state,
+        entities: { ...state.entities, [ent.id]: updated },
+      };
+    }
     const mergedProfile = { ...(ent.profile ?? {}), ...action.patch };
     const updated: Entity = {
       ...ent,
@@ -1199,7 +1231,7 @@ export function dispatchGameAction(
     if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
     const base = stripPrevious(state);
     const prevDay = base.lifeSim!.day;
-    const job = HARBORLIGHT_JOBS.find((j) => j.id === action.jobId);
+    const job = getSolWorldJobs(base).find((j) => j.id === action.jobId);
     if (!job) return state;
     const res = performJobShift(base, job, ruleset, pack);
     if (!res.ok) return state;
@@ -1291,13 +1323,16 @@ export function dispatchGameAction(
   if (action.type === 'SOL_TRIGGER_ENCOUNTER') {
     if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
     const life = state.lifeSim;
-    const targetId = action.eventId ?? rollStreetEncounter(stripPrevious(state), state.currentNodeId, HARBORLIGHT_EVENTS)?.id;
+    const worldEvents = getSolWorldEvents(stripPrevious(state));
+    const targetId = action.eventId ?? rollStreetEncounter(stripPrevious(state), state.currentNodeId, worldEvents)?.id;
     if (!targetId) return state;
+    const ev = worldEvents.find((e) => e.id === targetId);
     return {
       ...state,
       lifeSim: {
         ...life,
         activeEventId: targetId,
+        lastEncounterDay: ev?.kind === 'encounter' ? life.day : life.lastEncounterDay,
       },
     };
   }
@@ -1316,7 +1351,7 @@ export function dispatchGameAction(
   if (action.type === 'SOL_RESOLVE_EVENT_CHOICE') {
     if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
     const base = stripPrevious(state);
-    const ev = HARBORLIGHT_EVENTS.find((e) => e.id === action.eventId);
+    const ev = getSolWorldEvents(base).find((e) => e.id === action.eventId);
     if (!ev) return state;
     const res = resolveEventChoice(base, ev, action.choiceId);
     const next = appendFeed(res.state, res.ok ? 'system' : 'warning', res.message, { pills: res.pills });
@@ -1473,7 +1508,7 @@ export function dispatchGameAction(
       {
         ...stripPrevious(state),
         feed: state.feed.map((entry) =>
-          entry.id === action.entryId ? { ...entry, text: cleaned } : entry,
+          entry.id === action.entryId ? { ...entry, text: cleaned, romaji: undefined } : entry,
         ),
       },
       false,
@@ -1537,13 +1572,17 @@ export function dispatchGameAction(
 
   if (action.type === 'SOL_APPEND_PHONE_AI_REPLY') {
     if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const npc = state.entities[action.entityId];
+    const pText = action.playerText.trim().slice(0, 280);
+    const nReply = action.npcReply.trim().slice(0, 280);
+    if (!npc || npc.isPlayer || npc.relationship?.archived || !pText || !nReply) return state;
     const life = state.lifeSim;
     let phone = ensurePhoneState(life);
-    const ts = `D${life.day} ${life.slot}`;
+    const ts = `${life.weekday} · D${life.day} ${life.slot}`;
     phone = appendPhoneMessage(phone, action.entityId, {
       id: `pm_p_${state.nextIdCounter}`,
       sender: 'player',
-      text: action.playerText.trim(),
+      text: pText,
       day: life.day,
       slot: life.slot,
       timestampLabel: ts,
@@ -1551,7 +1590,7 @@ export function dispatchGameAction(
     phone = appendPhoneMessage(phone, action.entityId, {
       id: `pm_n_${state.nextIdCounter + 1}`,
       sender: 'npc',
-      text: action.npcReply.trim(),
+      text: nReply,
       day: life.day,
       slot: life.slot,
       timestampLabel: ts,
@@ -1566,6 +1605,13 @@ export function dispatchGameAction(
   if (action.type === 'SOL_BEGIN_EXPLICIT_SCENE') {
     if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || state.lifeSim?.config.contentMode !== 'explicit') {
       return state;
+    }
+    if (state.lifeSim.activeScene) {
+      return withSnapshot(
+        state,
+        appendFeed(stripPrevious(state), 'warning', 'An explicit scene is already active — wrap it before starting another.'),
+        false,
+      );
     }
     const base = stripPrevious(state);
     const created = createActiveExplicitScene(base, action.partnerIds, {
@@ -1590,7 +1636,28 @@ export function dispatchGameAction(
   }
 
   if (action.type === 'SOL_EXPLICIT_COMMAND') {
-    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim?.activeScene) return state;
+    if (
+      (state.gameMode ?? 'rpg') !== 'slice_of_life' ||
+      state.lifeSim?.config.contentMode !== 'explicit' ||
+      !state.lifeSim?.activeScene
+    ) {
+      return state;
+    }
+    if (action.commandId !== 'wrap_scene') {
+      const gate = canGroupBeIntimate(state.lifeSim.activeScene.partnerIds, state);
+      if (!gate.allowed) {
+        return withSnapshot(
+          state,
+          appendFeed(
+            stripPrevious(state),
+            'warning',
+            `Explicit command blocked (${gate.blockedReasons.join(' | ')}). Wrap the scene or resolve tension first.`,
+            { pills: ['Locked'] },
+          ),
+          false,
+        );
+      }
+    }
     const base = stripPrevious(state);
     const res = applyExplicitCommand(base, {
       commandId: action.commandId,
@@ -1643,7 +1710,7 @@ export function dispatchGameAction(
         activeScene: {
           ...state.lifeSim.activeScene,
           position: action.position,
-          customPosition: action.customPosition ?? state.lifeSim.activeScene.customPosition,
+          customPosition: action.position === 'custom' ? (action.customPosition ?? state.lifeSim.activeScene.customPosition) : undefined,
         },
       },
     };
@@ -2514,6 +2581,7 @@ export function dispatchGameAction(
       }
     }
 
+    const preTurnFeed = next.feed;
     const extraRes = applyValidatedEnvelopeExtras(
       next,
       {
@@ -2531,6 +2599,45 @@ export function dispatchGameAction(
       },
     );
     next = extraRes.state;
+
+    if (action.asSwipeAlternative && next.feed.length > preTurnFeed.length) {
+      const playerId = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer)?.id;
+      const appended = next.feed.slice(preTurnFeed.length);
+      const newSegments = appended.filter((e) => e.kind === 'speech' || e.kind === 'narration');
+      const newWarnings = appended.filter((e) => e.kind !== 'speech' && e.kind !== 'narration');
+      let targetIdx = -1;
+      for (let i = preTurnFeed.length - 1; i >= 0; i -= 1) {
+        const entry = preTurnFeed[i];
+        if ((entry.kind === 'speech' || entry.kind === 'narration') && entry.speaker?.id !== playerId) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx >= 0 && newSegments.length > 0) {
+        const target = preTurnFeed[targetIdx];
+        const baseAlts =
+          target.alternatives && target.alternatives.length > 0 ? target.alternatives : [target.text];
+        const altText = newSegments.map((e) => e.text).join('\n\n');
+        const nextAlts = [...baseAlts, altText];
+        const lastSeg = newSegments[newSegments.length - 1];
+        const updatedTarget = {
+          ...target,
+          text: altText,
+          romaji: newSegments.length === 1 ? newSegments[0].romaji : undefined,
+          alternatives: nextAlts,
+          activeAltIndex: nextAlts.length - 1,
+          usagePill: lastSeg.usagePill ?? target.usagePill,
+          inspectorId: lastSeg.inspectorId ?? target.inspectorId,
+        };
+        next = {
+          ...next,
+          feed: [
+            ...preTurnFeed.map((entry, idx) => (idx === targetIdx ? updatedTarget : entry)),
+            ...newWarnings,
+          ],
+        };
+      }
+    }
 
     // Update Story Director pacing counters & consume one-shot pendingNudge
     const curDir = next.storyDirector ?? DEFAULT_STORY_DIRECTOR;
@@ -2695,7 +2802,7 @@ export function dispatchGameAction(
         bounties: hook.bounties,
       };
       if (isSol && next.lifeSim && !next.lifeSim.activeEventId) {
-        const encounter = rollStreetEncounter(next, targetNode.id, HARBORLIGHT_EVENTS);
+        const encounter = rollStreetEncounter(next, targetNode.id, getSolWorldEvents(next));
         if (encounter) {
           next = {
             ...next,
@@ -2751,8 +2858,24 @@ export function dispatchGameAction(
     case 'REST_INN': {
       if (base.combat?.active) return state;
       if ((base.gameMode ?? 'rpg') === 'slice_of_life' && base.lifeSim) {
+        const prevDay = base.lifeSim.day;
         const res = sleepLifeRollover(base, ruleset, pack, { reason: 'Turned in for the night.' });
         let next = syncEntityLocationsForSlot(resetDailyRelationships(res.state));
+        const rentRes = processSundayRentRollover(next, prevDay);
+        next = rentRes.state;
+        if (rentRes.message) {
+          next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, {
+            pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'],
+          });
+        }
+        if (next.lifeSim) {
+          const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+          next = missedRes.state;
+          for (const mm of missedRes.missedMessages) {
+            next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+          }
+        }
+        next = runPhoneTriggers(next);
         for (const m of res.messages) next = appendFeed(next, 'system', m, { pills: res.pills });
         return withSnapshot(state, next, true);
       }

@@ -2,7 +2,13 @@ import { GameStateSnapshot } from '../types/game';
 import { LifeEventDef, StampKey, WeeklyStampCardState } from '../types/lifeSim';
 import { computeCondition } from './lifeClock';
 import { addLifeStatXp, getWeekNumber } from './jobs';
-import { advanceReadyTier, applyBondDelta, createInitialRelationship, isNpcBirthday } from './relationships';
+import {
+  advanceReadyTier,
+  applyBondDelta,
+  createInitialRelationship,
+  getTier5KeepsakeAndTitle,
+  isNpcBirthday,
+} from './relationships';
 
 export const STAMP_META: Record<StampKey, { label: string; hint: string }> = {
   work_shift: { label: 'Work 1 shift', hint: 'Take a walk-in or scheduled job.' },
@@ -114,8 +120,12 @@ export function getAvailableEventsForState(
   const life = state.lifeSim;
   if (!life) return [];
   const completed = new Set(life.completedEventIds ?? []);
+  const year = Math.floor((Math.max(1, life.day) - 1) / (life.config.seasonLength * 4)) + 1;
   return catalog.filter((ev) => {
-    if (completed.has(ev.id)) return false;
+    const completionKey = ev.kind === 'festival' || ev.kind === 'birthday' ? `${ev.id}_y${year}` : ev.id;
+    if (completed.has(completionKey) || (ev.kind !== 'festival' && ev.kind !== 'birthday' && completed.has(ev.id))) {
+      return false;
+    }
     if (ev.kind === 'encounter') return false;
     if (ev.kind === 'festival') {
       return ev.season === life.season && ev.dayOfSeason === life.dayOfSeason;
@@ -177,6 +187,24 @@ export function resolveEventChoice(
   const choice = event.choices.find((c) => c.id === choiceId);
   if (!choice) return { ok: false, state, message: 'Event choice not found.', pills: [] };
 
+  const year = Math.floor((Math.max(1, life.day) - 1) / (life.config.seasonLength * 4)) + 1;
+  const completionKey = event.kind === 'festival' || event.kind === 'birthday' ? `${event.id}_y${year}` : event.id;
+  const completedSet = new Set(life.completedEventIds ?? []);
+  if (completedSet.has(completionKey) || (event.kind !== 'festival' && event.kind !== 'birthday' && completedSet.has(event.id))) {
+    return { ok: false, state, message: `${event.title} has already been completed.`, pills: ['Completed'] };
+  }
+  if (choice.requiresFlag && !state.dialogueFlags.includes(choice.requiresFlag)) {
+    return { ok: false, state, message: `Requirement not met for "${choice.label}".`, pills: ['Locked'] };
+  }
+  if (event.kind === 'heart' && event.entityId) {
+    const npc = state.entities[event.entityId];
+    const req = event.requiredTier ?? 2;
+    const rel = npc?.relationship;
+    if (!npc || !rel?.met || rel.archived || !(rel.tier >= req || (rel.ready && rel.tier + 1 === req))) {
+      return { ok: false, state, message: `Reach Bond Tier ${req} with ${npc?.name ?? 'this resident'} first.`, pills: ['Tier Gate'] };
+    }
+  }
+
   if (choice.statCheck) {
     const level = life.stats[choice.statCheck.stat].level;
     if (level < choice.statCheck.minLevel) {
@@ -197,6 +225,11 @@ export function resolveEventChoice(
     nextFlags.push(choice.setsFlag);
   }
 
+  let nextKeepsakes = [...(life.keepsakes ?? [])];
+  let nextTitles = [...(life.earnedTitles ?? [])];
+  let nextActiveTitle = life.activeTitle;
+  const nextAlbum = [...(life.memoryAlbum ?? [])];
+
   if (event.entityId && nextEntities[event.entityId] && !nextEntities[event.entityId].isPlayer) {
     let npc = nextEntities[event.entityId];
     if (choice.advancesTier && npc.relationship?.ready) {
@@ -204,6 +237,27 @@ export function resolveEventChoice(
       if (adv.ok) {
         npc = adv.entity;
         pills.push(`Tier ${npc.relationship?.tier}`);
+        if (npc.relationship?.tier === 5) {
+          const ks = getTier5KeepsakeAndTitle(npc, npc.relationship.status);
+          if (!nextKeepsakes.some((k) => k.id === ks.id)) {
+            nextKeepsakes.push({ ...ks, entityId: npc.id, day: life.day, routeStatus: npc.relationship.status });
+          }
+          if (!nextTitles.includes(ks.titleUnlocked)) nextTitles.push(ks.titleUnlocked);
+          nextActiveTitle = nextActiveTitle ?? ks.titleUnlocked;
+          if (!nextAlbum.some((m) => m.id === `mem_t5_${npc.id}`)) {
+            nextAlbum.push({
+              id: `mem_t5_${npc.id}`,
+              title: `Tier 5 · ${npc.name}`,
+              day: life.day,
+              season: life.season,
+              venueNodeId: event.venueNodeId ?? state.currentNodeId,
+              entityIds: [npc.id],
+              summary: ks.description,
+              kind: 'tier5',
+            });
+          }
+          pills.push('Keepsake!');
+        }
       }
     }
     if (choice.bondDelta) {
@@ -242,14 +296,13 @@ export function resolveEventChoice(
   if (choice.energyDelta) pills.push(`${choice.energyDelta >= 0 ? '+' : ''}${choice.energyDelta} En`);
   if (choice.goldDelta) pills.push(`${choice.goldDelta >= 0 ? '+' : ''}${choice.goldDelta}¢`);
 
-  const completedEventIds = Array.from(new Set([...(life.completedEventIds ?? []), event.id]));
+  const completedEventIds = Array.from(new Set([...(life.completedEventIds ?? []), completionKey]));
   const eventChoiceHistory = {
     ...(life.eventChoiceHistory ?? {}),
     [event.id]: choice.label,
   };
-  const nextAlbum = [...(life.memoryAlbum ?? [])];
   if (event.kind === 'heart' || event.kind === 'festival') {
-    const albumId = `mem_ev_${event.id}`;
+    const albumId = `mem_ev_${completionKey}`;
     if (!nextAlbum.some((m) => m.id === albumId)) {
       nextAlbum.push({
         id: albumId,
@@ -279,6 +332,9 @@ export function resolveEventChoice(
       activeEventId: life.activeEventId === event.id ? null : life.activeEventId,
       lastEncounterDay: event.kind === 'encounter' ? life.day : life.lastEncounterDay,
       memoryAlbum: nextAlbum,
+      keepsakes: nextKeepsakes,
+      earnedTitles: nextTitles,
+      activeTitle: nextActiveTitle,
     },
   };
   next = markStamp(next, 'visit_errand');

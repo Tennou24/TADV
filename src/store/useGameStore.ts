@@ -10,6 +10,15 @@ import {
   resolveWorldPackForState,
 } from '../data/sandboxWorld';
 import {
+  buildAoiHillWorldState,
+  buildHarborlightWorldState,
+} from '../data/solTemplates';
+import {
+  createInitialClock,
+  createInitialLifeSimState,
+  DEFAULT_SOL_CONFIG,
+} from '../engine';
+import {
   applyLlmSkillTreeFlavor,
   buildArcHookPrompt,
   buildCacheFirstMessages,
@@ -558,7 +567,12 @@ export function useGameStore() {
     async (
       userMessage: string,
       targetId: string,
-      options?: { rollResultText?: string; skipPlayerEcho?: boolean },
+      options?: {
+        rollResultText?: string;
+        skipPlayerEcho?: boolean;
+        asSwipeAlternative?: boolean;
+        promptFeedEnd?: number;
+      },
     ): Promise<boolean> => {
       const cleaned = userMessage.trim();
       if (!cleaned && !options?.rollResultText) return false;
@@ -588,9 +602,11 @@ export function useGameStore() {
 
       sendTurnInFlightRef.current = true;
       const preSendState = stateRef.current;
+      let postEchoState = preSendState;
       setLlmFailure(null);
       if (!options?.skipPlayerEcho && cleaned) {
         dispatch({ type: 'SEND_FREEFORM_MESSAGE', text: cleaned, targetId });
+        postEchoState = stateRef.current;
       }
 
       setLlmBusy(true);
@@ -615,8 +631,14 @@ export function useGameStore() {
         const liveRuleset = getLiveRuleset(stateRef.current);
         const livePack = getLivePack(stateRef.current);
 
+        const liveState = stateRef.current;
+        const promptState =
+          typeof options?.promptFeedEnd === 'number' && options.promptFeedEnd >= 0
+            ? { ...liveState, feed: liveState.feed.slice(0, options.promptFeedEnd) }
+            : liveState;
+
         // Optional Dedicated Fast Parser First (Parser -> Engine -> Narrator)
-        if (settings.dedicatedFastParserFirst && !options?.rollResultText) {
+        if (settings.dedicatedFastParserFirst && !options?.rollResultText && !options?.asSwipeAlternative) {
           const parserProfile = resolveProfileForTask(settings, 'intent_parser');
           const prevParserBlocks = inspectorLogsRef.current.find(
             (r) =>
@@ -672,7 +694,7 @@ export function useGameStore() {
         )?.blockBreakdown;
         const mainPrompt = buildCacheFirstMessages({
           task: 'main_rp',
-          state: stateRef.current,
+          state: promptState,
           ruleset: liveRuleset,
           pack: livePack,
           settings,
@@ -694,7 +716,7 @@ export function useGameStore() {
 
         if (!res.ok) {
           if (appliedParserOps) {
-            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: postEchoState });
           }
           recordInspector(res.inspector);
           setLlmFailure({
@@ -711,7 +733,7 @@ export function useGameStore() {
         const validated = repairAndValidateTurnEnvelope(res.rawText);
         if (!validated.ok) {
           if (appliedParserOps) {
-            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+            dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: postEchoState });
           }
           const failedInspector: RequestInspectorRecord = {
             ...res.inspector,
@@ -871,6 +893,7 @@ export function useGameStore() {
           usagePill: formatUsagePill(res.usage),
           inspectorId: doneInspector.id,
           npcSheetSchema: settings.npcSheetSchema,
+          asSwipeAlternative: options?.asSwipeAlternative,
         });
 
         // Non-destructive auto-compact review draft when context crosses threshold outside combat.
@@ -898,8 +921,9 @@ export function useGameStore() {
         }
         return true;
       } catch (err) {
-        // Transactional rollback: revert cleanly to preSendState with zero state diff on failure.
-        dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+        if (isStale()) return false;
+        // Transactional rollback: keep the echoed player message so Retry does not drop it.
+        dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: postEchoState });
         setLlmFailure({
           id: `fail_tx_${Date.now()}`,
           userMessage: cleaned,
@@ -1774,7 +1798,96 @@ export function useGameStore() {
     const startNode = current.dynamicNodes.find((n) => n.id === startNodeId) ?? current.dynamicNodes[0];
 
     let next: GameState;
-    if (current.worldConfig || current.worldPackId === 'sandbox_v1') {
+    if ((current.gameMode ?? 'rpg') === 'slice_of_life' && current.lifeSim) {
+      const cfg = current.lifeSim.config;
+      const player = current.partyIds.map((id) => current.entities[id]).find((e) => e?.isPlayer);
+      if (cfg.templateId === 'harborlight') {
+        next = buildHarborlightWorldState({
+          campaignId,
+          rulesetId: ACTIVE_RULESET.id,
+          seed: Date.now(),
+          protagonistName: player?.name,
+          protagonistAge: player?.lifeProfile?.age ?? player?.age ?? 23,
+          protagonistPronouns: player?.pronouns,
+          protagonistGender: player?.lifeProfile?.genderIdentity,
+          protagonistAccentColor: player?.accentColor,
+          protagonistPortraitId: current.portraitOverrides?.[player?.id ?? 'pc_protagonist']?.portraitId ?? player?.portraitId,
+          protagonistPortraitFit: current.portraitOverrides?.[player?.id ?? 'pc_protagonist']?.fit ?? player?.portraitFit,
+          config: cfg,
+        });
+      } else if (cfg.templateId === 'aoi_hill') {
+        next = buildAoiHillWorldState({
+          campaignId,
+          rulesetId: ACTIVE_RULESET.id,
+          campaignName: current.campaignName,
+          seed: Date.now(),
+          protagonistName: player?.name,
+          protagonistAge: player?.lifeProfile?.age ?? 22,
+          protagonistPronouns: player?.pronouns,
+          config: cfg,
+        });
+      } else {
+        const wc = current.worldConfig;
+        const resetNodes = wc?.initialNodes?.length
+          ? structuredClone(wc.initialNodes)
+          : structuredClone(current.dynamicNodes);
+        const resetStartId = wc?.initialStartNode?.id ?? resetNodes[0]?.id ?? startNodeId;
+        const resetEntities: Record<string, Entity> = wc?.initialEntities
+          ? structuredClone(wc.initialEntities)
+          : Object.fromEntries(
+              Object.entries(current.entities).map(([id, ent]) => [
+                id,
+                ent.isPlayer
+                  ? structuredClone(ent)
+                  : {
+                      ...structuredClone(ent),
+                      relationship: {
+                        bond: 0,
+                        tier: 0 as const,
+                        ready: false,
+                        status: 'unmet' as const,
+                        met: false,
+                        hangoutsCompleted: 0,
+                        dailyBondGain: 0,
+                        dailyGiftGiven: false,
+                        dailyAdviseDone: false,
+                        discoveredTags: [],
+                        discoveredMatrix: {},
+                        milestones: [],
+                      },
+                    },
+              ]),
+            );
+        next = {
+          ...current,
+          rulesetId: current.rulesetId || ACTIVE_RULESET.id,
+          turnCount: 0,
+          currentNodeId: resetStartId,
+          visitedNodeIds: [resetStartId],
+          dialogueFlags: [],
+          clock: createInitialClock({ day: 1, hour: 8, minute: 0 }),
+          currencies: { gold: Math.max(0, Math.floor(wc?.startingCurrency ?? 180)) },
+          entities: resetEntities,
+          inventory: wc?.initialInventory ? structuredClone(wc.initialInventory) : [],
+          shopStock: wc?.initialShopStock ? structuredClone(wc.initialShopStock) : {},
+          bounties: [],
+          dynamicItems: wc?.initialItems ? structuredClone(wc.initialItems) : structuredClone(current.dynamicItems ?? []),
+          dynamicNodes: resetNodes,
+          resolvedExitTargets: [],
+          ambientNpcState: {},
+          combat: null,
+          pendingRoll: null,
+          lastBattleReport: null,
+          chapterSummaries: [],
+          campaignUsage: { ...EMPTY_USAGE_TOTALS },
+          storyArcs: [],
+          storyClocks: [],
+          lifeSim: createInitialLifeSimState({ ...DEFAULT_SOL_CONFIG, ...cfg }, Date.now()),
+          feed: current.feed.slice(0, 1),
+          previousState: null,
+        };
+      }
+    } else if (current.worldConfig || current.worldPackId === 'sandbox_v1') {
       const liveRuleset = getLiveRuleset(current);
       const livePack = getLivePack(current);
       const cfg = current.worldConfig;
@@ -2096,15 +2209,29 @@ export function useGameStore() {
   );
 
   const regenerateLastTurn = useCallback(() => {
+    if (sendTurnInFlightRef.current) return;
+    const profile = resolveProfileForTask(llmSettingsRef.current, 'main_rp');
+    if (!isProfileConfigured(profile)) return;
     const cur = stateRef.current;
     const player = cur.partyIds.map((id) => cur.entities[id]).find((e) => e?.isPlayer);
-    const lastPlayer = [...cur.feed].reverse().find((f) => f.speaker?.id === player?.id);
-    if (!lastPlayer || !cur.previousState) return;
-    dispatch({ type: 'UNDO_LAST' });
-    void sendLlmTurn(lastPlayer.text, 'all', { skipPlayerEcho: true });
-  }, [dispatch, sendLlmTurn]);
+    const lastPlayerIdx = cur.feed.map((f) => f.speaker?.id === player?.id).lastIndexOf(true);
+    if (lastPlayerIdx < 0) return;
+    const lastPlayer = cur.feed[lastPlayerIdx];
+    const hasReplyAfter = cur.feed
+      .slice(lastPlayerIdx + 1)
+      .some((e) => (e.kind === 'speech' || e.kind === 'narration') && e.speaker?.id !== player?.id);
+    if (!hasReplyAfter) return;
+    // Keep the prior reply entry intact so APPLY_LLM_TURN appends a swipe alternative,
+    // while slicing the prompt feed to lastPlayerIdx + 1 so the model writes a fresh take.
+    void sendLlmTurn(lastPlayer.text, 'all', {
+      skipPlayerEcho: true,
+      asSwipeAlternative: true,
+      promptFeedEnd: lastPlayerIdx + 1,
+    });
+  }, [sendLlmTurn]);
 
   const continueLastTurn = useCallback(() => {
+    if (sendTurnInFlightRef.current) return;
     void sendLlmTurn('Continue the current scene seamlessly from the last beat.', 'all', {
       skipPlayerEcho: true,
     });
@@ -2116,7 +2243,14 @@ export function useGameStore() {
       if (!cleaned) return;
       const cur = stateRef.current;
       const npc = cur.entities[entityId];
-      if (!npc || cur.gameMode !== 'slice_of_life' || !cur.lifeSim) return;
+      if (!npc || npc.isPlayer || npc.relationship?.archived || cur.gameMode !== 'slice_of_life' || !cur.lifeSim) return;
+
+      const reqGen = llmGenerationRef.current;
+      const reqCampaignId = cur.campaignId;
+      const isStale = () =>
+        !mountedRef.current ||
+        llmGenerationRef.current !== reqGen ||
+        activeCampaignIdRef.current !== reqCampaignId;
 
       const profile = resolveProfileForTask(llmSettingsRef.current, 'main_rp');
       if (!isProfileConfigured(profile)) {
@@ -2131,7 +2265,7 @@ export function useGameStore() {
 
       const thread = cur.lifeSim.phone?.threads[entityId];
       const recentMsgs = (thread?.messages ?? []).slice(-8).map((m) => `${m.sender === 'player' ? 'Player' : npc.name}: ${m.text}`).join('\n');
-      setLlmBusy(true);
+      if (!sendTurnInFlightRef.current) setLlmBusy(true);
       try {
         // Isolated request: never reads or mutates StoryFeed prompt-cache prefix!
         const res = await callLlmChatCompletion({
@@ -2155,18 +2289,33 @@ export function useGameStore() {
           hasExplicitCacheBreakpoints: false,
           minMaxTokens: 120,
         });
+        if (isStale()) return;
         recordInspector(res.inspector);
+        if (res.ok) {
+          updateLlmSettings((prev) => ({
+            ...prev,
+            allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+          }));
+        }
         const replyText = res.ok && res.rawText.trim()
-          ? res.rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 280)
+          ? res.rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/gi, '').trim().slice(0, 280)
           : 'Saw this — let’s catch up in person soon!';
         dispatch({
           type: 'SOL_APPEND_PHONE_AI_REPLY',
           entityId,
           playerText: cleaned,
-          npcReply: replyText,
+          npcReply: replyText || 'Saw this — let’s catch up in person soon!',
+        });
+      } catch {
+        if (isStale()) return;
+        dispatch({
+          type: 'SOL_APPEND_PHONE_AI_REPLY',
+          entityId,
+          playerText: cleaned,
+          npcReply: 'Signal dropped — catch you in person soon!',
         });
       } finally {
-        setLlmBusy(false);
+        if (!isStale() && !sendTurnInFlightRef.current) setLlmBusy(false);
       }
     },
     [dispatch, recordInspector],

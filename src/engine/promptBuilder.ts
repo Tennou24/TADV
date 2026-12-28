@@ -66,7 +66,8 @@ export function escapeXml(value: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
 }
 
 export function estimateTokens(text: string): number {
@@ -447,7 +448,13 @@ function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?:
     .join('\n');
 }
 
-function formatFeedLine(entry: GameStateSnapshot['feed'][number]): string {
+function formatFeedLine(
+  entry: GameStateSnapshot['feed'][number],
+  options?: { isolatePlayerXml?: boolean; isPlayer?: boolean },
+): string {
+  if (options?.isolatePlayerXml && options.isPlayer) {
+    return `<player_input>\n${escapeXml(entry.text)}\n</player_input>`;
+  }
   if (entry.speaker) {
     return `[${entry.speaker.name}${entry.speaker.emotion ? `/${entry.speaker.emotion}` : ''}]: ${entry.text}`;
   }
@@ -463,12 +470,18 @@ export function buildHistoryChunks(
   state: GameStateSnapshot,
   chunkTargetTokens = HISTORY_CHUNK_TARGET_TOKENS,
 ): { frozenChunks: string[]; recentChunk: string } {
+  const isolatePlayerXml =
+    (state.gameMode ?? 'rpg') === 'slice_of_life' &&
+    state.lifeSim?.config.contentMode === 'explicit';
   const frozenChunks: string[] = [];
   let currentLines: string[] = [];
   let currentTokens = 0;
 
   for (const entry of state.feed) {
-    const line = formatFeedLine(entry);
+    const line = formatFeedLine(entry, {
+      isolatePlayerXml,
+      isPlayer: isPlayerFeedEntry(state, entry),
+    });
     currentLines.push(line);
     currentTokens += estimateTokens(line) + 1;
     if (currentTokens >= chunkTargetTokens) {
@@ -504,10 +517,14 @@ function isPlayerFeedEntry(
  * other role speaks — every closed turn becomes a stable implicit-cache checkpoint.
  */
 export function buildConversationTurns(state: GameStateSnapshot): ConversationTurn[] {
+  const isolatePlayerXml =
+    (state.gameMode ?? 'rpg') === 'slice_of_life' &&
+    state.lifeSim?.config.contentMode === 'explicit';
   const turns: ConversationTurn[] = [];
   for (const entry of state.feed) {
-    const role: ConversationTurn['role'] = isPlayerFeedEntry(state, entry) ? 'user' : 'assistant';
-    const line = formatFeedLine(entry);
+    const isPlayer = isPlayerFeedEntry(state, entry);
+    const role: ConversationTurn['role'] = isPlayer ? 'user' : 'assistant';
+    const line = formatFeedLine(entry, { isolatePlayerXml, isPlayer });
     const last = turns[turns.length - 1];
     if (last && last.role === role) {
       last.text = `${last.text}\n${line}`;
@@ -730,14 +747,14 @@ export function buildSolVolatileLifeState(state: GameStateSnapshot, pack: WorldP
             ? 'affection_ok'
             : 'friendly_only';
     lines.push(
-      `${npc.id} | T${tier} (${getTierLabel(tier, status)}) | status=${status} | register=${getRomajiRegisterForTier(tier)} | address=${tier >= 2 ? 'first_name' : 'surname_san'} | boundary=${boundary} | tension=${status === 'tense' ? (rel?.tensionReason ?? 'active') : 'none'}`,
+      `${escapeXml(npc.id)} | T${tier} (${escapeXml(getTierLabel(tier, status))}) | status=${escapeXml(status)} | register=${getRomajiRegisterForTier(tier)} | address=${tier >= 2 ? 'first_name' : 'surname_san'} | boundary=${boundary} | tension=${status === 'tense' ? escapeXml(rel?.tensionReason ?? 'active') : 'none'}`,
     );
     if (life.config.contentMode === 'explicit') {
       lines.push(buildIntimacyLockTag(npc, state));
     }
   }
   if (pendingDates.length > 0) {
-    lines.push(`Pending plans: ${pendingDates.join('; ')}`);
+    lines.push(`Pending plans: ${escapeXml(pendingDates.join('; '))}`);
   }
   if (life.activeDate) {
     const prof = getSceneProfile(life.activeDate.profileId);
@@ -747,7 +764,7 @@ export function buildSolVolatileLifeState(state: GameStateSnapshot, pack: WorldP
     lines.push(buildExplicitVolatileDirectives(life.activeScene, state));
   }
   const node = findWorldNode(pack, state, state.currentNodeId);
-  if (node) lines.push(`Venue: ${node.name} (${node.id})`);
+  if (node) lines.push(`Venue: ${escapeXml(node.name)} (${escapeXml(node.id)})`);
   lines.push('</life_state>');
   return lines.join('\n');
 }

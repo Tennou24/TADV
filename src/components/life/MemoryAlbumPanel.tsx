@@ -51,21 +51,49 @@ export function MemoryAlbumPanel({
   const album = state.lifeSim?.memoryAlbum ?? [];
   const keepsakes = state.lifeSim?.keepsakes ?? [];
 
-  async function handleUpload(memoryId: string, file: File | undefined) {
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  async function handleUpload(memoryId: string, file: File | undefined, inputEl?: HTMLInputElement) {
+    if (inputEl) inputEl.value = '';
     if (!file) return;
-    const assetId = `cg_${memoryId}_${Date.now()}`;
-    await db.assets.put({
-      assetId,
-      kind: 'background',
-      mimeType: file.type || 'image/png',
-      blob: file,
-      createdAt: Date.now(),
-    });
-    onAttachCg(memoryId, assetId);
+    setUploadError(null);
+    if (!file.type.startsWith('image/')) {
+      setUploadError('Select an image file (PNG, JPEG, or WebP).');
+      return;
+    }
+    if (file.size > 6 * 1024 * 1024) {
+      setUploadError('Image exceeds the 6 MB limit.');
+      return;
+    }
+    try {
+      const prevAssetId = album.find((e) => e.id === memoryId)?.cgAssetId;
+      const assetId = `cg_${memoryId}_${Date.now()}`;
+      await db.assets.put({
+        assetId,
+        kind: 'background',
+        mimeType: file.type || 'image/png',
+        blob: file,
+        createdAt: Date.now(),
+      });
+      onAttachCg(memoryId, assetId);
+      if (prevAssetId && prevAssetId !== assetId && prevAssetId.startsWith('cg_')) {
+        void db.assets.delete(prevAssetId).catch(() => {});
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Failed to save image.');
+    }
   }
 
   return (
     <div className="space-y-3">
+      {uploadError && (
+        <div
+          className="rounded-xl border px-3 py-2 text-[11px] font-semibold"
+          style={{ background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }}
+        >
+          {uploadError}
+        </div>
+      )}
       {keepsakes.length > 0 && (
         <section className="sol-card space-y-2 rounded-2xl p-3.5">
           <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em]" style={{ color: 'var(--p-mute)' }}>
@@ -110,7 +138,7 @@ export function MemoryAlbumPanel({
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      onChange={(e) => void handleUpload(entry.id, e.target.files?.[0])}
+                      onChange={(e) => void handleUpload(entry.id, e.target.files?.[0], e.currentTarget)}
                     />
                   </label>
                 </div>

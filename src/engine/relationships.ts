@@ -193,6 +193,8 @@ export function applyBondDelta(
         nextTier < 5 ? BOND_THRESHOLDS[(nextTier + 1) as 2 | 3 | 4 | 5] - 1 : MAX_BOND;
       nextBond = Math.min(nextBond, bankCap);
     }
+  } else {
+    nextReady = false;
   }
 
   const nextDailyGain =
@@ -221,6 +223,10 @@ export function advanceReadyTier(
   if (rel.tier >= 5) {
     return { ok: false, message: `${entity.name} is already at max Bond Tier 5.` };
   }
+  const requiredThreshold = getNextThreshold(rel.tier);
+  if (requiredThreshold !== null && rel.bond < requiredThreshold) {
+    return { ok: false, message: `${entity.name} needs ${requiredThreshold} Bond before reaching Tier ${rel.tier + 1}.` };
+  }
   const nextTier = (rel.tier + 1) as 1 | 2 | 3 | 4 | 5;
   if (rel.lastTierUpDay === currentDay) {
     return { ok: false, message: `${entity.name} already reached a new Bond tier today.` };
@@ -240,7 +246,7 @@ export function advanceReadyTier(
     rel.status === 'tense';
 
   const nextStatus: RelationshipStatus = keepStatus
-    ? nextTier === 5 && (rel.status === 'dating' || rel.status === 'qpp')
+    ? nextTier === 5 && rel.status === 'dating'
       ? 'partner'
       : rel.status
     : nextTier === 1
@@ -346,11 +352,16 @@ export function giveGiftToNpc(
 
 export function getExistingRomanticPartnerIds(entities: Record<string, Entity>): string[] {
   return Object.values(entities)
-    .filter(
-      (e) =>
-        !e.isPlayer &&
-        (e.relationship?.status === 'dating' || e.relationship?.status === 'partner'),
-    )
+    .filter((e) => {
+      if (e.isPlayer) return false;
+      const st = e.relationship?.status;
+      const prev = e.relationship?.previousRomanticStatus;
+      return (
+        st === 'dating' ||
+        st === 'partner' ||
+        (st === 'tense' && (prev === 'dating' || prev === 'partner'))
+      );
+    })
     .map((e) => e.id);
 }
 
@@ -369,6 +380,12 @@ export function attemptConfess(
   }
   if (rel.status === 'tense') {
     return { ok: false, message: `${npc.name} is tense right now. Apologize / talk it out first.` };
+  }
+  if (rel.status === 'dating' || rel.status === 'partner') {
+    return { ok: false, message: `You’re already dating ${npc.name}.` };
+  }
+  if (rel.status === 'qpp') {
+    return { ok: false, message: `${npc.name} is already your QPP.` };
   }
   if (!player.lifeProfile || !npc.lifeProfile) {
     return { ok: false, message: 'Character profiles are missing.' };
@@ -436,6 +453,12 @@ export function attemptSetQpp(
   if (rel.status === 'tense') {
     return { ok: false, message: `${npc.name} is tense right now. Repair things first.` };
   }
+  if (rel.status === 'qpp') {
+    return { ok: false, message: `${npc.name} is already your QPP.` };
+  }
+  if (rel.status === 'dating' || rel.status === 'partner') {
+    return { ok: false, message: `You’re already romantically paired with ${npc.name}.` };
+  }
   if (!player.lifeProfile || !npc.lifeProfile) {
     return { ok: false, message: 'Character profiles are missing.' };
   }
@@ -467,6 +490,12 @@ export function stayPlatonic(
   if (!rel || !rel.met) {
     return { ok: false, message: `Meet ${npc.name} first.` };
   }
+  if (rel.status === 'tense') {
+    return { ok: false, message: `${npc.name} is tense right now. Apologize / talk it out first.` };
+  }
+  if (rel.status === 'platonic') {
+    return { ok: false, message: `${npc.name} is already set to Stay Friends.` };
+  }
   const nextRel: RelationshipState = {
     ...rel,
     status: 'platonic',
@@ -492,10 +521,12 @@ export function apologizeToNpc(
     return { ok: false, message: `${npc.name} isn’t tense right now.` };
   }
   const restoredStatus: RelationshipStatus =
-    rel.tier >= 3 ? 'close_friend' : rel.tier === 2 ? 'friend' : 'acquaintance';
+    rel.previousRomanticStatus ??
+    (rel.tier >= 3 ? 'close_friend' : rel.tier === 2 ? 'friend' : 'acquaintance');
   const baseRel: RelationshipState = {
     ...rel,
     status: restoredStatus,
+    previousRomanticStatus: undefined,
     tensionReason: undefined,
   };
   const outcome = applyBondDelta(baseRel, 15, {
@@ -606,7 +637,7 @@ const GENERIC_ADVISE_PROMPTS: AdvisePromptDef[] = [
   },
   {
     id: 'gen_2',
-    prompt: 'If we had a free evening in Harborlight, what’s the move?',
+    prompt: 'If we had a free evening in town, what’s the move?',
     choices: [
       { id: 'a', label: 'Harbor walk and warm drinks', aligned: true, reply: 'Simple and good. Can’t beat that.' },
       { id: 'b', label: 'Stay in and rearrange the shelves', aligned: false, reply: 'Productive, at least!' },

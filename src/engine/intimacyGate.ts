@@ -15,6 +15,7 @@ export interface IntimacyGateChecks {
   tier3Plus: boolean;
   notTense: boolean;
   notPlatonic: boolean;
+  notArchived: boolean;
   monogamyClear: boolean;
 }
 
@@ -24,9 +25,14 @@ export interface IntimacyGateResult {
   reasons: string[];
 }
 
-/** Reserved flag namespace blocked from LLM `set_flag` writes. */
+/** Reserved flag namespace blocked from LLM `set_flag` writes (NFKC & zero-width hardened). */
 export function isReservedSysFlag(flag: string): boolean {
-  return flag.trim().toLowerCase().startsWith('sys_');
+  return flag
+    .normalize('NFKC')
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .trim()
+    .toLowerCase()
+    .startsWith('sys_');
 }
 
 /**
@@ -60,6 +66,7 @@ export function canBeIntimate(
   const tier3Plus = Boolean(rel && rel.tier >= 3);
   const notTense = Boolean(rel && rel.status !== 'tense');
   const notPlatonic = Boolean(rel && rel.status !== 'platonic');
+  const notArchived = Boolean(rel && !rel.archived);
 
   const existingPartners = getExistingRomanticPartnerIds(preTurnState.entities);
   const monogamy =
@@ -77,6 +84,7 @@ export function canBeIntimate(
     tier3Plus,
     notTense,
     notPlatonic,
+    notArchived,
     monogamyClear,
   };
 
@@ -89,6 +97,7 @@ export function canBeIntimate(
   if (!tier3Plus) reasons.push('bond_below_tier_3');
   if (!notTense) reasons.push('status_tense');
   if (!notPlatonic) reasons.push('status_platonic');
+  if (!notArchived) reasons.push('npc_archived');
   if (!monogamyClear) reasons.push('monogamy_conflict');
 
   return {
@@ -98,7 +107,7 @@ export function canBeIntimate(
   };
 }
 
-/** Multi-partner gate: every participant must independently pass `canBeIntimate`. */
+/** Multi-partner gate: every participant must independently pass `canBeIntimate`, and monogamous worlds forbid group scenes. */
 export function canGroupBeIntimate(
   partnerIds: string[],
   preTurnState: GameStateSnapshot,
@@ -109,6 +118,13 @@ export function canGroupBeIntimate(
 
   if (uniqueIds.length === 0) {
     return { allowed: false, results, blockedReasons: ['no_partners'] };
+  }
+
+  if (
+    preTurnState.lifeSim?.config.relationshipModel === 'monogamous' &&
+    uniqueIds.length > 1
+  ) {
+    blockedReasons.push('monogamy_group_disallowed');
   }
 
   for (const id of uniqueIds) {

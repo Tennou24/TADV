@@ -1,5 +1,5 @@
 import { CheckCircle2, Lock, Sparkles } from 'lucide-react';
-import { HARBORLIGHT_EVENTS } from '../../data/solTemplates';
+import { getSolWorldEvents } from '../../data/solTemplates';
 import { GameState } from '../../types/game';
 import { LifeEventDef } from '../../types/lifeSim';
 
@@ -13,17 +13,18 @@ interface EventFlowchartProps {
 export function EventFlowchart({
   entityId,
   state,
-  events = HARBORLIGHT_EVENTS,
+  events,
   onTriggerEvent,
 }: EventFlowchartProps) {
   const life = state.lifeSim;
   const npc = state.entities[entityId];
   if (!life || !npc) return null;
 
+  const worldEvents = events ?? getSolWorldEvents(state);
   const rel = npc.relationship;
   const completed = new Set(life.completedEventIds ?? []);
   const history = life.eventChoiceHistory ?? {};
-  const chain = events
+  const chain = worldEvents
     .filter((e) => e.kind === 'heart' && e.entityId === entityId)
     .sort((a, b) => (a.requiredTier ?? 0) - (b.requiredTier ?? 0));
 

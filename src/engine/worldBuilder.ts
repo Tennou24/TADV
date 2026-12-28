@@ -78,19 +78,20 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-function unwrapNestedPayload(obj: Record<string, unknown>): Record<string, unknown> {
+function unwrapNestedPayload(obj: Record<string, unknown>, keepProfileWrapper = false): Record<string, unknown> {
   const keys = Object.keys(obj);
   if (keys.length === 1) {
     const singleKey = keys[0];
     const lower = singleKey.toLowerCase();
     const val = obj[singleKey];
+    const allowed = keepProfileWrapper
+      ? ['world', 'data', 'result', 'worldbuilder', 'world_builder', 'draft', 'protagonist', 'character']
+      : ['world', 'data', 'result', 'worldbuilder', 'world_builder', 'draft', 'protagonist', 'character', 'profile'];
     if (
       val &&
       typeof val === 'object' &&
       !Array.isArray(val) &&
-      ['world', 'data', 'result', 'worldbuilder', 'world_builder', 'draft', 'protagonist', 'character', 'profile'].includes(
-        lower,
-      )
+      allowed.includes(lower)
     ) {
       return val as Record<string, unknown>;
     }
@@ -1088,15 +1089,23 @@ export function parseSolWorldBuilderJson(
 
   if (Array.isArray(obj.venues)) {
     const venues: NonNullable<SolWorldBuilderPatch['venues']> = [];
+    const usedIds = new Set<string>(['sol_origin']);
     obj.venues.forEach((v, idx) => {
       if (!v || typeof v !== 'object') return;
       const r = v as Record<string, unknown>;
       const name = asOptionalString(r.name, r.title);
       if (!name) return;
-      const slug = (asOptionalString(r.id) ?? name)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '') || `venue_${idx + 1}`;
+      const baseSlug =
+        (asOptionalString(r.id) ?? name)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '') || `venue_${idx + 1}`;
+      let slug = baseSlug;
+      let suffix = 2;
+      while (usedIds.has(slug)) {
+        slug = `${baseSlug}_${suffix++}`;
+      }
+      usedIds.add(slug);
       venues.push({
         id: slug,
         name,
@@ -1147,16 +1156,26 @@ export function parseSolWorldBuilderJson(
 
   if (Array.isArray(obj.jobs)) {
     const jobs: NonNullable<SolWorldBuilderPatch['jobs']> = [];
+    const venueIds = new Set((patch.venues ?? []).map((v) => v.id));
     obj.jobs.forEach((j, idx) => {
       if (!j || typeof j !== 'object') return;
       const r = j as Record<string, unknown>;
       const title = asOptionalString(r.title, r.name);
       if (!title) return;
       const statRaw = asOptionalString(r.statKey, r.stat_key, r.stat)?.toLowerCase() as LifeStatKey | undefined;
+      const rawVenue = asOptionalString(r.venueId, r.venue_id)
+        ?.toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      const resolvedVenue =
+        rawVenue && venueIds.has(rawVenue)
+          ? rawVenue
+          : patch.venues?.[idx % Math.max(1, patch.venues.length)]?.id ?? 'sol_origin';
+      const titleSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || `job_${idx + 1}`;
       jobs.push({
-        id: `sol_job_${idx + 1}`,
+        id: `sol_job_${titleSlug}_${idx + 1}`,
         title,
-        venueId: asOptionalString(r.venueId, r.venue_id) ?? patch.venues?.[0]?.id ?? 'sol_origin',
+        venueId: resolvedVenue,
         statKey: statRaw && VALID_LIFE_STATS.has(statRaw) ? statRaw : 'charm',
         basePay: Math.max(30, Math.min(200, Math.round(asOptionalNumber(r.basePay, r.base_pay) ?? 65))),
       });
@@ -1219,32 +1238,42 @@ export function mergeSolWorldPatchIntoDraft(
     const existing = [...next.people];
     let added = 0;
     patch.cast.forEach((c, idx) => {
+      const existingIdx = existing.findIndex((p) => p.name.toLowerCase() === c.name.toLowerCase());
+      const prev = existingIdx >= 0 ? existing[existingIdx] : undefined;
       const entry: DraftPersonEntry = {
-        id: `sol_ppl_${Date.now()}_${idx}`,
+        id: prev?.id ?? `sol_ppl_${Date.now()}_${idx}`,
         name: c.name,
         kind: 'npc',
         role: 'NPC',
-        blurb: c.bio || c.occupation || 'Resident',
-        profile: { age: String(c.age), gender: c.pronouns },
-        voice: c.voice ?? '',
-        never: '',
-        samples: '',
+        blurb: c.bio || c.occupation || prev?.blurb || 'Resident',
+        // Keep pronouns strictly in lifeMeta.pronouns (never inside profile.gender!).
+        profile: { ...(prev?.profile ?? {}), age: String(c.age) },
+        voice: c.voice ?? prev?.voice ?? '',
+        never: prev?.never ?? '',
+        samples: prev?.samples ?? '',
+        portraitId: prev?.portraitId,
         lifeMeta: {
           pronouns: c.pronouns,
-          occupation: c.occupation,
-          lovedTags: c.lovedTags,
-          likedTags: c.likedTags,
-          dislikedTags: c.dislikedTags,
-          birthday: c.birthday,
-          ...(explicitMode && c.explicitProfile ? { explicitProfile: c.explicitProfile } : {}),
+          occupation: c.occupation ?? prev?.lifeMeta?.occupation,
+          lovedTags: c.lovedTags ?? prev?.lifeMeta?.lovedTags,
+          likedTags: c.likedTags ?? prev?.lifeMeta?.likedTags,
+          dislikedTags: c.dislikedTags ?? prev?.lifeMeta?.dislikedTags,
+          birthday: c.birthday ?? prev?.lifeMeta?.birthday,
+          ...(explicitMode
+            ? {
+                explicitProfile:
+                  c.explicitProfile ?? prev?.lifeMeta?.explicitProfile
+                    ? { ...(prev?.lifeMeta?.explicitProfile ?? {}), ...(c.explicitProfile ?? {}) }
+                    : undefined,
+              }
+            : {}),
         },
       };
-      const existingIdx = existing.findIndex((p) => p.name.toLowerCase() === c.name.toLowerCase());
       if (existingIdx === -1) {
         existing.push(entry);
         added += 1;
       } else if (mode === 'overwrite_present') {
-        existing[existingIdx] = { ...entry, id: existing[existingIdx].id, portraitId: existing[existingIdx].portraitId };
+        existing[existingIdx] = entry;
         added += 1;
       }
     });
@@ -1253,12 +1282,24 @@ export function mergeSolWorldPatchIntoDraft(
   }
 
   if (patch.jobs?.length) {
-    next.solJobs = mode === 'overwrite_present' ? patch.jobs : [...(next.solJobs ?? []), ...patch.jobs.filter((j) => !(next.solJobs ?? []).some((x) => x.title.toLowerCase() === j.title.toLowerCase()))];
-    summary.push(`${patch.jobs.length} Jobs`);
+    const mergedJobs = [...(next.solJobs ?? [])];
+    let addedJobs = 0;
+    for (const j of patch.jobs) {
+      const idx = mergedJobs.findIndex((x) => x.title.toLowerCase() === j.title.toLowerCase());
+      if (idx === -1) {
+        mergedJobs.push(j);
+        addedJobs += 1;
+      } else if (mode === 'overwrite_present') {
+        mergedJobs[idx] = { ...j, id: mergedJobs[idx].id };
+        addedJobs += 1;
+      }
+    }
+    next.solJobs = mergedJobs;
+    if (addedJobs > 0) summary.push(`${addedJobs} Jobs`);
   }
 
   if (patch.skippedUnderage?.length) {
-    summary.push(`Skipped <18: ${patch.skippedUnderage.join(', ')}`);
+    summary.push(`Skipped invalid/under-18 age: ${patch.skippedUnderage.join(', ')}`);
   }
 
   return { draft: next, summary };
@@ -1285,17 +1326,53 @@ export function parseSolProtagonistAssistJson(
   raw: string,
   meta?: { finishReason?: string; explicitMode?: boolean },
 ): { ok: true; data: ProtagonistAssistPatch } | { ok: false; error: string } {
-  const base = parseProtagonistAssistJson(raw, meta);
-  if (!base.ok) return base;
-  const obj = parseJsonObject(raw);
-  const ageStr = base.data.age;
-  if (ageStr !== undefined && !validateAdultAge(ageStr).ok) {
-    base.data.age = '24';
+  const stripped = stripReasoningTags(raw);
+  const candidate = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim() ?? stripped;
+  const firstBrace = candidate.indexOf('{');
+  const rawObj =
+    firstBrace >= 0 ? tryParseObject(candidate.slice(firstBrace)) : tryParseObject(candidate);
+  const obj = rawObj ? unwrapNestedPayload(rawObj, true) : null;
+  if (!obj) {
+    return parseProtagonistAssistJson(raw, meta);
   }
-  if (meta?.explicitMode && obj) {
-    const nested = obj.explicitProfile && typeof obj.explicitProfile === 'object' ? (obj.explicitProfile as Record<string, unknown>) : obj;
+
+  const topAge = asOptionalString(obj.age);
+  const profile = parseAppearanceProfile(obj.profile, topAge);
+  if (topAge !== undefined) {
+    const check = validateAdultAge(topAge);
+    if (!check.ok) {
+      return { ok: false, error: `Protagonist age rejected: ${check.error}` };
+    }
+  }
+  if (profile?.age !== undefined) {
+    const pCheck = validateAdultAge(profile.age);
+    if (!pCheck.ok) {
+      return { ok: false, error: `Protagonist profile.age rejected: ${pCheck.error}` };
+    }
+  }
+
+  const data: ProtagonistAssistPatch = {
+    name: asOptionalString(obj.name),
+    age: topAge,
+    pronouns: asOptionalString(obj.pronouns),
+    appearance: asOptionalString(obj.appearance, obj.visuals, obj.description),
+    profile,
+    background: asOptionalString(obj.background, obj.backstory, obj.bio),
+    voice: asOptionalString(obj.voice, obj.speech),
+    never: asOptionalString(obj.never, obj.antiPatterns),
+  };
+
+  if (meta?.explicitMode) {
+    const nested =
+      obj.explicitProfile && typeof obj.explicitProfile === 'object'
+        ? (obj.explicitProfile as Record<string, unknown>)
+        : obj;
     const ep = parseExplicitProfileFields(nested);
-    if (ep) base.data.explicitProfile = ep;
+    if (ep) data.explicitProfile = ep;
   }
-  return base;
+
+  if (!Object.values(data).some((v) => v !== undefined)) {
+    return { ok: false, error: 'Protagonist JSON did not contain any recognized character fields.' };
+  }
+  return { ok: true, data };
 }

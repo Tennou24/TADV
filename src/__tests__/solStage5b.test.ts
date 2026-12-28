@@ -89,11 +89,26 @@ describe('Stage 5B — Outfits, Memory Album, Tier 5 Keepsakes & Titles', () => 
 
   it('records Memory Album entry on Heart Events and attaches optional CG asset ID', () => {
     const { state, pack } = makeFreshSol();
-    const heart = HARBORLIGHT_EVENTS.find((e) => e.kind === 'heart');
+    const heart = HARBORLIGHT_EVENTS.find((e) => e.kind === 'heart' && e.entityId === 'sol_mika');
     expect(heart).toBeTruthy();
+    const eligibleState: GameState = {
+      ...state,
+      entities: {
+        ...state.entities,
+        sol_mika: {
+          ...state.entities.sol_mika,
+          relationship: {
+            ...state.entities.sol_mika.relationship!,
+            met: true,
+            tier: (heart!.requiredTier ?? 2) as 0 | 1 | 2 | 3 | 4 | 5,
+            bond: 260,
+          },
+        },
+      },
+    };
     const openChoice = heart!.choices.find((c) => !c.statCheck) ?? heart!.choices[0];
     const afterEv = dispatchGameAction(
-      state,
+      eligibleState,
       { type: 'SOL_RESOLVE_EVENT_CHOICE', eventId: heart!.id, choiceId: openChoice.id },
       ruleset,
       pack,

@@ -73,6 +73,18 @@ export function AdviseModal({
 }) {
   const [pickedId, setPickedId] = useState<string | null>(null);
   const lifeSim = state.lifeSim;
+  useEffect(() => {
+    if (!npc || !lifeSim) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPickedId(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [npc, lifeSim, onClose]);
   if (!npc || !lifeSim) return null;
 
   const prompt = getDailyAdvisePrompt(npc, lifeSim.day);
@@ -100,6 +112,7 @@ export function AdviseModal({
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={`Daily Advise with ${npc.name}`}
         className="sol-card w-full rounded-3xl p-4"
         style={{ background: 'var(--p-paper)', borderColor: 'var(--p-line)', color: 'var(--p-ink)' }}
       >

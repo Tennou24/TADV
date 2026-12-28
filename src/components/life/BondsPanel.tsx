@@ -12,6 +12,7 @@ import {
   Sparkles,
   UserPlus,
 } from 'lucide-react';
+import { getSolWorldEvents } from '../../data/solTemplates';
 import { findWorldNode, getItemDef } from '../../engine';
 import { canBeIntimate } from '../../engine/intimacyGate';
 import {
@@ -45,9 +46,10 @@ export function BondsPanel(
     onOpenAdvise?: (npcId: string) => void;
     onToast?: (toast: AffectionToastData) => void;
     onOpenEvent?: (eventId: string) => void;
+    onStartDate?: (entityIds: string[], venueNodeId: string) => void;
   },
 ) {
-  const { state, pack, dispatch, onOpenAdvise, onToast, onFastTravel, onOpenEvent } = props;
+  const { state, pack, dispatch, onOpenAdvise, onToast, onFastTravel, onOpenEvent, onStartDate, onClose } = props;
   const lifeSim = state.lifeSim;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [giftPickerOpen, setGiftPickerOpen] = useState(false);
@@ -56,6 +58,7 @@ export function BondsPanel(
   const [newTrope, setNewTrope] = useState('');
   const [newAge, setNewAge] = useState('24');
   const [showArchived, setShowArchived] = useState(false);
+  const [extraPartnerIds, setExtraPartnerIds] = useState<string[]>([]);
 
   if (!lifeSim) return null;
 
@@ -90,6 +93,7 @@ export function BondsPanel(
           type="button"
           onClick={() => {
             setGiftPickerOpen(false);
+            setExtraPartnerIds([]);
             setSelectedId(null);
           }}
           className="sol-chip pressable inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold"
@@ -124,8 +128,13 @@ export function BondsPanel(
                 <span
                   className={cn(
                     'rounded-full px-2 py-0.5',
-                    rel?.status === 'tense' ? 'border border-rose-400/50 bg-rose-500/15 text-rose-600' : 'sol-accent-pill',
+                    rel?.status === 'tense' ? 'border' : 'sol-accent-pill',
                   )}
+                  style={
+                    rel?.status === 'tense'
+                      ? { background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }
+                      : undefined
+                  }
                 >
                   {rel?.met ? statusLabel : 'Unmet'}
                 </span>
@@ -190,13 +199,19 @@ export function BondsPanel(
           </div>
 
           {needsHangoutForT3 && (
-            <div className="mt-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[10.5px] font-semibold" style={{ color: 'var(--p-ink)' }}>
+            <div
+              className="mt-2 rounded-xl border px-3 py-2 text-[10.5px] font-semibold"
+              style={{ background: 'var(--p-warn-bg)', borderColor: 'var(--p-warn-line)', color: 'var(--p-ink)' }}
+            >
               Complete at least 1 hangout or date with {selected.name} below to unlock Tier 3!
             </div>
           )}
 
           {rel?.status === 'tense' && rel.tensionReason && (
-            <div className="mt-2 rounded-xl border border-rose-400/50 bg-rose-500/10 px-3 py-2 text-[10.5px] font-semibold text-rose-600">
+            <div
+              className="mt-2 rounded-xl border px-3 py-2 text-[10.5px] font-semibold"
+              style={{ background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }}
+            >
               {rel.tensionReason}
             </div>
           )}
@@ -264,12 +279,18 @@ export function BondsPanel(
                     type="button"
                     onClick={() => {
                       void hapticTap();
-                      dispatch({
-                        type: 'SOL_START_DATE',
-                        entityIds: [selected.id],
-                        venueNodeId: hereNow ?? state.currentNodeId,
-                        profileId: 'date',
-                      });
+                      const venue = hereNow ?? state.currentNodeId;
+                      if (onStartDate) {
+                        onStartDate([selected.id], venue);
+                      } else {
+                        dispatch({
+                          type: 'SOL_START_DATE',
+                          entityIds: [selected.id],
+                          venueNodeId: venue,
+                          profileId: 'date',
+                        });
+                        onClose?.();
+                      }
                     }}
                     className="sol-accent-btn pressable inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl text-[11px] font-bold"
                   >
@@ -320,7 +341,7 @@ export function BondsPanel(
               </div>
               {giftableEntries.length === 0 ? (
                 <p className="text-[11px]" style={{ color: 'var(--p-sub)' }}>
-                  No giftable items in your tote yet. Visit Beacon Roast Cafe or Saltwind Bookstore.
+                  No giftable items in your tote yet. Visit a local shop or cafe in {state.campaignName}.
                 </p>
               ) : (
                 giftableEntries.map(({ entry, item }) => {
@@ -350,7 +371,10 @@ export function BondsPanel(
                             </span>
                           )}
                           {fatigue.multiplier < 1 && (
-                            <span className="rounded-full bg-amber-500/15 px-1.5 text-amber-700">
+                            <span
+                              className="rounded-full px-1.5"
+                              style={{ background: 'var(--p-warn-bg)', color: 'var(--p-warn)' }}
+                            >
                               Repeat {Math.round(fatigue.multiplier * 100)}%
                             </span>
                           )}
@@ -396,24 +420,87 @@ export function BondsPanel(
                     Stay Friends
                   </button>
                 </div>
-                {lifeSim.config.contentMode === 'explicit' && canBeIntimate(selected, state).allowed && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void hapticTap();
-                      dispatch({ type: 'SOL_BEGIN_EXPLICIT_SCENE', partnerIds: [selected.id] });
-                    }}
-                    className="pressable inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-700/90 text-[11px] font-bold text-rose-50"
-                  >
-                    <Flame size={13} /> Start Explicit Scene
-                  </button>
-                )}
+                {lifeSim.config.contentMode === 'explicit' && canBeIntimate(selected, state).allowed && (() => {
+                  const isPoly = lifeSim.config.relationshipModel === 'polyamorous';
+                  const otherEligible = isPoly
+                    ? Object.values(state.entities).filter(
+                        (e) =>
+                          !e.isPlayer &&
+                          e.id !== selected.id &&
+                          !e.relationship?.archived &&
+                          canBeIntimate(e, state).allowed,
+                      )
+                    : [];
+                  const selectedExtras = extraPartnerIds.filter((id) =>
+                    otherEligible.some((e) => e.id === id),
+                  );
+                  return (
+                    <div className="space-y-1.5">
+                      {otherEligible.length > 0 && (
+                        <div
+                          className="space-y-1 rounded-xl border px-2.5 py-2"
+                          style={{ background: 'var(--p-paper)', borderColor: 'var(--p-line)' }}
+                        >
+                          <div className="text-[9.5px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--p-mute)' }}>
+                            Invite extra partner(s) (poly)
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {otherEligible.map((other) => {
+                              const picked = selectedExtras.includes(other.id);
+                              return (
+                                <button
+                                  key={other.id}
+                                  type="button"
+                                  aria-pressed={picked}
+                                  onClick={() =>
+                                    setExtraPartnerIds((prev) =>
+                                      prev.includes(other.id)
+                                        ? prev.filter((id) => id !== other.id)
+                                        : [...prev, other.id],
+                                    )
+                                  }
+                                  className={cn(
+                                    'pressable rounded-full px-2.5 py-1 text-[10px] font-bold',
+                                    picked ? 'sol-accent-pill' : 'sol-chip',
+                                  )}
+                                >
+                                  {picked ? '✓ ' : '+ '}
+                                  {other.name.split(' ')[0]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void hapticTap();
+                          dispatch({
+                            type: 'SOL_BEGIN_EXPLICIT_SCENE',
+                            partnerIds: [selected.id, ...selectedExtras],
+                          });
+                          setExtraPartnerIds([]);
+                          onClose?.();
+                        }}
+                        className="pressable inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-700/90 text-[11px] font-bold text-rose-50"
+                      >
+                        <Flame size={13} />{' '}
+                        {selectedExtras.length > 0
+                          ? `Start Explicit Scene (${selectedExtras.length + 1} partners)`
+                          : 'Start Explicit Scene'}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
         </section>
 
-        {/* Preferences / Kinks Discovery Notebook & Contrast Reveal (explicit mode & Tier 3+ only) */}
-        {lifeSim.config.contentMode === 'explicit' && tier >= 3 && (
+        {/* Preferences / Kinks Discovery Notebook & Contrast Reveal (explicit mode & eligible/seen only) */}
+        {lifeSim.config.contentMode === 'explicit' &&
+          tier >= 3 &&
+          (canBeIntimate(selected, state).allowed || Boolean(rel?.hasExplicitScene)) && (
           <section className="sol-card space-y-2.5 rounded-2xl p-3.5">
             <h4 className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em]" style={{ color: 'var(--p-mute)' }}>
               <Flame size={12} style={{ color: 'var(--p-acc)' }} /> Preferences / Kinks
@@ -445,22 +532,34 @@ export function BondsPanel(
                   )}
                   {discTurnOns.map((t) => (
                     <span key={`to_${t}`} className="sol-accent-pill rounded-full px-2 py-0.5 text-[10px] font-bold">
-                      ★ {t.replace('_', ' ')}
+                      ★ {t.replace(/_/g, ' ')}
                     </span>
                   ))}
                   {discKinks.map((t) => (
-                    <span key={`kk_${t}`} className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700">
-                      Kink: {t.replace('_', ' ')}
+                    <span
+                      key={`kk_${t}`}
+                      className="rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                      style={{ background: 'var(--p-warn-bg)', borderColor: 'var(--p-warn-line)', color: 'var(--p-warn)' }}
+                    >
+                      Kink: {t.replace(/_/g, ' ')}
                     </span>
                   ))}
                   {discSpots.map((t) => (
-                    <span key={`sp_${t}`} className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                      Spot: {t.replace('_', ' ')}
+                    <span
+                      key={`sp_${t}`}
+                      className="rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                      style={{ background: 'var(--p-ok-bg)', borderColor: 'var(--p-ok-line)', color: 'var(--p-ok)' }}
+                    >
+                      Spot: {t.replace(/_/g, ' ')}
                     </span>
                   ))}
                   {discDislikes.map((t) => (
-                    <span key={`dl_${t}`} className="rounded-full border border-rose-400/50 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-600">
-                      Dislike: {t.replace('_', ' ')}
+                    <span
+                      key={`dl_${t}`}
+                      className="rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                      style={{ background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }}
+                    >
+                      Dislike: {t.replace(/_/g, ' ')}
                     </span>
                   ))}
                 </div>
@@ -577,7 +676,7 @@ export function BondsPanel(
                           active ? 'sol-accent-pill' : 'sol-chip',
                         )}
                       >
-                        {habit.replace('_', ' ')}
+                        {habit.replace(/_/g, ' ')}
                       </button>
                     );
                   })}
@@ -604,9 +703,14 @@ export function BondsPanel(
                   className={cn(
                     'rounded-full border px-2 py-0.5 text-[10px] font-bold capitalize',
                     reaction === 'loved' && 'sol-accent-pill',
-                    reaction === 'liked' && 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700',
-                    (reaction === 'disliked' || reaction === 'hated') && 'border-rose-400/50 bg-rose-500/10 text-rose-600',
                   )}
+                  style={
+                    reaction === 'liked'
+                      ? { background: 'var(--p-ok-bg)', borderColor: 'var(--p-ok-line)', color: 'var(--p-ok)' }
+                      : reaction === 'disliked' || reaction === 'hated'
+                        ? { background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }
+                        : undefined
+                  }
                 >
                   {reaction}: #{tag}
                 </span>
@@ -639,6 +743,7 @@ export function BondsPanel(
         <EventFlowchart
           entityId={selected.id}
           state={state}
+          events={getSolWorldEvents(state)}
           onTriggerEvent={onOpenEvent}
         />
 
@@ -750,7 +855,7 @@ export function BondsPanel(
                   dispatch({
                     type: 'SOL_PROMOTE_AMBIENT_NPC',
                     ambientId: amb.id,
-                    options: { age: Math.max(18, Number(amb.profile?.age) || 22), homeNodeId: state.currentNodeId },
+                    options: { age: amb.profile?.age ?? '', homeNodeId: state.currentNodeId },
                   })
                 }
                 className="sol-accent-btn rounded-lg px-2 py-1 text-[9.5px] font-bold"

@@ -11,7 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { MemoryAlbumPanel } from './MemoryAlbumPanel';
-import { HARBORLIGHT_EVENTS, HARBORLIGHT_JOBS } from '../../data/solTemplates';
+import { getSolWorldEvents, getSolWorldJobs } from '../../data/solTemplates';
 import {
   getJobProgress,
   getRentDueAmount,
@@ -26,12 +26,19 @@ import { DrawerProps } from '../panels/types';
 
 type LifeTab = 'jobs' | 'calendar' | 'errands' | 'album' | 'director';
 
-export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string) => void }) {
-  const { state, dispatch, onSwitchTab, onOpenEvent } = props;
+export function LifePanel(
+  props: DrawerProps & {
+    onOpenEvent?: (eventId: string) => void;
+    onStartDate?: (entityIds: string[], venueNodeId: string) => void;
+  },
+) {
+  const { state, dispatch, onSwitchTab, onOpenEvent, onStartDate } = props;
   const [tab, setTab] = useState<LifeTab>('jobs');
   const lifeSim = state.lifeSim;
   if (!lifeSim) return null;
 
+  const worldJobs = getSolWorldJobs(state);
+  const worldEvents = getSolWorldEvents(state);
   const gold = state.currencies.gold ?? 0;
   const weekNum = getWeekNumber(lifeSim.day);
   const rent = lifeSim.rent;
@@ -46,7 +53,7 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
     const absDay = seasonStartDay + i;
     const { season, dayOfSeason } = getSeasonForDay(absDay, lifeSim.config.seasonLength);
     const weekday = getWeekdayForDay(absDay);
-    const hasFestival = HARBORLIGHT_EVENTS.some(
+    const hasFestival = worldEvents.some(
       (e) => e.kind === 'festival' && e.season === season && e.dayOfSeason === dayOfSeason,
     );
     const birthdays = Object.values(state.entities).filter(
@@ -126,10 +133,10 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
                       Amount due: <strong style={{ color: 'var(--p-ink)' }}>{dueNow}¢</strong> (auto-checks Sunday night).
                     </>
                   ) : (
-                    <span className="font-bold text-emerald-700">Paid up for Week {weekNum}!</span>
+                    <span className="font-bold" style={{ color: 'var(--p-ok)' }}>Paid up for Week {weekNum}!</span>
                   )}
                   {(rent?.overdueWeeks ?? 0) > 0 && (
-                    <div className="mt-1 font-bold text-rose-600">
+                    <div className="mt-1 font-bold" style={{ color: 'var(--p-err)' }}>
                       Overdue ({rent?.overdueWeeks} week{rent?.overdueWeeks === 1 ? '' : 's'}) — no game-over. Take a shift or Harbor Loan below.
                     </div>
                   )}
@@ -168,7 +175,12 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
           </section>
 
           {/* Job listings */}
-          {HARBORLIGHT_JOBS.map((job) => {
+          {worldJobs.length === 0 ? (
+            <div className="sol-card rounded-2xl p-4 text-center text-xs" style={{ color: 'var(--p-sub)' }}>
+              No shifts configured for {state.campaignName} yet.
+            </div>
+          ) : (
+          worldJobs.map((job) => {
             const prog = getJobProgress(state, job.id);
             const preview = previewJobShift(state, job);
             return (
@@ -228,7 +240,8 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
                 </div>
               </section>
             );
-          })}
+          })
+          )}
         </div>
       )}
 
@@ -264,19 +277,19 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
               >
                 <span className="font-mono font-bold leading-3">{d.dayOfSeason}</span>
                 <div className="flex items-center gap-0.5">
-                  {d.rentDue && <Coins size={9} className="text-amber-600" />}
+                  {d.rentDue && <Coins size={9} style={{ color: 'var(--p-warn)' }} />}
                   {d.birthdays.length > 0 && <Cake size={9} style={{ color: 'var(--p-acc)' }} />}
-                  {d.hasFestival && <Sparkles size={9} className="text-teal-600" />}
-                  {d.hasDate && <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />}
+                  {d.hasFestival && <Sparkles size={9} style={{ color: 'var(--p-ok)' }} />}
+                  {d.hasDate && <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--p-info)' }} />}
                 </div>
               </div>
             ))}
           </div>
           <div className="flex flex-wrap gap-2 pt-1 text-[9.5px] font-semibold" style={{ color: 'var(--p-sub)' }}>
-            <span className="inline-flex items-center gap-1"><Coins size={10} className="text-amber-600" /> Rent</span>
+            <span className="inline-flex items-center gap-1"><Coins size={10} style={{ color: 'var(--p-warn)' }} /> Rent</span>
             <span className="inline-flex items-center gap-1"><Cake size={10} style={{ color: 'var(--p-acc)' }} /> Birthday</span>
-            <span className="inline-flex items-center gap-1"><Sparkles size={10} className="text-teal-600" /> Festival</span>
-            <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-sky-500" /> Date</span>
+            <span className="inline-flex items-center gap-1"><Sparkles size={10} style={{ color: 'var(--p-ok)' }} /> Festival</span>
+            <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--p-info)' }} /> Date</span>
           </div>
 
           {(lifeSim.scheduledDates ?? []).filter((d) => d.status === 'scheduled').length > 0 && (
@@ -298,7 +311,7 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
                           {npcName} · Day {d.day} ({d.slot})
                         </span>
                         {hasConflict && (
-                          <span className="rounded-full bg-rose-500/15 px-1.5 py-px text-[8.5px] font-bold text-rose-600">
+                          <span className="rounded-full px-1.5 py-px text-[8.5px] font-bold" style={{ background: 'var(--p-err-bg)', color: 'var(--p-err)' }}>
                             Conflict!
                           </span>
                         )}
@@ -306,7 +319,14 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
                       <div className="mt-1.5 flex gap-1.5">
                         <button
                           type="button"
-                          onClick={() => dispatch({ type: 'SOL_START_DATE', entityIds: [d.entityId], venueNodeId: d.venueNodeId, profileId: 'date' })}
+                          onClick={() => {
+                            if (onStartDate) {
+                              onStartDate([d.entityId], d.venueNodeId);
+                            } else {
+                              dispatch({ type: 'SOL_START_DATE', entityIds: [d.entityId], venueNodeId: d.venueNodeId, profileId: 'date' });
+                              props.onClose?.();
+                            }
+                          }}
                           className="sol-accent-btn rounded-lg px-2 py-1 text-[9.5px] font-bold"
                         >
                           Start Now
@@ -332,7 +352,7 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
         <div className="space-y-2">
           {errands.length === 0 ? (
             <div className="sol-card rounded-2xl p-5 text-center text-xs" style={{ color: 'var(--p-sub)' }}>
-              All Harborlight Bulletin Board errands cleared for now!
+              All {state.campaignName} Bulletin Board errands cleared for now!
             </div>
           ) : (
             errands.map((errand) => (
@@ -426,7 +446,7 @@ export function LifePanel(props: DrawerProps & { onOpenEvent?: (eventId: string)
             </div>
           </section>
 
-          {HARBORLIGHT_EVENTS.filter((e) => e.kind === 'festival' && e.season === lifeSim.season).map((fest) => (
+          {worldEvents.filter((e) => e.kind === 'festival' && e.season === lifeSim.season).map((fest) => (
             <div key={fest.id} className="sol-card flex items-center justify-between gap-2 rounded-2xl p-3 text-[11px]">
               <div>
                 <div className="font-bold" style={{ color: 'var(--p-ink)' }}>{fest.title}</div>

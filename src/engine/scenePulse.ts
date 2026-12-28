@@ -8,6 +8,7 @@ import {
 } from '../types/lifeSim';
 
 export function clampBar(val: number): number {
+  if (!Number.isFinite(val)) return 0;
   return Math.max(0, Math.min(100, Math.round(val)));
 }
 
@@ -61,13 +62,26 @@ export function matchSceneCue(profile: SceneProfile, freeformText: string): Scen
     for (const action of profile.actions) {
       let hits = 0;
       for (const kw of action.cueKeywords) {
-        if (norm.includes(kw.toLowerCase())) hits += 1;
+        const escaped = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(`\\b${escaped}\\b`, 'i').test(norm)) hits += 1;
       }
       if (hits > bestHits) {
         bestHits = hits;
         bestAction = action;
       }
     }
+  }
+  if (bestHits === 0) {
+    return {
+      id: 'neutral_beat',
+      label: 'Stay in the moment',
+      hint: 'Neutral beat (no matching cue)',
+      progressDelta: 6,
+      comfortDelta: 0,
+      intensityDelta: 0,
+      energyDelta: -1,
+      cueKeywords: [],
+    };
   }
   return bestAction;
 }
@@ -126,7 +140,10 @@ export function applySceneBeat(
         : scalePositive(resolvedAction.intensityDelta, repeatMult)),
   );
   const nextEnergy = clampBar(pulse.energy + resolvedAction.energyDelta);
-  const nextCompleted = Boolean(resolvedAction.isWrap || nextProgress >= 100 || nextEnergy <= 0);
+  const nextCompleted =
+    profile.id === 'explicit'
+      ? Boolean(resolvedAction.isWrap)
+      : Boolean(resolvedAction.isWrap || nextProgress >= 100 || nextEnergy <= 0);
   const nextPhase = deriveScenePhase(nextProgress, nextCompleted);
   const nextLast = [...pulse.lastActions, resolvedAction.id].slice(-6);
 
@@ -169,13 +186,18 @@ export function quickResolveScenePulse(
 ): ScenePulseState {
   let cur = pulse;
   const sequence = profile.actions.filter((a) => !a.isWrap);
-  let i = 0;
-  while (!cur.completed && i < 4 && cur.beatCount < 6) {
-    const act = sequence[i % sequence.length];
-    cur = applySceneBeat(cur, profile, { actionId: act.id }).pulse;
-    i += 1;
+  if (sequence.length > 0) {
+    let i = 0;
+    while (!cur.completed && i < 4 && cur.beatCount < 6) {
+      const act = sequence[i % sequence.length];
+      cur = applySceneBeat(cur, profile, { actionId: act.id }).pulse;
+      i += 1;
+    }
   }
-  const outcome = scoreSceneVibe(cur);
+  const rawOutcome = scoreSceneVibe(cur);
+  // Skipping via Quick Resolve caps outcome at 'great' unless player already built unforgettable bars beforehand.
+  const outcome: DateVibe =
+    pulse.beatCount === 0 && rawOutcome === 'unforgettable' ? 'great' : rawOutcome;
   return {
     ...cur,
     completed: true,

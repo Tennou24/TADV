@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, FastForward, X } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 
@@ -29,6 +29,16 @@ export function ShelfMatch({
   const [matched, setMatched] = useState<string[]>([]);
   const [moves, setMoves] = useState(0);
   const [locked, setLocked] = useState(false);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
 
   function flip(id: string) {
     if (locked || revealed.includes(id) || matched.includes(id)) return;
@@ -56,7 +66,12 @@ export function ShelfMatch({
   }
 
   return (
-    <div className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shelf Match"
+      className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}
+    >
       <div className="sol-card w-full max-w-[400px] space-y-3 rounded-3xl p-4" style={{ background: 'var(--p-paper)' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">

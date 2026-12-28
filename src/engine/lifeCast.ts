@@ -105,11 +105,20 @@ export function promoteAmbientNpcToBonds(
     return { ok: false, message: `Could not locate ambient resident "${ambientId}".` };
   }
 
-  const homeNodeId = options.homeNodeId ?? hostNode.id;
-  const seed = hashStr(ambientId, state.rngSeed);
-  const pronouns = parsePronounInput(options.pronouns ?? ambient.profile?.gender ?? 'they/them');
-  const tags = pickTagsFromWorld(pack, ambientId, state.rngSeed);
   const allNodeIds = allNodes.map((n) => n.id);
+  const homeNodeId =
+    options.homeNodeId && allNodeIds.includes(options.homeNodeId)
+      ? options.homeNodeId
+      : hostNode.id;
+  const seed = hashStr(ambientId, state.rngSeed);
+  const inferredPronoun = (() => {
+    const g = (ambient.profile?.gender ?? '').trim().toLowerCase();
+    if (/\b(woman|female|trans woman|femme|lady)\b/.test(g)) return 'she/her';
+    if (/\b(man|male|trans man|masc|gentleman)\b/.test(g)) return 'he/him';
+    return 'they/them';
+  })();
+  const pronouns = parsePronounInput(options.pronouns ?? inferredPronoun);
+  const tags = pickTagsFromWorld(pack, ambientId, state.rngSeed);
 
   const lifeProfile: LifeProfile = {
     age: ageCheck.age,

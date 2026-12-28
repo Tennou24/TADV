@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FastForward, MessageCircleHeart, X } from 'lucide-react';
 import { scoreTopicTagForNpc } from '../../../engine/dates';
 import { GameState } from '../../../types/game';
@@ -33,6 +33,16 @@ export function ConversationDeck({
   const [round, setRound] = useState(0);
   const [totalPts, setTotalPts] = useState(0);
   const [lastReaction, setLastReaction] = useState<string | null>(null);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
 
   // Build 3 rounds of 3 cards, always including at least 1 strong tag when available.
   const rounds = useMemo(() => {
@@ -64,7 +74,12 @@ export function ConversationDeck({
   }
 
   return (
-    <div className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Conversation Deck"
+      className={cn('fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]', `sol-shell sol-theme-${solTheme}`)}
+    >
       <div className="sol-card w-full max-w-[400px] space-y-3 rounded-3xl p-4" style={{ background: 'var(--p-paper)' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">

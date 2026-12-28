@@ -118,7 +118,7 @@ export function ExplicitCommandTray({
             posOpen ? 'border-[#e9967a] bg-[#e9967a]/20 text-[#ffe3d8]' : 'border-white/15 bg-black/25 text-[#e6d5c3]',
           )}
         >
-          Pos: {scene.position === 'custom' && scene.customPosition ? scene.customPosition : scene.position.replace('_', ' ')}
+          Pos: {scene.position === 'custom' && scene.customPosition ? scene.customPosition : scene.position.replace(/_/g, ' ')}
         </button>
 
         <button

@@ -246,7 +246,15 @@ export function PhysicalProfileFields({
         </label>
         <label className={labelCls}>
           Age
-          <input value={p.age ?? ''} onChange={(e) => onChange({ age: e.target.value })} placeholder="23" className={inputCls} />
+          <input
+            type={solMode ? 'number' : 'text'}
+            min={solMode ? 18 : undefined}
+            max={solMode ? 120 : undefined}
+            value={p.age ?? ''}
+            onChange={(e) => onChange({ age: e.target.value })}
+            placeholder="23"
+            className={inputCls}
+          />
         </label>
         <label className={labelCls}>
           Build

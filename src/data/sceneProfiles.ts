@@ -150,7 +150,7 @@ export const SCENE_PROFILES: Record<SceneProfileId, SceneProfile> = {
         comfortDelta: 8,
         intensityDelta: -5,
         energyDelta: -2,
-        cueKeywords: ['wrap', 'thanks', 'good night', 'step back'],
+        cueKeywords: ['wrap', 'good night', 'step back'],
         isWrap: true,
       },
     ],
@@ -365,13 +365,13 @@ export const SCENE_PROFILES: Record<SceneProfileId, SceneProfile> = {
         comfortDelta: 18,
         intensityDelta: -30,
         energyDelta: -2,
-        cueKeywords: ['aftercare', 'cuddle', 'water', 'clean up', 'wrap up', 'pillow talk'],
+        cueKeywords: ['aftercare', 'cuddle', 'clean up', 'wrap up', 'pillow talk'],
         isWrap: true,
       },
     ],
     buildDirectives: (pulse) => [
       `Scene=explicit | Phase=${pulse.phase}/4 (${SCENE_PROFILES.explicit.phaseNames[pulse.phase]}) | Arousal=${pulse.progress} Sync=${pulse.comfort} Heat=${pulse.intensity} Stamina=${pulse.energy}`,
-      pulse.phase < 4 && !pulse.completed
+      !pulse.completed
         ? 'DO NOT fade to black, skip ahead, or end the sex scene early. Stay strictly inside the current phase and narrate the requested act plainly.'
         : 'MUST match the player-chosen wrap-up or aftercare without abrupt skips.',
       pulse.energy <= 20

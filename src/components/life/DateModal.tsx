@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen, Coffee, FastForward, MessageCircleHeart, Sparkles, X } from 'lucide-react';
 import { getSceneProfile } from '../../data/sceneProfiles';
 import { scoreSceneVibe } from '../../engine/scenePulse';
@@ -31,6 +31,17 @@ export function DateModal({
 }: DateModalProps) {
   const [note, setNote] = useState('');
   const pulse = state.lifeSim?.activeDate;
+  useEffect(() => {
+    if (!pulse) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pulse, onClose]);
   if (!pulse) return null;
 
   const profile = getSceneProfile(pulse.profileId);
@@ -53,7 +64,12 @@ export function DateModal({
         : 'conversation_deck';
 
   return (
-    <div className={cn('fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4', `sol-shell sol-theme-${solTheme}`)}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={profile.title}
+      className={cn('fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4', `sol-shell sol-theme-${solTheme}`)}
+    >
       <div
         className="sol-card flex max-h-[88dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl"
         style={{ background: 'var(--p-paper)' }}

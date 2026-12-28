@@ -146,9 +146,10 @@ export function runPhoneTriggers(
 ): GameStateSnapshot {
   const life = state.lifeSim;
   if (!life) return state;
-  const templates = options.templates ?? HARBORLIGHT_PHONE_PINGS;
+  const isHarborlight = life.config.templateId === 'harborlight';
+  const templates = options.templates ?? (isHarborlight ? HARBORLIGHT_PHONE_PINGS : []);
   let phone = ensurePhoneState(life);
-  let seq = Object.values(phone.threads).reduce((s, t) => s + t.messages.length, 0);
+  let seq = Date.now() % 100000;
 
   if (phone.lastPingDay !== life.day) {
     phone = {
@@ -183,14 +184,28 @@ export function runPhoneTriggers(
   // System reminders (welcome on Day 1, Sunday rent alert, NPC birthday alerts)
   if (options.forceWelcome || life.day === 1) {
     const welcome = templates.find((t) => t.id === 'sys_welcome_day1');
-    if (welcome) pushSystem(welcome.id, welcome.text);
+    if (welcome) {
+      pushSystem(welcome.id, welcome.text);
+    } else if (!isHarborlight) {
+      pushSystem(
+        'sys_welcome_day1',
+        `Welcome to ${state.campaignName}! Walk between venues freely (0 slots), build bonds, and check your phone for plans.`,
+      );
+    }
   }
 
   if (life.config.rentEnabled && life.weekday === 'Sun' && life.slot === 'morning') {
-    pushSystem(
-      `sys_rent_d${life.day}`,
-      `Rent Reminder: ${life.config.weeklyRent}¢ is due tonight (Sunday). You currently have ${state.currencies.gold ?? 0}¢.`,
-    );
+    const rent = life.rent;
+    const week = Math.floor((Math.max(1, life.day) - 1) / 7) + 1;
+    const due = (rent?.lastPaidWeek ?? 0) >= week
+      ? rent?.overdueAmount ?? 0
+      : (rent?.overdueAmount ?? 0) + life.config.weeklyRent;
+    if (due > 0) {
+      pushSystem(
+        `sys_rent_d${life.day}`,
+        `Rent Reminder: ${due}¢ is due tonight (Sunday). You currently have ${state.currencies.gold ?? 0}¢.`,
+      );
+    }
   }
 
   if (life.slot === 'morning') {
@@ -316,7 +331,7 @@ export function applyPhoneChoice(
   const updatedMessages = thread.messages.map((m, idx) =>
     idx === msgIdx ? { ...m, answered: true } : m,
   );
-  const baseSeq = updatedMessages.length + 1;
+  const baseSeq = (Date.now() % 100000) + state.nextIdCounter;
   updatedMessages.push({
     id: makeMessageId('pl', life.day, life.slot, baseSeq),
     sender: 'player',
@@ -363,14 +378,15 @@ export function applyPhoneChoice(
 
   for (const effect of choice.effects ?? []) {
     if (effect.type === 'bond' && npc && !npc.isPlayer) {
-      const rel = npc.relationship ?? createInitialRelationship({ met: true });
+      const curEnt = nextEntities[entityId];
+      const rel = curEnt.relationship ?? createInitialRelationship({ met: true });
       const res = applyBondDelta(rel, effect.delta, {
         pace: nextLife.config.bondPace,
         currentDay: nextLife.day,
       });
       bondDelta += res.appliedDelta;
       nextEntities[entityId] = {
-        ...npc,
+        ...curEnt,
         relationship: res.relationship,
       };
     } else if (effect.type === 'mood') {
@@ -414,18 +430,24 @@ export function applyPhoneChoice(
         },
       };
     } else if (effect.type === 'schedule_invite' && npc && !npc.isPlayer) {
-      const entry: ScheduledDateEntry = {
-        id: `date_${nextCounter++}`,
-        entityId,
-        venueNodeId: effect.venueNodeId,
-        day: nextLife.day + Math.max(0, Math.round(effect.dayOffset)),
-        slot: effect.slot,
-        kind: effect.kind,
-        status: 'scheduled',
-        source: 'phone',
-      };
-      nextScheduled.push(entry);
-      scheduledEntry = entry;
+      const curEnt = nextEntities[entityId];
+      const targetDay = nextLife.day + Math.max(0, Math.round(effect.dayOffset));
+      const isPast = targetDay < nextLife.day;
+      const blocked = curEnt.relationship?.status === 'tense' || curEnt.relationship?.archived || isPast;
+      if (!blocked) {
+        const entry: ScheduledDateEntry = {
+          id: `date_${nextCounter++}`,
+          entityId,
+          venueNodeId: effect.venueNodeId,
+          day: targetDay,
+          slot: effect.slot,
+          kind: effect.kind,
+          status: 'scheduled',
+          source: 'phone',
+        };
+        nextScheduled.push(entry);
+        scheduledEntry = entry;
+      }
     } else if (effect.type === 'start_errand') {
       const flag = `errand_ping:${effect.errandId}`;
       if (!nextFlags.includes(flag)) nextFlags.push(flag);

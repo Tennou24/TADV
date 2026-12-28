@@ -156,7 +156,7 @@ export function MePanel(props: DrawerProps) {
             Life Stats
           </h4>
           <span className="text-[10px]" style={{ color: 'var(--p-sub)' }}>
-            Daily actions grow these (Stage 4+)
+            Jobs, training &amp; hangouts grow these
           </span>
         </div>
         <div className="space-y-2.5">
@@ -322,7 +322,10 @@ export function MePanel(props: DrawerProps) {
         )}
 
         {error && (
-          <div className="rounded-xl border border-rose-400/50 bg-rose-500/10 px-3 py-2 text-[11px] font-semibold text-rose-600">
+          <div
+            className="rounded-xl border px-3 py-2 text-[11px] font-semibold"
+            style={{ background: 'var(--p-err-bg)', borderColor: 'var(--p-err-line)', color: 'var(--p-err)' }}
+          >
             {error}
           </div>
         )}
@@ -596,7 +599,7 @@ export function SolTownPanel(props: DrawerProps) {
   return (
     <div className="space-y-3">
       <div className="rounded-2xl border p-3 text-[11px]" style={{ background: 'var(--p-map-sea)', borderColor: 'var(--p-line)', color: 'var(--p-ink)' }}>
-        <div className="sol-hand text-lg">Harborlight Town Map</div>
+        <div className="sol-hand text-lg">{state.campaignName} Map</div>
         <p className="mt-0.5 text-[10.5px]" style={{ color: 'var(--p-sub)' }}>
           Walking around town costs <strong>0 slots</strong> and <strong>0 Energy</strong>.
         </p>

@@ -24,6 +24,18 @@
   --p-tape: rgba(242, 224, 180, 0.72);
   --p-shadow: 0 6px 20px rgba(84, 62, 34, 0.11);
   --p-shadow-sm: 0 2px 8px rgba(84, 62, 34, 0.08);
+  --p-ok: #256f52;
+  --p-ok-bg: rgba(37, 111, 82, 0.11);
+  --p-ok-line: rgba(37, 111, 82, 0.36);
+  --p-warn: #8c5a18;
+  --p-warn-bg: rgba(180, 120, 32, 0.13);
+  --p-warn-line: rgba(180, 120, 32, 0.42);
+  --p-err: #b43347;
+  --p-err-bg: rgba(180, 51, 71, 0.1);
+  --p-err-line: rgba(180, 51, 71, 0.42);
+  --p-info: #285d87;
+  --p-info-bg: rgba(40, 93, 135, 0.1);
+  --p-info-line: rgba(40, 93, 135, 0.36);
   --gold-bright: #d0705a;
 }
 
@@ -51,10 +63,22 @@
   --p-tape: rgba(181, 152, 108, 0.44);
   --p-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
   --p-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.25);
+  --p-ok: #8ad6b3;
+  --p-ok-bg: rgba(138, 214, 179, 0.14);
+  --p-ok-line: rgba(138, 214, 179, 0.42);
+  --p-warn: #f0c274;
+  --p-warn-bg: rgba(240, 194, 116, 0.14);
+  --p-warn-line: rgba(240, 194, 116, 0.42);
+  --p-err: #f393a1;
+  --p-err-bg: rgba(243, 147, 161, 0.14);
+  --p-err-line: rgba(243, 147, 161, 0.45);
+  --p-info: #9bc7ec;
+  --p-info-bg: rgba(155, 199, 236, 0.14);
+  --p-info-line: rgba(155, 199, 236, 0.4);
   --gold-bright: #e9967a;
 }
 
-.sol-shell {
+.sol-shell:not(.fixed) {
   background: var(--p-paper);
   color: var(--p-ink);
   border-color: var(--p-line);

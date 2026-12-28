@@ -489,6 +489,7 @@ export function createHarborlightCast(): Record<string, Entity> {
 
 export function buildHarborlightWorldState(options: {
   campaignId: string;
+  rulesetId?: string;
   seed?: number;
   protagonistName?: string;
   protagonistAge?: number | string;
@@ -497,16 +498,25 @@ export function buildHarborlightWorldState(options: {
   protagonistAccentColor?: string;
   protagonistPortraitId?: string;
   protagonistPortraitFit?: 'cover' | 'contain';
+  protagonistBackground?: string;
+  protagonistVoice?: string;
+  protagonistNever?: string;
+  explicitProfile?: Partial<LifeProfile>;
   config?: Partial<LifeSimConfig>;
 }): GameState {
   const ageCheck = validateAdultAge(options.protagonistAge ?? 23);
   if (!ageCheck.ok) throw new Error(ageCheck.error);
 
   const seed = options.seed ?? Date.now();
-  const lifeSim = createInitialLifeSimState(
-    { ...DEFAULT_SOL_CONFIG, ...(options.config ?? {}), templateId: 'harborlight' },
-    seed,
-  );
+  const lifeSim = {
+    ...createInitialLifeSimState(
+      { ...DEFAULT_SOL_CONFIG, ...(options.config ?? {}), templateId: 'harborlight' },
+      seed,
+    ),
+    jobs: structuredClone(HARBORLIGHT_JOBS),
+    events: structuredClone(HARBORLIGHT_EVENTS),
+    indoorNodeIds: [...HARBORLIGHT_INDOOR_NODE_IDS],
+  };
 
   const protagName = options.protagonistName?.trim() || 'Alex';
   const protagProfile = createDefaultLifeProfile({
@@ -516,16 +526,23 @@ export function buildHarborlightWorldState(options: {
     orientation: 'open',
     homeNodeId: HARBORLIGHT_START_NODE_ID,
     outfitStyle: 'casual',
+    ...(lifeSim.config.contentMode === 'explicit' && options.explicitProfile
+      ? options.explicitProfile
+      : {}),
   });
 
   const protagonist = makeSolEntity({
     id: 'pc_protagonist',
     name: protagName,
     isPlayer: true,
-    blurb: 'New resident settling into a quiet second-floor studio above Harborlight’s boardwalk.',
+    blurb:
+      options.protagonistBackground?.trim().slice(0, 140) ||
+      'New resident settling into a quiet second-floor studio above Harborlight’s boardwalk.',
     accentColor: options.protagonistAccentColor || '#2f5d8a',
     portraitId: options.protagonistPortraitId,
     portraitFit: options.protagonistPortraitFit,
+    voice: options.protagonistVoice?.trim() || undefined,
+    never: options.protagonistNever?.trim() || undefined,
     homeNodeId: HARBORLIGHT_START_NODE_ID,
     lifeProfile: protagProfile,
   });
@@ -550,7 +567,7 @@ export function buildHarborlightWorldState(options: {
     version: 1,
     campaignId: options.campaignId,
     campaignName: 'Harborlight Town',
-    rulesetId: 'classic_fantasy',
+    rulesetId: options.rulesetId ?? 'mmorpg_v1',
     gameMode: 'slice_of_life',
     worldPackId: SANDBOX_WORLD_PACK_ID,
     startNodeId: HARBORLIGHT_START_NODE_ID,
@@ -623,7 +640,7 @@ export function buildHarborlightWorldState(options: {
 
 export function buildCustomSolWorldState(
   draft: CustomWorldDraft,
-  _baseRuleset: Ruleset,
+  baseRuleset: Ruleset,
   options: { campaignId: string; seed?: number },
 ): GameState {
   const solCfg: LifeSimConfig = {
@@ -634,6 +651,7 @@ export function buildCustomSolWorldState(
   if (solCfg.templateId === 'harborlight') {
     return buildHarborlightWorldState({
       campaignId: options.campaignId,
+      rulesetId: baseRuleset.id,
       seed: options.seed,
       protagonistName: draft.protagonist.name,
       protagonistAge: draft.protagonist.profile?.age ?? draft.protagonist.age,
@@ -642,6 +660,10 @@ export function buildCustomSolWorldState(
       protagonistAccentColor: draft.protagonist.accentColor,
       protagonistPortraitId: draft.protagonist.portraitId,
       protagonistPortraitFit: draft.protagonist.portraitFit,
+      protagonistBackground: draft.protagonist.background,
+      protagonistVoice: draft.protagonist.voice,
+      protagonistNever: draft.protagonist.never,
+      explicitProfile: draft.protagonist.explicitProfile,
       config: solCfg,
     });
   }
@@ -651,11 +673,20 @@ export function buildCustomSolWorldState(
     if (!aoiAge.ok) throw new Error(`Protagonist: ${aoiAge.error}`);
     return buildAoiHillWorldState({
       campaignId: options.campaignId,
+      rulesetId: baseRuleset.id,
       campaignName: 'Aoi Hill Sharehouse',
       seed: options.seed,
       protagonistName: draft.protagonist.name,
       protagonistAge: aoiAge.age,
       protagonistPronouns: draft.protagonist.pronouns,
+      protagonistGender: draft.protagonist.profile?.gender,
+      protagonistAccentColor: draft.protagonist.accentColor,
+      protagonistPortraitId: draft.protagonist.portraitId,
+      protagonistPortraitFit: draft.protagonist.portraitFit,
+      protagonistBackground: draft.protagonist.background,
+      protagonistVoice: draft.protagonist.voice,
+      protagonistNever: draft.protagonist.never,
+      explicitProfile: draft.protagonist.explicitProfile,
       config: solCfg,
     });
   }
@@ -714,8 +745,25 @@ export function buildCustomSolWorldState(
     };
   }
 
-  const extraVenueDefs = (draft.solVenues ?? []).filter((v) => v.name.trim() && v.id !== startNodeId);
+  const seenVenueIds = new Set<string>([startNodeId]);
+  const extraVenueDefs = (draft.solVenues ?? [])
+    .filter((v) => v.name.trim())
+    .map((v, idx) => {
+      const baseId = (v.id || `venue_${idx + 1}`).trim();
+      let id = baseId;
+      let n = 2;
+      while (seenVenueIds.has(id)) id = `${baseId}_${n++}`;
+      seenVenueIds.add(id);
+      return { ...v, id };
+    });
   const allVenueIds = [startNodeId, ...extraVenueDefs.map((v) => v.id)];
+
+  const inferPronounsFromGender = (gender?: string): string => {
+    const g = (gender ?? '').trim().toLowerCase();
+    if (/\b(woman|female|trans woman|femme|lady)\b/.test(g)) return 'she/her';
+    if (/\b(man|male|trans man|masc|gentleman)\b/.test(g)) return 'he/him';
+    return 'they/them';
+  };
 
   draft.people.forEach((person, idx) => {
     const cleanName = person.name.trim();
@@ -743,7 +791,7 @@ export function buildCustomSolWorldState(
         .filter(Boolean),
       lifeProfile: createDefaultLifeProfile({
         age: npcAgeCheck.age,
-        pronouns: parsePronounInput(meta?.pronouns || person.profile?.gender || 'they/them'),
+        pronouns: parsePronounInput(meta?.pronouns || inferPronounsFromGender(person.profile?.gender)),
         genderIdentity: person.profile?.gender?.trim() || undefined,
         orientation: 'open',
         homeNodeId: home,
@@ -798,11 +846,50 @@ export function buildCustomSolWorldState(
     })),
   ];
 
+  const customJobs: JobDef[] = [];
+  const seenJobIds = new Set<string>();
+  const venueIdByName = new Map(nodes.map((n) => [n.name.trim().toLowerCase(), n.id]));
+  for (const [idx, j] of (draft.solJobs ?? []).entries()) {
+    const title = j.title.trim();
+    if (!title) continue;
+    const rawId =
+      (j.id || `job_${idx + 1}`).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') ||
+      `job_${idx + 1}`;
+    let id = rawId;
+    let n = 2;
+    while (seenJobIds.has(id)) id = `${rawId}_${n++}`;
+    seenJobIds.add(id);
+    const rawVenue = (j.venueId ?? '').trim();
+    const venueNodeId = allVenueIds.includes(rawVenue)
+      ? rawVenue
+      : venueIdByName.get(rawVenue.toLowerCase()) ?? startNodeId;
+    const venueName = nodes.find((node) => node.id === venueNodeId)?.name ?? startLocName;
+    customJobs.push({
+      id,
+      title,
+      venueNodeId,
+      statKey: j.statKey,
+      basePay: Math.max(10, Math.round(Number(j.basePay) || 60)),
+      tipMin: 10,
+      tipMax: 30,
+      energyCost: 28,
+      statXp: 35,
+      description: `Part-time shift at ${venueName}.`,
+    });
+  }
+
+  const customLifeSim = {
+    ...lifeSim,
+    jobs: customJobs,
+    events: [] as LifeEventDef[],
+    indoorNodeIds: allVenueIds,
+  };
+
   const snapshot: GameStateSnapshot = {
     version: 1,
     campaignId: options.campaignId,
     campaignName: worldName,
-    rulesetId: 'classic_fantasy',
+    rulesetId: baseRuleset.id,
     gameMode: 'slice_of_life',
     worldPackId: SANDBOX_WORLD_PACK_ID,
     startNodeId,
@@ -810,7 +897,14 @@ export function buildCustomSolWorldState(
       genre: draft.genre.trim() || 'Slice of Life',
       tone: draft.tone.trim() || 'Cozy everyday life',
       worldBible: draft.worldBible.trim(),
-      startingCurrency: 180,
+      startingCurrency: Math.max(0, Math.floor(Number(draft.mechanics.startingCurrency) || 180)),
+      initialEntities: structuredClone(entities),
+      initialPartyIds: ['pc_protagonist'],
+      initialStartNode: structuredClone(nodes[0]),
+      initialNodes: structuredClone(nodes),
+      initialItems: structuredClone(HARBORLIGHT_ITEMS),
+      initialShopStock: {},
+      initialInventory: structuredClone(HARBORLIGHT_ITEMS.slice(0, 1).map((i) => ({ itemId: i.id, qty: 1 }))),
       races: [],
       classes: [],
       rulesetOverrides: {
@@ -829,7 +923,7 @@ export function buildCustomSolWorldState(
     visitedNodeIds: [startNodeId],
     dialogueFlags: [],
     clock: createInitialClock({ day: 1, hour: 8, minute: 0 }),
-    currencies: { gold: 180 },
+    currencies: { gold: Math.max(0, Math.floor(Number(draft.mechanics.startingCurrency) || 180)) },
     partyIds: ['pc_protagonist'],
     benchedCompanionIds: [],
     entities,
@@ -852,7 +946,7 @@ export function buildCustomSolWorldState(
     dynamicNodes: nodes,
     resolvedExitTargets: [],
     storyArcs: [],
-    lifeSim,
+    lifeSim: customLifeSim,
     nextIdCounter: 100,
   };
 
@@ -868,6 +962,14 @@ export function buildCustomSolWorldState(
     previousState: null,
   };
 }
+
+export const HARBORLIGHT_INDOOR_NODE_IDS: string[] = [
+  'hl_home',
+  'hl_cafe',
+  'hl_bookstore',
+  'hl_library',
+  'hl_gym',
+];
 
 export const HARBORLIGHT_JOBS: JobDef[] = [
   {
@@ -1225,6 +1327,164 @@ export const HARBORLIGHT_EVENTS: LifeEventDef[] = [
 
 export const AOI_HILL_START_NODE_ID = 'ah_living';
 
+export const AOI_HILL_INDOOR_NODE_IDS: string[] = [
+  'ah_living',
+  'ah_kitchen',
+  'ah_cafe',
+  'ah_mart',
+];
+
+export const AOI_HILL_JOBS: JobDef[] = [
+  {
+    id: 'ah_job_cafe',
+    title: 'Slope Coffee Barista',
+    venueNodeId: 'ah_cafe',
+    statKey: 'charm',
+    basePay: 65,
+    tipMin: 10,
+    tipMax: 30,
+    energyCost: 28,
+    statXp: 35,
+    coworkerNpcId: 'aoi_hana',
+    description: 'Pull espresso tonics and keep late-night cram booths topped up on the hill.',
+  },
+  {
+    id: 'ah_job_mart',
+    title: 'Konbini Corner Clerk',
+    venueNodeId: 'ah_mart',
+    statKey: 'empathy',
+    basePay: 62,
+    tipMin: 10,
+    tipMax: 25,
+    energyCost: 26,
+    statXp: 35,
+    coworkerNpcId: 'aoi_maya',
+    description: 'Restock warm buns, ring up evening regulars, and tidy the stationery aisle.',
+  },
+  {
+    id: 'ah_job_campus',
+    title: 'Campus Studio Assistant',
+    venueNodeId: 'ah_campus',
+    statKey: 'wit',
+    basePay: 68,
+    tipMin: 10,
+    tipMax: 30,
+    energyCost: 28,
+    statXp: 35,
+    coworkerNpcId: 'aoi_sora',
+    description: 'Label herb trays, organize studio slides, and prep the seminar annex.',
+  },
+];
+
+export const AOI_HILL_EVENTS: LifeEventDef[] = [
+  {
+    id: 'ah_fest_spring',
+    title: 'Ginkgo Courtyard Fair',
+    kind: 'festival',
+    season: 'spring',
+    dayOfSeason: 12,
+    venueNodeId: 'ah_campus',
+    summary: 'Food stalls and student art prints line the brick paths across Aoi Campus Quad.',
+    choices: [
+      { id: 'ah_sp_browse', label: 'Browse the art tables & snacks', moodDelta: 18, energyDelta: 10, goldDelta: 25, outcomeText: 'You pick up a crisp print and catch up with neighbors between stalls.' },
+    ],
+  },
+  {
+    id: 'ah_fest_summer',
+    title: 'Rooftop Sparkler Night',
+    kind: 'festival',
+    season: 'summer',
+    dayOfSeason: 10,
+    venueNodeId: 'ah_rooftop',
+    summary: 'Paper lanterns swing above the veranda herbs as everyone shares chilled melon soda.',
+    choices: [
+      { id: 'ah_su_stay', label: 'Watch the skyline from the rail', moodDelta: 22, goldDelta: 20, outcomeText: 'Warm breeze rolls up the hill while distant fireworks blink past the towers.' },
+    ],
+  },
+  {
+    id: 'ah_fest_autumn',
+    title: 'Slope Roast Tasting',
+    kind: 'festival',
+    season: 'autumn',
+    dayOfSeason: 10,
+    venueNodeId: 'ah_cafe',
+    summary: 'Slope Coffee Bar opens its side shutters for pour-over flights and roasted chestnut tarts.',
+    choices: [
+      { id: 'ah_au_taste', label: 'Sample the autumn flight', moodDelta: 16, goldDelta: 30, outcomeText: 'You vote on the seasonal roast and help pack sample bags for a quick stipend.' },
+    ],
+  },
+  {
+    id: 'ah_fest_winter',
+    title: 'Kotatsu Nabe Supper',
+    kind: 'festival',
+    season: 'winter',
+    dayOfSeason: 12,
+    venueNodeId: 'ah_living',
+    summary: 'Steam fogs the veranda glass while the whole sharehouse gathers around a bubbling hot pot.',
+    choices: [
+      { id: 'ah_wi_toast', label: 'Refill everyone’s bowls', moodDelta: 24, energyDelta: 15, outcomeText: 'Laughter keeps the room warm long after the heater clicks off.' },
+    ],
+  },
+  {
+    id: 'ah_enc_kotatsu_tea',
+    title: 'Freshly Steeped Hojicha',
+    kind: 'encounter',
+    venueNodeId: 'ah_living',
+    summary: 'Someone left a warm clay pot of roasted green tea under a cozy beside the kotatsu.',
+    choices: [
+      { id: 'ah_enc_tea_sip', label: 'Pour a small cup', energyDelta: 10, moodDelta: 8, outcomeText: 'Toasty, calm, and just what the afternoon needed.' },
+    ],
+  },
+  {
+    id: 'ah_enc_curry_pot',
+    title: 'Extra Bowl of Midnight Curry',
+    kind: 'encounter',
+    venueNodeId: 'ah_kitchen',
+    summary: 'A sticky note taped to the rice cooker reads: "Made too much — eat up!"',
+    choices: [
+      { id: 'ah_enc_curry_eat', label: 'Take a warm bowl', energyDelta: 18, moodDelta: 8, outcomeText: 'Rich spices and zero dishes left in the sink.' },
+    ],
+  },
+  {
+    id: 'ah_enc_veranda_breeze',
+    title: 'Clear Skyline View',
+    kind: 'encounter',
+    venueNodeId: 'ah_rooftop',
+    summary: 'The wind swept the haze away completely; you can see all the way to the bay from the rail.',
+    choices: [
+      { id: 'ah_enc_sky_breathe', label: 'Take five quiet minutes', moodDelta: 10, outcomeText: 'Your head feels lighter before you even head back downstairs.' },
+    ],
+  },
+  {
+    id: 'ah_enc_cafe_tonic',
+    title: 'Test Espresso Tonic',
+    kind: 'encounter',
+    venueNodeId: 'ah_cafe',
+    summary: 'The barista asks if you want to try a spare yuzu espresso tonic poured for fun.',
+    choices: [
+      { id: 'ah_enc_tonic_try', label: 'Give it a taste', energyDelta: 14, moodDelta: 6, outcomeText: 'Bright citrus, crisp foam, and on the house.' },
+    ],
+  },
+];
+
+export function getSolWorldJobs(state: Pick<GameStateSnapshot, 'lifeSim'>): JobDef[] {
+  const life = state.lifeSim;
+  if (!life) return [];
+  if (Array.isArray(life.jobs)) return life.jobs;
+  if (life.config.templateId === 'aoi_hill') return AOI_HILL_JOBS;
+  if (life.config.templateId === 'harborlight') return HARBORLIGHT_JOBS;
+  return [];
+}
+
+export function getSolWorldEvents(state: Pick<GameStateSnapshot, 'lifeSim'>): LifeEventDef[] {
+  const life = state.lifeSim;
+  if (!life) return [];
+  if (Array.isArray(life.events)) return life.events;
+  if (life.config.templateId === 'aoi_hill') return AOI_HILL_EVENTS;
+  if (life.config.templateId === 'harborlight') return HARBORLIGHT_EVENTS;
+  return [];
+}
+
 export function createAoiHillNodes(): WorldNode[] {
   return [
     {
@@ -1319,10 +1579,19 @@ export function createAoiHillNodes(): WorldNode[] {
 
 export function buildAoiHillWorldState(options: {
   campaignId?: string;
+  rulesetId?: string;
   campaignName?: string;
   seed?: number;
   protagonistName?: string;
   protagonistPronouns?: string;
+  protagonistGender?: string;
+  protagonistAccentColor?: string;
+  protagonistPortraitId?: string;
+  protagonistPortraitFit?: 'cover' | 'contain';
+  protagonistBackground?: string;
+  protagonistVoice?: string;
+  protagonistNever?: string;
+  explicitProfile?: Partial<LifeProfile>;
   protagonistAge?: number;
   config?: Partial<LifeSimConfig>;
 }): GameState {
@@ -1332,27 +1601,43 @@ export function buildAoiHillWorldState(options: {
   }
   const seed = options.seed ?? 2027;
   const campaignId = options.campaignId ?? `sol_aoi_${seed}`;
-  const lifeSim = createInitialLifeSimState(
-    {
-      ...DEFAULT_SOL_CONFIG,
-      ...options.config,
-      templateId: 'aoi_hill',
-    },
-    seed,
-  );
+  const lifeSim = {
+    ...createInitialLifeSimState(
+      {
+        ...DEFAULT_SOL_CONFIG,
+        ...options.config,
+        templateId: 'aoi_hill',
+      },
+      seed,
+    ),
+    jobs: structuredClone(AOI_HILL_JOBS),
+    events: structuredClone(AOI_HILL_EVENTS),
+    indoorNodeIds: [...AOI_HILL_INDOOR_NODE_IDS],
+  };
   const playerPronouns = parsePronounInput(options.protagonistPronouns ?? 'they/them');
   const player = makeSolEntity({
     id: 'pc_player',
     name: options.protagonistName?.trim() || 'Kai',
     isPlayer: true,
-    blurb: 'Just moved into Room 203 of Aoi Hill Sharehouse for the new term.',
-    accentColor: '#D0705A',
+    blurb:
+      options.protagonistBackground?.trim().slice(0, 140) ||
+      'Just moved into Room 203 of Aoi Hill Sharehouse for the new term.',
+    accentColor: options.protagonistAccentColor || '#D0705A',
+    portraitId: options.protagonistPortraitId,
+    portraitFit: options.protagonistPortraitFit,
+    voice: options.protagonistVoice?.trim() || undefined,
+    never: options.protagonistNever?.trim() || undefined,
     homeNodeId: AOI_HILL_START_NODE_ID,
     lifeProfile: createDefaultLifeProfile({
       age: ageCheck.age,
       pronouns: playerPronouns,
+      genderIdentity: options.protagonistGender?.trim() || undefined,
+      orientation: 'open',
       occupation: 'Grad Student / Freelancer',
       homeNodeId: AOI_HILL_START_NODE_ID,
+      ...(lifeSim.config.contentMode === 'explicit' && options.explicitProfile
+        ? options.explicitProfile
+        : {}),
     }),
   });
 
@@ -1379,6 +1664,7 @@ export function buildAoiHillWorldState(options: {
       accentColor: cfg.accentColor,
       voice: cfg.voice,
       never: 'Never breaks roommate respect or ignores stated boundaries.',
+      homeNodeId: AOI_HILL_START_NODE_ID,
       lifeProfile: {
         age: cfg.age,
         pronouns: PRONOUN_PRESETS[cfg.pronouns],
@@ -1487,10 +1773,25 @@ export function buildAoiHillWorldState(options: {
     version: 1,
     campaignId,
     campaignName: options.campaignName?.trim() || 'Aoi Hill Sharehouse',
-    rulesetId: 'mmorpg_classic_v1',
+    rulesetId: options.rulesetId ?? 'mmorpg_v1',
     gameMode: 'slice_of_life',
     worldPackId: SANDBOX_WORLD_PACK_ID,
     startNodeId: AOI_HILL_START_NODE_ID,
+    worldConfig: {
+      genre: 'Slice of Life',
+      tone: 'Cozy sharehouse daily life',
+      worldBible: 'Aoi Hill Sharehouse — four adult roommates sharing a sunlit hillside house near campus.',
+      startingCurrency: 180,
+      races: [],
+      classes: [],
+      rulesetOverrides: {
+        presetId: 'custom',
+        genreLabel: 'Slice of Life',
+        currencyName: 'Coins',
+        currencyShortLabel: '¢',
+        poolLabels: { hp: 'Energy', mp: 'Mood' },
+      },
+    },
     playMode: 'narrative',
     autoRoll: false,
     rngSeed: seed,

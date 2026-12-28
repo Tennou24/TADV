@@ -17,6 +17,15 @@ import { canBeIntimate, canGroupBeIntimate } from './intimacyGate';
 import { createInitialRelationship } from './relationships';
 import { clampBar, getRepeatMultiplier } from './scenePulse';
 
+function escapeXmlAttrOrText(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
 export const EXPLICIT_POSITION_PRESETS: { id: ExplicitPositionPreset; label: string }[] = [
   { id: 'standing', label: 'Standing' },
   { id: 'sitting', label: 'Sitting' },
@@ -392,8 +401,6 @@ function deriveExplicitPhase(scene: Pick<ActiveExplicitSceneState, 'playerArousa
   if (scene.scene_state === 'aftercare' || scene.scene_state === 'wrapped') return 4;
   const partnerMax = Math.max(0, ...Object.values(scene.partnerArousal));
   const peak = Math.max(scene.playerArousal, partnerMax);
-  const totalOrgasms = scene.orgasmCount.player + Object.values(scene.orgasmCount.partners).reduce((a, b) => a + b, 0);
-  if (totalOrgasms > 0 && peak < 40) return 4;
   if (peak >= 85) return 3;
   if (peak >= 48) return 2;
   if (peak >= 22) return 1;
@@ -420,10 +427,12 @@ function getDiscoveredDislikesForTargets(targets: Entity[]): Set<string> {
 }
 
 export function getTargetEntities(scene: ActiveExplicitSceneState, state: GameStateSnapshot): Entity[] {
-  const ids = scene.targetId !== 'all' && scene.partnerIds.includes(scene.targetId)
-    ? [scene.targetId]
-    : scene.partnerIds;
-  return ids.map((id) => state.entities[id]).filter((e): e is Entity => Boolean(e));
+  if (scene.targetId === 'all') {
+    return scene.partnerIds.map((id) => state.entities[id]).filter((e): e is Entity => Boolean(e));
+  }
+  if (!scene.partnerIds.includes(scene.targetId)) return [];
+  const ent = state.entities[scene.targetId];
+  return ent ? [ent] : [];
 }
 
 export function createActiveExplicitScene(
@@ -506,16 +515,17 @@ export function buildReactiveExplicitCommands(
     if (cmd.id === 'undress' && allTargetsUndressed) continue;
     if (cmd.isEdge && maxArousal < (cmd.minArousal ?? 65)) continue;
     if (cmd.isFinish && maxArousal < (cmd.minArousal ?? 85)) continue;
-    if (cmd.isRound2 && totalOrgasms < 1 && scene.phase < 4) continue;
+    if (cmd.isRound2 && totalOrgasms < 1) continue;
     if (cmd.isAftercare && totalOrgasms < 1 && scene.phase < 3) continue;
     if (cmd.id === 'slow_down' && scene.stamina > 35 && scene.heat < 2 && scene.phase < 2) continue;
     if (cmd.id === 'speed_up' && (scene.stamina <= 15 || scene.phase < 1)) continue;
     if (cmd.id === 'main_act' && scene.scene_state === 'aftercare') continue;
     if (cmd.id === 'wrap_scene' && scene.beatCount === 0 && totalOrgasms === 0) continue;
 
-    const liked = cmd.tags.some((t) => likes.has(t.toLowerCase()));
+    const rawLiked = cmd.tags.some((t) => likes.has(t.toLowerCase()));
     const disliked = cmd.tags.some((t) => dislikes.has(t.toLowerCase()));
-    const repeatMult = cmd.isWrap || cmd.isRound2 || cmd.isAftercare
+    const liked = rawLiked && !disliked;
+    const repeatMult = cmd.isWrap || cmd.isRound2 || cmd.isAftercare || cmd.isFinish
       ? 1
       : getRepeatMultiplier(scene.lastActs, cmd.id);
 
@@ -660,16 +670,22 @@ export function applyExplicitCommand(
   }
 
   const cmds = buildReactiveExplicitCommands(workingScene, state);
-  const cmd =
-    cmds.find((c) => c.id === input.commandId) ??
-    BASE_COMMANDS.find((c) => c.id === input.commandId) ??
-    Object.values(SEX_ROLE_CHIPS).find((c) => c?.id === input.commandId);
+  const cmd = cmds.find((c) => c.id === input.commandId);
   if (!cmd) {
-    return { ok: false, state, summary: 'Unknown explicit command.', discoveryNotes: [], wrapped: false };
+    return {
+      ok: false,
+      state,
+      summary: 'Command not available in current scene state.',
+      discoveryNotes: [],
+      wrapped: false,
+    };
   }
 
   const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
   const targets = getTargetEntities(workingScene, state);
+  if (targets.length === 0) {
+    return { ok: false, state, summary: 'No valid target in active scene.', discoveryNotes: [], wrapped: false };
+  }
   const nextEntities = { ...state.entities };
   const discoveryNotes: string[] = [];
 
@@ -686,7 +702,7 @@ export function applyExplicitCommand(
       beatCount: workingScene.beatCount + 1,
       playerArousal: 22,
       partnerArousal,
-      heat: 2,
+      heat: fatigued ? 0 : 2,
       stamina,
       scene_state: fatigued ? 'aftercare' : 'active',
       phase: fatigued ? 4 : 1,
@@ -726,41 +742,50 @@ export function applyExplicitCommand(
   }
 
   // Per-partner arousal, preferredTempo match/clash, sensitiveSpots bonus, and discovery
+  const isCooldownBeat = Boolean(cmd.isAftercare || cmd.id === 'slow_down');
   const partnerArousal = { ...workingScene.partnerArousal };
   const partnerOrgasms = { ...workingScene.orgasmCount.partners };
-  let syncDeltaTotal = cmd.syncDelta;
-  let playerDelta = cmd.playerArousalDelta > 0 ? Math.round(cmd.playerArousalDelta * repeatMult) : cmd.playerArousalDelta;
-  if (nextTempo === 'rough' && cmd.playerArousalDelta > 0) playerDelta += 4;
-  if (nextTempo === 'gentle' && cmd.playerArousalDelta > 0) playerDelta -= 2;
+  let syncTempoDeltaSum = 0;
+  const rawPlayerBase =
+    cmd.playerArousalDelta > 0
+      ? cmd.playerArousalDelta + (nextTempo === 'rough' && !isCooldownBeat ? 4 : nextTempo === 'gentle' && !isCooldownBeat ? -2 : 0)
+      : cmd.playerArousalDelta;
+  const playerDelta = rawPlayerBase > 0 ? Math.max(1, Math.round(rawPlayerBase * repeatMult)) : rawPlayerBase;
 
-  const extraTags = nextTempo === 'rough' ? ['rough_pace'] : [];
+  const extraTags = !isCooldownBeat && nextTempo === 'rough' ? ['rough_pace'] : [];
   const allCmdTags = [...cmd.tags, ...extraTags];
+  const orgasmedNames: string[] = [];
 
   for (const t of targets) {
     const lp = t.lifeProfile;
-    let pDelta = cmd.partnerArousalDelta > 0 ? Math.round(cmd.partnerArousalDelta * repeatMult) : cmd.partnerArousalDelta;
-    if (lp?.preferredTempo && lp.preferredTempo !== 'any') {
-      if (lp.preferredTempo === nextTempo) {
-        syncDeltaTotal += 6;
-        if (pDelta > 0) pDelta += 5;
-        discoveryNotes.push(`${t.name} responds well to ${nextTempo} tempo.`);
+    let pBase = cmd.partnerArousalDelta;
+    const tempoMatches = Boolean(!isCooldownBeat && lp?.preferredTempo && lp.preferredTempo !== 'any' && lp.preferredTempo === nextTempo);
+    const tempoClashes = Boolean(!isCooldownBeat && lp?.preferredTempo && lp.preferredTempo !== 'any' && lp.preferredTempo !== nextTempo);
+    if (tempoMatches) {
+      syncTempoDeltaSum += 6;
+      if (pBase > 0) pBase += 5;
+    } else if (tempoClashes) {
+      syncTempoDeltaSum -= 5;
+      if (pBase > 0) pBase = Math.max(2, pBase - 4);
+    }
+    if (!isCooldownBeat && lp?.sensitiveSpots?.some((s) => allCmdTags.includes(s.toLowerCase())) && pBase > 0) {
+      pBase += 6;
+    }
+    const pDelta = pBase > 0 ? Math.max(1, Math.round(pBase * repeatMult)) : pBase;
+    if (cmd.isFinish) {
+      if ((partnerArousal[t.id] ?? 0) >= 85) {
+        partnerOrgasms[t.id] = (partnerOrgasms[t.id] ?? 0) + 1;
+        partnerArousal[t.id] = 100;
+        orgasmedNames.push(t.name.split(' ')[0]);
       } else {
-        syncDeltaTotal -= 5;
-        if (pDelta > 0) pDelta = Math.max(2, pDelta - 4);
+        partnerArousal[t.id] = Math.min(99, clampBar((partnerArousal[t.id] ?? 0) + pDelta));
       }
-    }
-    if (lp?.sensitiveSpots?.some((s) => allCmdTags.includes(s.toLowerCase())) && pDelta > 0) {
-      pDelta += 6;
-    }
-    if (cmd.isFinish && (partnerArousal[t.id] ?? 0) >= 85) {
-      partnerOrgasms[t.id] = (partnerOrgasms[t.id] ?? 0) + 1;
-      partnerArousal[t.id] = 100;
     } else {
       partnerArousal[t.id] = clampBar((partnerArousal[t.id] ?? 0) + pDelta);
     }
 
     const disc = discoverMatchingTagsForNpc(t, allCmdTags, Boolean(cmd.isAftercare));
-    if (lp?.preferredTempo && lp.preferredTempo !== 'any' && lp.preferredTempo === nextTempo && !disc.relationship.discoveredTempo) {
+    if (tempoMatches && !disc.relationship.discoveredTempo) {
       disc.relationship.discoveredTempo = true;
       discoveryNotes.push(`Discovered ${t.name}'s preferred tempo: ${nextTempo}`);
     }
@@ -768,11 +793,18 @@ export function applyExplicitCommand(
     nextEntities[t.id] = { ...t, relationship: disc.relationship };
   }
 
+  const syncDeltaTotal = cmd.syncDelta + Math.round(syncTempoDeltaSum / Math.max(1, targets.length));
+
   let playerOrgasms = workingScene.orgasmCount.player;
   let nextPlayerArousal: number;
-  if (cmd.isFinish && workingScene.playerArousal >= 85) {
-    playerOrgasms += 1;
-    nextPlayerArousal = 100;
+  if (cmd.isFinish) {
+    if (workingScene.playerArousal >= 85) {
+      playerOrgasms += 1;
+      nextPlayerArousal = 100;
+      orgasmedNames.unshift('You');
+    } else {
+      nextPlayerArousal = Math.min(99, clampBar(workingScene.playerArousal + playerDelta));
+    }
   } else {
     nextPlayerArousal = clampBar(workingScene.playerArousal + playerDelta);
   }
@@ -783,9 +815,10 @@ export function applyExplicitCommand(
   if (workingScene.pacing !== 'direct' && desiredHeat > workingScene.heat + 1) {
     nextHeat = Math.min(3, workingScene.heat + 1) as HeatLevel;
   }
-  const nextSceneState: ActiveExplicitSceneState['scene_state'] = cmd.isAftercare
-    ? 'aftercare'
-    : 'active';
+  const nextSceneState: ActiveExplicitSceneState['scene_state'] =
+    cmd.isAftercare || (workingScene.scene_state === 'aftercare' && cmd.id === 'slow_down')
+      ? 'aftercare'
+      : 'active';
 
   const partialScene: ActiveExplicitSceneState = {
     ...workingScene,
@@ -817,7 +850,8 @@ export function applyExplicitCommand(
   const partnerSummary = targets
     .map((t) => `${t.name.split(' ')[0]} ${partnerArousal[t.id]}`)
     .join(', ');
-  const summary = `${cmd.label} (${nextTempo}${repeatMult < 1 ? `, ×${repeatMult}` : ''}) — You ${nextPlayerArousal} | ${partnerSummary} | Sync ${partialScene.sync} | Heat ${nextHeat}/3 | Stamina ${stamina}${fatigued ? ' (fatigued)' : ''}.`;
+  const orgNote = orgasmedNames.length > 0 ? ` | Orgasm: ${orgasmedNames.join(', ')}` : '';
+  const summary = `${cmd.label} (${nextTempo}${repeatMult < 1 ? `, ×${repeatMult}` : ''}) — You ${nextPlayerArousal} | ${partnerSummary} | Sync ${partialScene.sync} | Heat ${nextHeat}/3 | Stamina ${stamina}${orgNote}${fatigued ? ' (fatigued)' : ''}.`;
 
   return {
     ok: true,
@@ -836,16 +870,18 @@ export function endExplicitScene(
   if (!life || !scene) return { state, summary: 'No active explicit scene.' };
 
   const nextEntities = { ...state.entities };
-  for (const id of scene.partnerIds) {
-    const npc = nextEntities[id];
-    if (!npc) continue;
-    nextEntities[id] = {
-      ...npc,
-      relationship: {
-        ...(npc.relationship ?? createInitialRelationship({ met: true })),
-        hasExplicitScene: true,
-      },
-    };
+  if (scene.beatCount > 0) {
+    for (const id of scene.partnerIds) {
+      const npc = nextEntities[id];
+      if (!npc) continue;
+      nextEntities[id] = {
+        ...npc,
+        relationship: {
+          ...(npc.relationship ?? createInitialRelationship({ met: true })),
+          hasExplicitScene: true,
+        },
+      };
+    }
   }
   const fatigued = scene.stamina <= 0;
   const nextLife = {
@@ -863,7 +899,7 @@ export function endExplicitScene(
 
 export function buildIntimacyLockTag(npc: Entity, preTurnState: GameStateSnapshot): string {
   const res = canBeIntimate(npc, preTurnState);
-  return `<intimacy_lock entity="${npc.id}" can_be_intimate="${res.allowed}" reasons="${res.reasons.join(',') || 'none'}" />`;
+  return `<intimacy_lock entity="${escapeXmlAttrOrText(npc.id)}" can_be_intimate="${res.allowed}" reasons="${escapeXmlAttrOrText(res.reasons.join(',') || 'none')}" />`;
 }
 
 /**
@@ -881,26 +917,26 @@ export function buildExplicitVolatileDirectives(
   const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
   const clothLines = [
     player ? `player=${scene.clothing[player.id] ?? 'dressed'}` : null,
-    ...partners.map((p) => `${p.id}=${scene.clothing[p.id] ?? 'dressed'}`),
+    ...partners.map((p) => `${escapeXmlAttrOrText(p.id)}=${scene.clothing[p.id] ?? 'dressed'}`),
   ]
     .filter(Boolean)
     .join(', ');
 
   const arousalLines = partners
-    .map((p) => `${p.id}=${scene.partnerArousal[p.id] ?? 0}(org=${scene.orgasmCount.partners[p.id] ?? 0})`)
+    .map((p) => `${escapeXmlAttrOrText(p.id)}=${scene.partnerArousal[p.id] ?? 0}(org=${scene.orgasmCount.partners[p.id] ?? 0})`)
     .join(', ');
 
   const posLabel =
     scene.position === 'custom' && scene.customPosition?.trim()
-      ? scene.customPosition.trim()
-      : scene.position;
+      ? escapeXmlAttrOrText(scene.customPosition.trim())
+      : escapeXmlAttrOrText(scene.position);
 
   const lines = [
     '<explicit_scene>',
     `Phase=${scene.phase}/4 | Round=${scene.round} | State=${scene.scene_state} | Tempo=${scene.tempo} | Position=${posLabel} | BeatLength=${scene.beatLength} | Pacing=${scene.pacing}`,
     `Heat=${scene.heat}/3 | Sync=${scene.sync} | Stamina=${scene.stamina} | PlayerArousal=${scene.playerArousal}(org=${scene.orgasmCount.player}) | Partners=[${arousalLines}]`,
-    `Clothing=[${clothLines}] | Target=${scene.targetId}`,
-    scene.scene_state !== 'aftercare'
+    `Clothing=[${clothLines}] | Target=${escapeXmlAttrOrText(scene.targetId)}`,
+    scene.scene_state === 'active'
       ? 'MUST narrate the explicit act directly using plain anatomical language matching the active position, clothing state, and heat rung.'
       : 'MUST focus on aftercare, cleanup, warmth, and pillow talk.',
     'DO NOT default to fade-to-black, euphemisms, safety lectures, or ending the scene before the player picks Wrap Up.',
@@ -914,18 +950,19 @@ export function buildExplicitVolatileDirectives(
   for (const p of partners) {
     const lp = p.lifeProfile;
     if (!lp) continue;
+    const escArr = (arr?: string[]) => (arr ?? []).map(escapeXmlAttrOrText).join(',');
     const parts = [
-      `${p.name} (${p.id})`,
-      `role=${lp.sexRole ?? 'switch'}`,
-      lp.preferredTempo ? `tempo=${lp.preferredTempo}` : null,
-      lp.finishPref ? `finish=${lp.finishPref}` : null,
-      lp.bedsideVoice ? `voice="${lp.bedsideVoice.slice(0, 120)}"` : null,
-      lp.sexHabits?.length ? `habits=[${lp.sexHabits.join(',')}]` : null,
-      lp.turnOns?.length ? `turn_ons=[${lp.turnOns.join(',')}]` : null,
-      lp.kinkTags?.length ? `kinks=[${lp.kinkTags.join(',')}]` : null,
-      lp.dislikes?.length ? `dislikes=[${lp.dislikes.join(',')}]` : null,
-      lp.sensitiveSpots?.length ? `spots=[${lp.sensitiveSpots.join(',')}]` : null,
-      lp.anatomy ? `anatomy="${lp.anatomy.slice(0, 140)}"` : null,
+      `${escapeXmlAttrOrText(p.name)} (${escapeXmlAttrOrText(p.id)})`,
+      `role=${escapeXmlAttrOrText(lp.sexRole ?? 'switch')}`,
+      lp.preferredTempo ? `tempo=${escapeXmlAttrOrText(lp.preferredTempo)}` : null,
+      lp.finishPref ? `finish=${escapeXmlAttrOrText(lp.finishPref)}` : null,
+      lp.bedsideVoice ? `voice="${escapeXmlAttrOrText(lp.bedsideVoice.slice(0, 120))}"` : null,
+      lp.sexHabits?.length ? `habits=[${escArr(lp.sexHabits)}]` : null,
+      lp.turnOns?.length ? `turn_ons=[${escArr(lp.turnOns)}]` : null,
+      lp.kinkTags?.length ? `kinks=[${escArr(lp.kinkTags)}]` : null,
+      lp.dislikes?.length ? `dislikes=[${escArr(lp.dislikes)}]` : null,
+      lp.sensitiveSpots?.length ? `spots=[${escArr(lp.sensitiveSpots)}]` : null,
+      lp.anatomy ? `anatomy="${escapeXmlAttrOrText(lp.anatomy.slice(0, 140))}"` : null,
     ].filter(Boolean);
     personaLines.push(parts.join(' | '));
   }

@@ -42,6 +42,10 @@ export interface WorldConfig {
   initialEntities?: Record<string, Entity>;
   initialPartyIds?: string[];
   initialStartNode?: WorldNode;
+  initialNodes?: WorldNode[];
+  initialItems?: ItemDef[];
+  initialShopStock?: Record<string, ShopStockEntry[]>;
+  initialInventory?: InventoryEntry[];
   races: WorldRaceDef[];
   classes: WorldClassDef[];
   rulesetOverrides?: WorldRulesetOverrides;
