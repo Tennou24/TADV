@@ -2,7 +2,7 @@
 
 ## Install the test APK
 
-Download **`artifacts/android/TADV-0.3.0-debug.apk`** from the repository onto an Android phone, then open the downloaded file. Its SHA-256 checksum is provided in the adjacent `.sha256` file.
+Download **`artifacts/android/TADV-0.4.0-debug.apk`** from the repository onto an Android phone, then open the downloaded file. Its SHA-256 checksum is provided in the adjacent `.sha256` file.
 
 If Android blocks the installation:
 
@@ -16,7 +16,7 @@ The app requires **Android 6.0 (API 23) or newer**. Its package ID remains `com.
 Alternatively, with USB debugging and Android Platform Tools enabled:
 
 ```sh
-adb install -r artifacts/android/TADV-0.3.0-debug.apk
+adb install -r artifacts/android/TADV-0.4.0-debug.apk
 ```
 
 ## Test-build limitations
@@ -72,7 +72,7 @@ On **2026-12-28**, a user installed and launched the `0.2.0` debug APK on a phys
 
 This confirms native Android API requests and basic Narrative RP for `0.2.0` on one real device. The phone model, Android version, and the remainder of the smoke-test checklist were not recorded, so this is not a comprehensive device-compatibility verification.
 
-The `0.3.0` APK was subsequently clean-built and statically verified for package metadata, signatures, alignment, and bundled production assets. It has **not yet been installed or exercised on a physical phone**, so the result above must not be treated as `0.3.0` runtime verification.
+The `0.4.0` APK (built from commit `737a510` with a new debug keystore) was clean-built and statically verified for package metadata, signatures (v1 + v2), alignment, and bundled production assets. It has **not yet been installed or exercised on a physical phone**, so the result above must not be treated as `0.4.0` runtime verification.
 
 ## Rebuild locally
 
