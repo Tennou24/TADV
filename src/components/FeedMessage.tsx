@@ -1,9 +1,13 @@
+import { useState } from 'react';
 import {
   BookmarkPlus,
   ChartNoAxesColumnIncreasing,
+  ChevronLeft,
+  ChevronRight,
   Coins,
   Dices,
   MessageCircle,
+  Pencil,
   ScrollText,
   ShieldAlert,
   Sparkles,
@@ -21,6 +25,8 @@ interface FeedMessageProps {
   onInspectSpeaker?: (speakerId: string) => void;
   onSaveToCodex?: (entry: FeedEntry) => void;
   onInspectRequest?: (inspectorId: string) => void;
+  onEditEntry?: (entryId: string, nextText: string) => void;
+  onSwipeEntry?: (entryId: string, direction: 'prev' | 'next') => void;
 }
 
 const kindPresentation = {
@@ -32,9 +38,27 @@ const kindPresentation = {
   system: { icon: Sparkles, color: 'text-slate-300', border: 'border-white/10', bg: 'bg-white/[0.035]' },
 } as const;
 
-function EntryActions({ entry, canSaveCodex, onSaveToCodex, onInspectRequest }: Pick<FeedMessageProps, 'entry' | 'onSaveToCodex' | 'onInspectRequest'> & { canSaveCodex: boolean }) {
+function EntryActions({ entry, canSaveCodex, onSaveToCodex, onInspectRequest, onStartEdit, onSwipeEntry }: Pick<FeedMessageProps, 'entry' | 'onSaveToCodex' | 'onInspectRequest' | 'onSwipeEntry'> & { canSaveCodex: boolean; onStartEdit?: () => void }) {
+  const altCount = entry.alternatives?.length ?? 0;
+  const altIdx = entry.activeAltIndex ?? 0;
   return (
-    <div className="mt-1.5 flex items-center gap-1">
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {altCount > 1 && onSwipeEntry && (
+        <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/15 px-1 text-[9px] font-bold text-slate-400">
+          <button type="button" onClick={() => onSwipeEntry(entry.id, 'prev')} className="p-0.5 hover:text-amber-200" aria-label="Previous version">
+            <ChevronLeft size={11} />
+          </button>
+          <span className="font-mono">{altIdx + 1}/{altCount}</span>
+          <button type="button" onClick={() => onSwipeEntry(entry.id, 'next')} className="p-0.5 hover:text-amber-200" aria-label="Next version">
+            <ChevronRight size={11} />
+          </button>
+        </div>
+      )}
+      {onStartEdit && (
+        <button type="button" onClick={onStartEdit} className="pressable inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[9px] font-bold text-slate-600 hover:bg-white/[0.04] hover:text-amber-200" title="Edit message">
+          <Pencil size={10} /> Edit
+        </button>
+      )}
       {canSaveCodex && onSaveToCodex && (
         <button type="button" onClick={() => onSaveToCodex(entry)} className="pressable inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[9px] font-bold text-slate-600 hover:bg-white/[0.04] hover:text-amber-200" title={`Save “${entry.text.slice(0, 60)}” to Codex`}>
           <BookmarkPlus size={11} /> Codex
@@ -66,10 +90,24 @@ export function FeedMessage({
   onInspectSpeaker,
   onSaveToCodex,
   onInspectRequest,
+  onEditEntry,
+  onSwipeEntry,
 }: FeedMessageProps) {
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(entry.text);
   const speaker = entry.speaker;
   const isPlayer = speaker?.id === playerId;
   const canSaveCodex = entry.kind !== 'dice' && entry.kind !== 'system' && entry.text.trim().length > 0;
+  const canEdit = Boolean(onEditEntry && (entry.kind === 'speech' || entry.kind === 'narration'));
+
+  function saveEdit() {
+    if (!onEditEntry || !editDraft.trim()) {
+      setEditing(false);
+      return;
+    }
+    onEditEntry(entry.id, editDraft.trim());
+    setEditing(false);
+  }
 
   if (speaker) {
     const miniEntity = {
@@ -118,12 +156,42 @@ export function FeedMessage({
               {speaker.emotion && <span className="text-[9px] font-semibold italic text-indigo-300/75">{speaker.emotion}</span>}
               {entry.targetLabel && entry.targetLabel !== 'All' && <span className="inline-flex items-center gap-1 text-[9px] text-slate-600"><MessageCircle size={9} />{entry.targetLabel}</span>}
             </div>
-            <div className={cn('story-copy inline-block text-left', isPlayer ? 'rounded-2xl rounded-tr-sm border border-amber-200/12 bg-amber-200/[0.05] px-3 py-1.5 text-amber-50/90' : 'text-slate-200')}>
-              {entry.text}
-            </div>
+            {editing ? (
+              <div className="space-y-1.5 text-left">
+                <textarea
+                  value={editDraft}
+                  onChange={(e) => setEditDraft(e.target.value)}
+                  rows={2}
+                  className="w-full rounded-xl border border-amber-200/30 bg-black/30 p-2 text-xs text-slate-100 focus:outline-none"
+                />
+                <div className="flex gap-1.5">
+                  <button type="button" onClick={saveEdit} className="rounded-lg bg-amber-300/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">Save</button>
+                  <button type="button" onClick={() => { setEditDraft(entry.text); setEditing(false); }} className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-300">Cancel</button>
+                </div>
+              </div>
+            ) : entry.romaji ? (
+              <div className="inline-block w-full rounded-2xl border border-[#E6D8C0] bg-[#FFFDF7] px-3 py-2 text-left text-[#3C3328] shadow-xs">
+                <div className="font-serif text-[14px] font-semibold leading-5">{entry.romaji}</div>
+                <div className="my-1 border-t border-dashed border-[#D8C7AB]" />
+                <div className="text-[11.5px] italic leading-4 text-[#7E6F59]">{entry.text}</div>
+              </div>
+            ) : (
+              <div className={cn('story-copy inline-block text-left', isPlayer ? 'rounded-2xl rounded-tr-sm border border-amber-200/12 bg-amber-200/[0.05] px-3 py-1.5 text-amber-50/90' : 'text-slate-200')}>
+                {entry.text}
+              </div>
+            )}
             <div className={cn(isPlayer && 'text-right')}>
               <EntryPills pills={entry.pills?.filter((pill) => pill !== entry.targetLabel)} />
-              <div className={cn('flex', isPlayer && 'justify-end')}><EntryActions entry={entry} canSaveCodex={canSaveCodex} onSaveToCodex={onSaveToCodex} onInspectRequest={onInspectRequest} /></div>
+              <div className={cn('flex', isPlayer && 'justify-end')}>
+                <EntryActions
+                  entry={entry}
+                  canSaveCodex={canSaveCodex}
+                  onSaveToCodex={onSaveToCodex}
+                  onInspectRequest={onInspectRequest}
+                  onStartEdit={canEdit ? () => { setEditDraft(entry.text); setEditing(true); } : undefined}
+                  onSwipeEntry={onSwipeEntry}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -135,9 +203,31 @@ export function FeedMessage({
     return (
       <article className="message-enter relative py-3 pl-3.5">
         <span className="absolute left-0 top-[1.25rem] h-1.5 w-1.5 rotate-45 border border-amber-200/45 bg-amber-200/15" />
-        <div className="story-copy whitespace-pre-line text-[#d8d9dc]">{entry.text}</div>
+        {editing ? (
+          <div className="space-y-1.5">
+            <textarea
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              rows={3}
+              className="w-full rounded-xl border border-amber-200/30 bg-black/30 p-2 text-xs text-slate-100 focus:outline-none"
+            />
+            <div className="flex gap-1.5">
+              <button type="button" onClick={saveEdit} className="rounded-lg bg-amber-300/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">Save</button>
+              <button type="button" onClick={() => { setEditDraft(entry.text); setEditing(false); }} className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-300">Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <div className="story-copy whitespace-pre-line text-[#d8d9dc]">{entry.text}</div>
+        )}
         <EntryPills pills={entry.pills} />
-        <EntryActions entry={entry} canSaveCodex={canSaveCodex} onSaveToCodex={onSaveToCodex} onInspectRequest={onInspectRequest} />
+        <EntryActions
+          entry={entry}
+          canSaveCodex={canSaveCodex}
+          onSaveToCodex={onSaveToCodex}
+          onInspectRequest={onInspectRequest}
+          onStartEdit={canEdit ? () => { setEditDraft(entry.text); setEditing(true); } : undefined}
+          onSwipeEntry={onSwipeEntry}
+        />
       </article>
     );
   }

@@ -1,4 +1,12 @@
-import { formatClockShort } from '../../engine';
+import { formatClockShort, formatLifeDateStamp, SLOT_META } from '../../engine';
+import { AffectionToastData } from '../life/AdviseModal';
+import { BondsPanel } from '../life/BondsPanel';
+import { LifePanel } from '../life/LifePanel';
+import {
+  MePanel,
+  SolBagPanel,
+  SolTownPanel,
+} from '../life/MePanel';
 import { BottomSheet } from '../ui/AppUI';
 import { CharacterPanel } from './CharacterPanel';
 import { InventoryPanel } from './InventoryPanel';
@@ -19,24 +27,59 @@ const titles: Record<Exclude<DrawerProps['tab'], null>, string> = {
   settings: 'Settings',
 };
 
-export function DrawerSheet(props: DrawerProps) {
+const solTitles: Record<Exclude<DrawerProps['tab'], null>, string> = {
+  character: 'Me',
+  party: 'Bonds',
+  bag: 'Bag',
+  quests: 'Life',
+  map: 'Town Map',
+  shop: 'Bag & Counter',
+  codex: 'Town Map',
+  settings: 'Settings',
+};
+
+export function DrawerSheet(
+  props: DrawerProps & {
+    solTheme?: 'cream' | 'lamp';
+    onOpenAdvise?: (npcId: string) => void;
+    onSolToast?: (toast: AffectionToastData) => void;
+    onOpenEvent?: (eventId: string) => void;
+  },
+) {
   if (!props.tab) return null;
   const tab = props.tab;
-  return (
+  const isSol = !props.isLandingSettings && (props.state.gameMode ?? 'rpg') === 'slice_of_life';
+  const useCozyChrome = isSol && tab !== 'settings';
+  const subtitle = props.isLandingSettings
+    ? 'Global Maverick settings'
+    : isSol && props.state.lifeSim
+      ? `${formatLifeDateStamp(props.state.lifeSim)} · ${SLOT_META[props.state.lifeSim.slot].label}`
+      : `${formatClockShort(props.state.clock)} · ${props.state.campaignName}`;
+
+  const sheet = (
     <BottomSheet
-      title={titles[tab]}
-      subtitle={props.isLandingSettings ? 'Global Maverick settings' : `${formatClockShort(props.state.clock)} · ${props.state.campaignName}`}
+      title={(isSol ? solTitles : titles)[tab]}
+      subtitle={subtitle}
       onClose={props.onClose}
       tall
     >
-      {tab === 'character' && <CharacterPanel {...props} />}
-      {tab === 'party' && <PartyPanel {...props} />}
-      {(tab === 'bag' || tab === 'shop') && <InventoryPanel {...props} />}
-      {tab === 'quests' && <JournalPanel {...props} />}
-      {(tab === 'map' || tab === 'codex') && <WorldPanel {...props} />}
+      {tab === 'character' && (isSol ? <MePanel {...props} /> : <CharacterPanel {...props} />)}
+      {tab === 'party' && (isSol ? <BondsPanel {...props} onOpenAdvise={props.onOpenAdvise} onToast={props.onSolToast} onOpenEvent={props.onOpenEvent} /> : <PartyPanel {...props} />)}
+      {(tab === 'bag' || tab === 'shop') && (isSol ? <SolBagPanel {...props} /> : <InventoryPanel {...props} />)}
+      {tab === 'quests' && (isSol ? <LifePanel {...props} onOpenEvent={props.onOpenEvent} /> : <JournalPanel {...props} />)}
+      {(tab === 'map' || tab === 'codex') && (isSol ? <SolTownPanel {...props} /> : <WorldPanel {...props} />)}
       {tab === 'settings' && <SettingsPanel {...props} />}
     </BottomSheet>
   );
+
+  if (useCozyChrome) {
+    return (
+      <div className={`sol-shell sol-theme-${props.solTheme ?? 'cream'}`}>
+        {sheet}
+      </div>
+    );
+  }
+  return sheet;
 }
 
 export type { DrawerTab, SettingsSection } from './types';

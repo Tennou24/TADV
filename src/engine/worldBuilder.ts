@@ -7,6 +7,8 @@ import {
   WORLD_MECHANIC_PRESETS,
 } from '../data/sandboxWorld';
 import { CharacterAppearance, CodexEntry, Role, WorldClassDef, WorldRaceDef } from '../types/game';
+import type { FinishPref, LifeProfile, LifeStatKey, PreferredTempo, Season, SexRoleTag } from '../types/lifeSim';
+import { validateAdultAge } from './lifeProfile';
 
 function tryParseObject(text: string): Record<string, unknown> | null {
   const cleaned = text.trim();
@@ -900,6 +902,21 @@ export interface ProtagonistAssistPatch {
   background?: string;
   voice?: string;
   never?: string;
+  explicitProfile?: Partial<
+    Pick<
+      LifeProfile,
+      | 'preferredTempo'
+      | 'turnOns'
+      | 'kinkTags'
+      | 'dislikes'
+      | 'sensitiveSpots'
+      | 'anatomy'
+      | 'sexRole'
+      | 'bedsideVoice'
+      | 'sexHabits'
+      | 'finishPref'
+    >
+  >;
 }
 
 export function buildProtagonistAssistPrompt(draft: CustomWorldDraft, hint: string): string {
@@ -947,4 +964,338 @@ export function parseProtagonistAssistJson(
     return { ok: false, error: 'Protagonist JSON did not contain any recognized character fields.' };
   }
   return { ok: true, data };
+}
+
+/**
+ * Generates a Slice-of-Life World Builder prompt enforcing adult ages (>= 18),
+ * inclusive pronoun presets, jobs, schedules, and gift tags (zero RPG combat stats).
+ */
+export function buildSolWorldBuilderPrompt(
+  idea: string,
+  options?: {
+    explicitMode?: boolean;
+    mode?: 'autocomplete' | 'organize';
+    existingDraft?: Pick<CustomWorldDraft, 'worldName' | 'startingLocationName' | 'startingLocationDesc' | 'people' | 'solVenues'>;
+  },
+): string {
+  const mode = options?.mode ?? 'autocomplete';
+  const explicitBlock = options?.explicitMode
+    ? '\nOPTIONAL EXPLICIT MODE FIELDS (plain fact-sheet only, NO explicit prose/transcripts): include `preferredTempo` ("gentle|steady|rough|any"), `turnOns` (string[]), `kinkTags` (string[]), `dislikes` (string[]), `sensitiveSpots` (string[]), `anatomy` (1 concise factual line), `sexRole` ("switch|dominant|submissive|service|bratty|shy|playful|intense"), `bedsideVoice` (1 short factual line), `sexHabits` (string[]), `finishPref` ("any|inside|pull_out|oral|chest").'
+    : '';
+  const contextLine = options?.existingDraft
+    ? `EXISTING DRAFT: ${JSON.stringify({
+        worldName: options.existingDraft.worldName,
+        startingLocationName: options.existingDraft.startingLocationName,
+        startingLocationDesc: options.existingDraft.startingLocationDesc,
+        venues: (options.existingDraft.solVenues ?? []).map((v) => v.name),
+        cast: options.existingDraft.people.map((p) => p.name),
+      })}`
+    : '';
+  const modeRule =
+    mode === 'organize'
+      ? 'Organize the user’s raw neighborhood/character notes into clean JSON, preserving every named venue, character, job, and trait.'
+      : 'Expand the user’s concept concisely into 4-6 venues, 3-4 diverse adult residents (18+ ONLY), and 2-3 jobs.';
+  return [
+    'Generate a grounded Slice-of-Life neighborhood & adult cast (18+ ONLY) in STRICT JSON.',
+    modeRule,
+    'Every character MUST have an integer `age >= 18`, structured `pronouns` (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`), occupation, birthday (`season` spring|summer|autumn|winter, `day` 1..14), `lovedTags`, `likedTags`, and `dislikedTags`.',
+    ANTI_PROSE_RULE,
+    explicitBlock,
+    contextLine,
+    'Return ONLY raw JSON:',
+    options?.explicitMode
+      ? '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5},"preferredTempo":"steady","turnOns":["eye_contact"],"kinkTags":["edging"],"dislikes":["choking"],"sensitiveSpots":["neck"],"anatomy":"plain factual line","sexRole":"switch","bedsideVoice":"quiet and direct","sexHabits":["eye_contact"],"finishPref":"any"}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }'
+      : '{ "worldName": "...", "neighborhood": "...", "premise": "...", "venues": [{"id":"...","name":"...","description":"..."}], "cast": [{"name":"...","age":24,"pronouns":"they/them","occupation":"...","bio":"...","voice":"...","lovedTags":["coffee"],"likedTags":["cozy"],"dislikedTags":["fitness"],"birthday":{"season":"spring","day":5}}], "jobs": [{"title":"...","venueId":"...","statKey":"charm|wit|craft|fitness|empathy","basePay":65}] }',
+    `${mode === 'organize' ? 'USER RAW NOTES' : 'USER IDEA'}: ${idea.trim() || 'Cozy neighborhood with 4 diverse adult residents.'}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+const VALID_SEASONS = new Set<Season>(['spring', 'summer', 'autumn', 'winter']);
+const VALID_LIFE_STATS = new Set<LifeStatKey>(['charm', 'wit', 'craft', 'fitness', 'empathy']);
+const VALID_TEMPOS = new Set<PreferredTempo>(['any', 'gentle', 'steady', 'rough']);
+const VALID_SEX_ROLES = new Set<SexRoleTag>(['switch', 'dominant', 'submissive', 'service', 'bratty', 'shy', 'playful', 'intense']);
+const VALID_FINISH_PREFS = new Set<FinishPref>(['any', 'inside', 'pull_out', 'oral', 'chest']);
+
+function parseExplicitProfileFields(rec: Record<string, unknown>): ProtagonistAssistPatch['explicitProfile'] | undefined {
+  const tempoRaw = asOptionalString(rec.preferredTempo, rec.preferred_tempo)?.toLowerCase() as PreferredTempo | undefined;
+  const roleRaw = asOptionalString(rec.sexRole, rec.sex_role)?.toLowerCase() as SexRoleTag | undefined;
+  const finishRaw = asOptionalString(rec.finishPref, rec.finish_pref)?.toLowerCase() as FinishPref | undefined;
+  const turnOns = asStringList(rec.turnOns ?? rec.turn_ons);
+  const kinkTags = asStringList(rec.kinkTags ?? rec.kink_tags);
+  const dislikes = asStringList(rec.dislikes);
+  const sensitiveSpots = asStringList(rec.sensitiveSpots ?? rec.sensitive_spots);
+  const sexHabits = asStringList(rec.sexHabits ?? rec.sex_habits);
+  const anatomy = asOptionalString(rec.anatomy);
+  const bedsideVoice = asOptionalString(rec.bedsideVoice, rec.bedside_voice);
+  const out: NonNullable<ProtagonistAssistPatch['explicitProfile']> = {
+    ...(tempoRaw && VALID_TEMPOS.has(tempoRaw) ? { preferredTempo: tempoRaw } : {}),
+    ...(roleRaw && VALID_SEX_ROLES.has(roleRaw) ? { sexRole: roleRaw } : {}),
+    ...(finishRaw && VALID_FINISH_PREFS.has(finishRaw) ? { finishPref: finishRaw } : {}),
+    ...(turnOns ? { turnOns } : {}),
+    ...(kinkTags ? { kinkTags } : {}),
+    ...(dislikes ? { dislikes } : {}),
+    ...(sensitiveSpots ? { sensitiveSpots } : {}),
+    ...(sexHabits ? { sexHabits } : {}),
+    ...(anatomy ? { anatomy } : {}),
+    ...(bedsideVoice ? { bedsideVoice } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export interface SolWorldBuilderPatch {
+  worldName?: string;
+  neighborhood?: string;
+  premise?: string;
+  venues?: { id: string; name: string; description: string }[];
+  cast?: {
+    name: string;
+    age: number;
+    pronouns: string;
+    occupation?: string;
+    bio: string;
+    voice?: string;
+    lovedTags?: string[];
+    likedTags?: string[];
+    dislikedTags?: string[];
+    birthday?: { season: Season; day: number };
+    explicitProfile?: ProtagonistAssistPatch['explicitProfile'];
+  }[];
+  jobs?: { id: string; title: string; venueId: string; statKey: LifeStatKey; basePay: number }[];
+  skippedUnderage?: string[];
+}
+
+export function parseSolWorldBuilderJson(
+  raw: string,
+  meta?: { finishReason?: string; explicitMode?: boolean },
+): { ok: true; patch: SolWorldBuilderPatch } | { ok: false; error: string } {
+  const obj = parseJsonObject(raw);
+  if (!obj) {
+    const preview = raw.trim().replace(/\s+/g, ' ').slice(0, 120);
+    return {
+      ok: false,
+      error: preview
+        ? `Could not parse SoL JSON.${meta?.finishReason === 'length' ? ' Response hit Max Tokens.' : ''} Preview: "${preview}"`
+        : 'AI returned an empty response. Check Settings → Narrator.',
+    };
+  }
+  const patch: SolWorldBuilderPatch = {
+    worldName: asOptionalString(obj.worldName, obj.world_name, obj.name),
+    neighborhood: asOptionalString(obj.neighborhood, obj.region, obj.startingRegion),
+    premise: asOptionalString(obj.premise, obj.worldBible, obj.description, obj.summary),
+  };
+
+  if (Array.isArray(obj.venues)) {
+    const venues: NonNullable<SolWorldBuilderPatch['venues']> = [];
+    obj.venues.forEach((v, idx) => {
+      if (!v || typeof v !== 'object') return;
+      const r = v as Record<string, unknown>;
+      const name = asOptionalString(r.name, r.title);
+      if (!name) return;
+      const slug = (asOptionalString(r.id) ?? name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || `venue_${idx + 1}`;
+      venues.push({
+        id: slug,
+        name,
+        description: asOptionalString(r.description, r.summary) ?? '',
+      });
+    });
+    if (venues.length > 0) patch.venues = venues;
+  }
+
+  const rawCast = obj.cast ?? obj.people ?? obj.characters ?? obj.npcs;
+  if (Array.isArray(rawCast)) {
+    const cast: NonNullable<SolWorldBuilderPatch['cast']> = [];
+    const skippedUnderage: string[] = [];
+    for (const item of rawCast) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const name = asOptionalString(r.name, r.title);
+      if (!name) continue;
+      const ageCheck = validateAdultAge(r.age);
+      if (!ageCheck.ok) {
+        skippedUnderage.push(name);
+        continue;
+      }
+      const bdayRaw = r.birthday && typeof r.birthday === 'object' ? (r.birthday as Record<string, unknown>) : undefined;
+      const seasonStr = bdayRaw ? asOptionalString(bdayRaw.season)?.toLowerCase() : undefined;
+      const bdayDay = bdayRaw ? asOptionalNumber(bdayRaw.day) : undefined;
+      const birthday =
+        seasonStr && VALID_SEASONS.has(seasonStr as Season) && bdayDay !== undefined
+          ? { season: seasonStr as Season, day: Math.max(1, Math.min(14, Math.round(bdayDay))) }
+          : undefined;
+      cast.push({
+        name,
+        age: ageCheck.age,
+        pronouns: asOptionalString(r.pronouns) ?? 'they/them',
+        occupation: asOptionalString(r.occupation, r.job),
+        bio: asOptionalString(r.bio, r.blurb, r.description) ?? '',
+        voice: asOptionalString(r.voice),
+        lovedTags: asStringList(r.lovedTags ?? r.loved_tags),
+        likedTags: asStringList(r.likedTags ?? r.liked_tags),
+        dislikedTags: asStringList(r.dislikedTags ?? r.disliked_tags),
+        birthday,
+        ...(meta?.explicitMode ? { explicitProfile: parseExplicitProfileFields(r) } : {}),
+      });
+    }
+    if (cast.length > 0) patch.cast = cast;
+    if (skippedUnderage.length > 0) patch.skippedUnderage = skippedUnderage;
+  }
+
+  if (Array.isArray(obj.jobs)) {
+    const jobs: NonNullable<SolWorldBuilderPatch['jobs']> = [];
+    obj.jobs.forEach((j, idx) => {
+      if (!j || typeof j !== 'object') return;
+      const r = j as Record<string, unknown>;
+      const title = asOptionalString(r.title, r.name);
+      if (!title) return;
+      const statRaw = asOptionalString(r.statKey, r.stat_key, r.stat)?.toLowerCase() as LifeStatKey | undefined;
+      jobs.push({
+        id: `sol_job_${idx + 1}`,
+        title,
+        venueId: asOptionalString(r.venueId, r.venue_id) ?? patch.venues?.[0]?.id ?? 'sol_origin',
+        statKey: statRaw && VALID_LIFE_STATS.has(statRaw) ? statRaw : 'charm',
+        basePay: Math.max(30, Math.min(200, Math.round(asOptionalNumber(r.basePay, r.base_pay) ?? 65))),
+      });
+    });
+    if (jobs.length > 0) patch.jobs = jobs;
+  }
+
+  if (!patch.worldName && !patch.neighborhood && !patch.premise && !patch.venues?.length && !patch.cast?.length && !patch.jobs?.length) {
+    return {
+      ok: false,
+      error: patch.skippedUnderage?.length
+        ? `Skipped ${patch.skippedUnderage.join(', ')} (under 18 / invalid age). No valid SoL fields matched.`
+        : 'AI returned JSON, but none of the Slice-of-Life fields matched.',
+    };
+  }
+  return { ok: true, patch };
+}
+
+export function mergeSolWorldPatchIntoDraft(
+  draft: CustomWorldDraft,
+  patch: SolWorldBuilderPatch,
+  mode: 'fill_empty' | 'overwrite_present',
+  explicitMode = false,
+): { draft: CustomWorldDraft; summary: string[] } {
+  const next: CustomWorldDraft = structuredClone(draft);
+  const summary: string[] = [];
+
+  const pick = (cur: string, inc: string | undefined, label: string) => {
+    if (!inc?.trim()) return cur;
+    if (mode === 'fill_empty' && cur.trim()) return cur;
+    summary.push(label);
+    return inc.trim();
+  };
+
+  next.worldName = pick(next.worldName, patch.worldName, 'Town Name');
+  next.startingRegion = pick(next.startingRegion, patch.neighborhood, 'Neighborhood');
+  next.startingLocationDesc = pick(next.startingLocationDesc, patch.premise, 'Setting');
+  if (!next.worldBible.trim() && patch.premise?.trim()) {
+    next.worldBible = patch.premise.trim();
+  }
+
+  if (patch.venues?.length) {
+    const existing = [...(next.solVenues ?? [])];
+    let added = 0;
+    for (const v of patch.venues) {
+      const idx = existing.findIndex((x) => x.name.toLowerCase() === v.name.toLowerCase() || x.id === v.id);
+      if (idx === -1) {
+        existing.push(v);
+        added += 1;
+      } else if (mode === 'overwrite_present') {
+        existing[idx] = v;
+        added += 1;
+      }
+    }
+    next.solVenues = existing;
+    if (added > 0) summary.push(`${added} Venues`);
+  }
+
+  if (patch.cast?.length) {
+    const existing = [...next.people];
+    let added = 0;
+    patch.cast.forEach((c, idx) => {
+      const entry: DraftPersonEntry = {
+        id: `sol_ppl_${Date.now()}_${idx}`,
+        name: c.name,
+        kind: 'npc',
+        role: 'NPC',
+        blurb: c.bio || c.occupation || 'Resident',
+        profile: { age: String(c.age), gender: c.pronouns },
+        voice: c.voice ?? '',
+        never: '',
+        samples: '',
+        lifeMeta: {
+          pronouns: c.pronouns,
+          occupation: c.occupation,
+          lovedTags: c.lovedTags,
+          likedTags: c.likedTags,
+          dislikedTags: c.dislikedTags,
+          birthday: c.birthday,
+          ...(explicitMode && c.explicitProfile ? { explicitProfile: c.explicitProfile } : {}),
+        },
+      };
+      const existingIdx = existing.findIndex((p) => p.name.toLowerCase() === c.name.toLowerCase());
+      if (existingIdx === -1) {
+        existing.push(entry);
+        added += 1;
+      } else if (mode === 'overwrite_present') {
+        existing[existingIdx] = { ...entry, id: existing[existingIdx].id, portraitId: existing[existingIdx].portraitId };
+        added += 1;
+      }
+    });
+    next.people = existing;
+    if (added > 0) summary.push(`${added} Residents`);
+  }
+
+  if (patch.jobs?.length) {
+    next.solJobs = mode === 'overwrite_present' ? patch.jobs : [...(next.solJobs ?? []), ...patch.jobs.filter((j) => !(next.solJobs ?? []).some((x) => x.title.toLowerCase() === j.title.toLowerCase()))];
+    summary.push(`${patch.jobs.length} Jobs`);
+  }
+
+  if (patch.skippedUnderage?.length) {
+    summary.push(`Skipped <18: ${patch.skippedUnderage.join(', ')}`);
+  }
+
+  return { draft: next, summary };
+}
+
+export function buildSolProtagonistAssistPrompt(draft: CustomWorldDraft, hint: string): string {
+  const explicitMode = draft.solConfig?.contentMode === 'explicit';
+  return [
+    'Generate or polish a Slice-of-Life protagonist fact-sheet (STRICTLY ADULT, integer age >= 18).',
+    ANTI_PROSE_RULE,
+    `Town: ${draft.worldName || 'Cozy Town'} — ${draft.startingLocationDesc || draft.worldBible || 'Modern neighborhood'}`,
+    draft.protagonist.name ? `Name: ${draft.protagonist.name}` : '',
+    draft.protagonist.pronouns ? `Pronouns: ${draft.protagonist.pronouns}` : '',
+    hint.trim() ? `User direction: ${hint.trim()}` : '',
+    explicitMode
+      ? 'Return ONLY raw JSON (plain fact-sheet only, NO explicit prose): { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they","appearance":"...","background":"...","voice":"...","never":"...","explicitProfile":{"preferredTempo":"gentle|steady|rough|any","sexRole":"switch|dominant|submissive|service|bratty|shy|playful|intense","finishPref":"any|inside|pull_out|oral|chest","bedsideVoice":"...","anatomy":"...","turnOns":["..."],"kinkTags":["..."],"dislikes":["..."],"sensitiveSpots":["..."],"sexHabits":["..."]} }'
+      : 'Return ONLY raw JSON: { "name":"...","age":"24","pronouns":"she/her|he/him|they/them|she/they|he/they","appearance":"...","background":"...","voice":"...","never":"..." }',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function parseSolProtagonistAssistJson(
+  raw: string,
+  meta?: { finishReason?: string; explicitMode?: boolean },
+): { ok: true; data: ProtagonistAssistPatch } | { ok: false; error: string } {
+  const base = parseProtagonistAssistJson(raw, meta);
+  if (!base.ok) return base;
+  const obj = parseJsonObject(raw);
+  const ageStr = base.data.age;
+  if (ageStr !== undefined && !validateAdultAge(ageStr).ok) {
+    base.data.age = '24';
+  }
+  if (meta?.explicitMode && obj) {
+    const nested = obj.explicitProfile && typeof obj.explicitProfile === 'object' ? (obj.explicitProfile as Record<string, unknown>) : obj;
+    const ep = parseExplicitProfileFields(nested);
+    if (ep) base.data.explicitProfile = ep;
+  }
+  return base;
 }

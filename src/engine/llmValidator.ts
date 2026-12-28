@@ -21,6 +21,15 @@ import { Ruleset } from '../types/ruleset';
 import { advanceClockMinutes } from './clock';
 import { createCodexEntry } from './codex';
 import { getPartyAverageLevel } from './dynamicEnemies';
+import { addLifeStatXp } from './jobs';
+import { computeCondition } from './lifeClock';
+import { appendPhoneMessage, ensurePhoneState } from './lifePhone';
+import { scheduleDate } from './dates';
+import { applyBondDelta, createInitialRelationship, giveGiftToNpc } from './relationships';
+import { normalizeRomajiSegments } from './romaji';
+import { canBeIntimate, canGroupBeIntimate, isReservedSysFlag } from './intimacyGate';
+import { createActiveExplicitScene } from './explicitCommands';
+import type { ExplicitPositionPreset, HeatLevel } from '../types/lifeSim';
 import {
   addItemToInventory,
   equipItemOnEntity,
@@ -52,6 +61,7 @@ import {
 const SegmentSchema = z.object({
   type: z.enum(['narration', 'speech']),
   text: z.string().min(1),
+  romaji: z.string().optional(),
   speaker: z.string().optional(),
   speakerId: z.string().optional(),
   role: z.string().optional(),
@@ -355,6 +365,67 @@ const EngineOpSchema = z.discriminatedUnion('op', [
     amount: z.number().finite().positive().max(2000).optional(),
     reason: z.string().optional(),
   }),
+  // Bounded Slice-of-Life ops (gated strictly to slice_of_life at runtime)
+  z.object({
+    op: z.literal('adjust_bond'),
+    entityId: z.string().min(1),
+    delta: z.number().finite(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal('adjust_life_stat'),
+    stat: z.enum(['charm', 'wit', 'craft', 'fitness', 'empathy']),
+    xpDelta: z.number().finite(),
+  }),
+  z.object({
+    op: z.literal('adjust_energy_mood'),
+    energyDelta: z.number().finite().optional(),
+    moodDelta: z.number().finite().optional(),
+  }),
+  z.object({
+    op: z.literal('gift_item'),
+    entityId: z.string().min(1),
+    itemId: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal('log_relationship_milestone'),
+    entityId: z.string().min(1),
+    label: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal('propose_date'),
+    entityId: z.string().min(1),
+    venueNodeId: z.string().optional(),
+    dayOffset: z.number().int().min(0).max(14).optional(),
+    slot: z.enum(['morning', 'afternoon', 'evening', 'night']).optional(),
+    kind: z.enum(['hangout', 'date']).optional(),
+  }),
+  z.object({
+    op: z.literal('send_phone_ping'),
+    entityId: z.string().min(1),
+    text: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal('update_life_profile_discovery'),
+    entityId: z.string().min(1),
+    tag: z.string().min(1),
+    reaction: z.enum(['loved', 'liked', 'disliked', 'hated']),
+  }),
+  // Stage 7 opt-in explicit sex ops (deterministically gated on pre-turn canBeIntimate)
+  z.object({
+    op: z.literal('begin_scene'),
+    partnerIds: z.array(z.string().min(1)).min(1),
+    tempo: z.enum(['gentle', 'steady', 'rough']).optional(),
+    position: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal('escalate_intimacy'),
+    partnerIds: z.array(z.string().min(1)).optional(),
+    targetHeat: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
+    act: z.string().optional(),
+    tempo: z.enum(['gentle', 'steady', 'rough']).optional(),
+    position: z.string().optional(),
+  }),
 ]);
 
 function extractJsonCandidate(raw: string): string {
@@ -467,6 +538,10 @@ export function repairAndValidateTurnEnvelope(
   }
 
   const turn_cost = obj.turn_cost === 'action' ? 'action' : 'free';
+  let heat: HeatLevel | undefined;
+  if (typeof obj.heat === 'number' && Number.isFinite(obj.heat)) {
+    heat = Math.max(0, Math.min(3, Math.round(obj.heat))) as HeatLevel;
+  }
 
   if (segments.length === 0 && engine_ops.length === 0 && !roll_request && codex_ops.length === 0) {
     return {
@@ -483,6 +558,7 @@ export function repairAndValidateTurnEnvelope(
       codex_ops,
       roll_request,
       turn_cost,
+      ...(heat !== undefined ? { heat } : {}),
       warnings,
     },
   };
@@ -555,9 +631,11 @@ export function applyValidatedEnvelopeExtras(
     usagePill?: string;
     inspectorId?: string;
     turnCountForCodex: number;
+    npcSheetSchema?: import('../types/llm').NpcSheetFieldDef[];
   },
 ): { state: GameStateSnapshot; warnings: string[]; appliedNotes: string[] } {
   let next = state;
+  const preTurnSnapshot = state;
   const warnings: string[] = [...envelope.warnings];
   const appliedNotes: string[] = [];
 
@@ -1297,7 +1375,7 @@ export function applyValidatedEnvelopeExtras(
         name: op.name.trim(),
         role: op.role ?? 'Support',
         concept: op.blurb?.trim() || amb?.blurb || 'Recruited ally',
-        schema: [],
+        schema: meta.npcSheetSchema ?? [],
         profile: op.profile ?? amb?.profile,
         portraitId: ambPortrait?.portraitId,
         voice: op.voice,
@@ -1415,6 +1493,10 @@ export function applyValidatedEnvelopeExtras(
     } else if (op.op === 'set_flag') {
       const flag = op.flag.trim();
       if (!flag) continue;
+      if (isReservedSysFlag(flag)) {
+        warnings.push(`Blocked reserved sys_* flag "${flag}"`);
+        continue;
+      }
       if (!next.dialogueFlags.includes(flag)) {
         next = { ...next, dialogueFlags: [...next.dialogueFlags, flag] };
         const hook = applyQuestEventHook(next.bounties, 'onDialogueFlag', flag, 1);
@@ -1493,6 +1575,241 @@ export function applyValidatedEnvelopeExtras(
       next = { ...next, entities: nextEntities };
       for (const m of lvlMsgs) next = appendFeed(next, 'system', `⬆ ${m}`, { pills: ['Level Up'] });
       appliedNotes.push(`+${xpGain} XP${op.reason ? ` (${op.reason})` : ''}`);
+    } else if (
+      op.op === 'adjust_bond' ||
+      op.op === 'adjust_life_stat' ||
+      op.op === 'adjust_energy_mood' ||
+      op.op === 'gift_item' ||
+      op.op === 'log_relationship_milestone' ||
+      op.op === 'propose_date' ||
+      op.op === 'send_phone_ping' ||
+      op.op === 'update_life_profile_discovery'
+    ) {
+      if ((next.gameMode ?? 'rpg') !== 'slice_of_life' || !next.lifeSim) {
+        warnings.push(`Blocked SoL op "${op.op}" in rpg mode`);
+        continue;
+      }
+      const life = next.lifeSim;
+      if (op.op === 'adjust_bond') {
+        const ent = next.entities[op.entityId];
+        if (!ent || ent.isPlayer) {
+          warnings.push(`Skipped adjust_bond (unknown NPC "${op.entityId}")`);
+          continue;
+        }
+        const clamped = Math.max(-5, Math.min(3, Math.round(op.delta)));
+        const rel = ent.relationship ?? createInitialRelationship({ met: true });
+        const bRes = applyBondDelta(rel, clamped, {
+          pace: life.config.bondPace,
+          currentDay: life.day,
+          source: 'rp',
+        });
+        next = {
+          ...next,
+          entities: { ...next.entities, [ent.id]: { ...ent, relationship: bRes.relationship } },
+        };
+        appliedNotes.push(`${ent.name} Bond ${bRes.appliedDelta >= 0 ? `+${bRes.appliedDelta}` : bRes.appliedDelta}`);
+      } else if (op.op === 'adjust_life_stat') {
+        const xpClamped = Math.max(-10, Math.min(25, Math.round(op.xpDelta)));
+        const statRes = addLifeStatXp(life.stats, op.stat, xpClamped);
+        next = { ...next, lifeSim: { ...life, stats: statRes.stats } };
+        appliedNotes.push(`${op.stat} ${xpClamped >= 0 ? `+${xpClamped}` : xpClamped} XP`);
+      } else if (op.op === 'adjust_energy_mood') {
+        const eDelta = Math.max(-30, Math.min(25, Math.round(op.energyDelta ?? 0)));
+        const mDelta = Math.max(-20, Math.min(20, Math.round(op.moodDelta ?? 0)));
+        const energy = Math.max(0, Math.min(life.maxEnergy, life.energy + eDelta));
+        const mood = Math.max(0, Math.min(100, life.mood + mDelta));
+        next = {
+          ...next,
+          lifeSim: { ...life, energy, mood, condition: computeCondition(mood, energy, life.lateNightFatigue) },
+        };
+        appliedNotes.push(`En ${eDelta >= 0 ? `+${eDelta}` : eDelta} / Mood ${mDelta >= 0 ? `+${mDelta}` : mDelta}`);
+      } else if (op.op === 'gift_item') {
+        const ent = next.entities[op.entityId];
+        const invIdx = next.inventory.findIndex((e) => e.itemId === op.itemId && e.qty > 0);
+        const itemDef = mergePack(next).items.find((i) => i.id === op.itemId);
+        if (!ent || ent.isPlayer || invIdx === -1 || !itemDef) {
+          warnings.push(`Skipped gift_item (missing NPC or item "${op.itemId}")`);
+          continue;
+        }
+        const gRes = giveGiftToNpc(ent, itemDef, life);
+        if (!gRes.ok) {
+          warnings.push(gRes.message);
+          continue;
+        }
+        const nextInv = next.inventory
+          .map((e, i) => (i === invIdx ? { ...e, qty: e.qty - 1 } : e))
+          .filter((e) => e.qty > 0);
+        next = {
+          ...next,
+          inventory: nextInv,
+          entities: { ...next.entities, [ent.id]: gRes.entity },
+        };
+        appliedNotes.push(gRes.message);
+      } else if (op.op === 'log_relationship_milestone') {
+        const ent = next.entities[op.entityId];
+        if (!ent || ent.isPlayer) continue;
+        const rel = ent.relationship ?? createInitialRelationship({ met: true });
+        next = {
+          ...next,
+          entities: {
+            ...next.entities,
+            [ent.id]: {
+              ...ent,
+              relationship: {
+                ...rel,
+                milestones: [
+                  ...(rel.milestones ?? []),
+                  { id: `ms_rp_${next.nextIdCounter}`, tier: rel.tier, day: life.day, label: op.label.trim().slice(0, 80) },
+                ],
+              },
+            },
+          },
+          nextIdCounter: next.nextIdCounter + 1,
+        };
+        appliedNotes.push(`Milestone: ${op.label.slice(0, 32)}`);
+      } else if (op.op === 'propose_date') {
+        const sched = scheduleDate(next, {
+          entityId: op.entityId,
+          venueNodeId: op.venueNodeId ?? next.currentNodeId,
+          day: life.day + Math.max(0, Math.min(14, op.dayOffset ?? 1)),
+          slot: op.slot ?? 'evening',
+          kind: op.kind ?? 'hangout',
+        });
+        if (sched.ok) {
+          next = sched.state;
+          appliedNotes.push(sched.message);
+        } else {
+          warnings.push(sched.message);
+        }
+      } else if (op.op === 'send_phone_ping') {
+        const phone = ensurePhoneState(life);
+        const dailyReset = phone.lastPingDay !== life.day;
+        const count = dailyReset ? 0 : phone.dailyNpcPingCount;
+        if (count >= 2) {
+          warnings.push('Skipped send_phone_ping (daily 2-ping cap reached)');
+          continue;
+        }
+        const nextPhone = appendPhoneMessage(
+          { ...phone, lastPingDay: life.day, dailyNpcPingCount: count + 1, lastPingByEntity: { ...phone.lastPingByEntity, [op.entityId]: life.day } },
+          op.entityId,
+          { id: `pm_rp_${next.nextIdCounter}`, sender: 'npc', text: op.text.trim().slice(0, 280), day: life.day, slot: life.slot, timestampLabel: `D${life.day} ${life.slot}` },
+        );
+        next = { ...next, nextIdCounter: next.nextIdCounter + 1, lifeSim: { ...life, phone: nextPhone } };
+        appliedNotes.push('Phone text received');
+      } else if (op.op === 'update_life_profile_discovery') {
+        const ent = next.entities[op.entityId];
+        if (!ent || ent.isPlayer) continue;
+        const rel = ent.relationship ?? createInitialRelationship({ met: true });
+        const tag = op.tag.trim().toLowerCase();
+        next = {
+          ...next,
+          entities: {
+            ...next.entities,
+            [ent.id]: {
+              ...ent,
+              relationship: {
+                ...rel,
+                discoveredTags: Array.from(new Set([...(rel.discoveredTags ?? []), tag])),
+                discoveredMatrix: { ...(rel.discoveredMatrix ?? {}), [tag]: op.reaction },
+              },
+            },
+          },
+        };
+        appliedNotes.push(`Discovered #${tag}`);
+      }
+    } else if (op.op === 'begin_scene' || op.op === 'escalate_intimacy') {
+      if ((preTurnSnapshot.gameMode ?? 'rpg') !== 'slice_of_life' || preTurnSnapshot.lifeSim?.config.contentMode !== 'explicit') {
+        warnings.push(`Dropped ${op.op} (explicit mode not enabled)`);
+        continue;
+      }
+      const partnerIds =
+        op.partnerIds && op.partnerIds.length > 0
+          ? op.partnerIds
+          : next.lifeSim?.activeScene?.partnerIds ?? [];
+      const gate = canGroupBeIntimate(partnerIds, preTurnSnapshot);
+      if (!gate.allowed) {
+        warnings.push(`Dropped ${op.op} (locked: ${gate.blockedReasons.join(' | ')})`);
+        continue;
+      }
+      const validPresets = new Set<ExplicitPositionPreset>([
+        'standing',
+        'sitting',
+        'missionary',
+        'on_top',
+        'from_behind',
+        'oral',
+        'side',
+        'custom',
+      ]);
+      const posRaw = op.position?.trim().toLowerCase();
+      const posPreset: ExplicitPositionPreset | undefined = posRaw
+        ? (validPresets.has(posRaw as ExplicitPositionPreset) ? (posRaw as ExplicitPositionPreset) : 'custom')
+        : undefined;
+      const customPos = posPreset === 'custom' && op.position ? op.position.trim().slice(0, 48) : undefined;
+
+      if (op.op === 'begin_scene') {
+        const created = createActiveExplicitScene(next, partnerIds, {
+          tempo: op.tempo,
+          position: posPreset,
+          customPosition: customPos,
+        });
+        if (!created.ok) {
+          warnings.push(`Dropped begin_scene (${created.reason})`);
+          continue;
+        }
+        next = { ...next, lifeSim: { ...next.lifeSim!, activeScene: created.scene } };
+        appliedNotes.push(`Started explicit scene`);
+      } else if (next.lifeSim?.activeScene) {
+        const cur = next.lifeSim.activeScene;
+        const requestedHeat = op.targetHeat ?? cur.heat;
+        const clampedHeat =
+          cur.pacing !== 'direct' && requestedHeat > cur.heat + 1
+            ? (Math.min(3, cur.heat + 1) as HeatLevel)
+            : requestedHeat;
+        next = {
+          ...next,
+          lifeSim: {
+            ...next.lifeSim,
+            activeScene: {
+              ...cur,
+              tempo: op.tempo ?? cur.tempo,
+              position: posPreset ?? cur.position,
+              customPosition: customPos ?? cur.customPosition,
+              heat: clampedHeat,
+            },
+          },
+        };
+        appliedNotes.push(`Scene heat ${clampedHeat}/3`);
+      } else {
+        const created = createActiveExplicitScene(next, partnerIds, {
+          tempo: op.tempo,
+          position: posPreset,
+          customPosition: customPos,
+        });
+        if (!created.ok) {
+          warnings.push(`Dropped escalate_intimacy (${created.reason})`);
+          continue;
+        }
+        next = { ...next, lifeSim: { ...next.lifeSim!, activeScene: created.scene } };
+        appliedNotes.push(`Started explicit scene`);
+      }
+    }
+  }
+
+  // Soft non-blocking warning if a locked SoL turn emits heat >= 2 (no extra LLM call, no retry loop).
+  if (
+    (preTurnSnapshot.gameMode ?? 'rpg') === 'slice_of_life' &&
+    envelope.heat !== undefined &&
+    envelope.heat >= 2
+  ) {
+    const activeIds = preTurnSnapshot.lifeSim?.activeScene?.partnerIds ?? [];
+    const anyAllowedActive =
+      activeIds.length > 0 && canGroupBeIntimate(activeIds, preTurnSnapshot).allowed;
+    const anyPresentAllowed = Object.values(preTurnSnapshot.entities).some(
+      (e) => !e.isPlayer && canBeIntimate(e, preTurnSnapshot).allowed,
+    );
+    if (!anyAllowedActive && !anyPresentAllowed) {
+      warnings.push(`Turn emitted heat ${envelope.heat} while explicit scene is locked — review or Retry/Edit.`);
     }
   }
 
@@ -1520,9 +1837,21 @@ export function applyValidatedEnvelopeExtras(
     appliedNotes.push(`Codex +${cop.title}`);
   }
 
-  // Append Segments with speaker mini-portrait metadata & usage pill on the last segment
-  envelope.segments.forEach((seg, idx) => {
-    const isLast = idx === envelope.segments.length - 1;
+  // Normalize Hepburn romaji segments in slice_of_life romaji_en worlds
+  const isSolRomaji =
+    (next.gameMode ?? 'rpg') === 'slice_of_life' &&
+    next.lifeSim?.config.speechLanguage === 'romaji_en';
+  const normalizedSegments = isSolRomaji
+    ? normalizeRomajiSegments(envelope.segments, {
+        speechLanguage: 'romaji_en',
+        longVowelStyle: next.lifeSim!.config.longVowelStyle,
+      })
+    : { segments: envelope.segments, warnings: [] as string[] };
+  warnings.push(...normalizedSegments.warnings);
+
+  // Append Segments with speaker mini-portrait metadata, optional romaji & usage pill on the last segment
+  normalizedSegments.segments.forEach((seg, idx) => {
+    const isLast = idx === normalizedSegments.segments.length - 1;
     if (seg.type === 'speech') {
       const spk = findEntityForSpeaker(next, pack, seg.speakerId, seg.speaker);
       next = appendFeed(next, 'speech', seg.text, {
@@ -1537,6 +1866,15 @@ export function applyValidatedEnvelopeExtras(
         usagePill: isLast ? meta.usagePill : undefined,
         inspectorId: isLast ? meta.inspectorId : undefined,
       });
+      if (seg.romaji && next.feed.length > 0) {
+        const lastIdx = next.feed.length - 1;
+        next = {
+          ...next,
+          feed: next.feed.map((entry, fIdx) =>
+            fIdx === lastIdx ? { ...entry, romaji: seg.romaji } : entry,
+          ),
+        };
+      }
     } else {
       next = appendFeed(next, 'narration', seg.text, {
         pills: isLast && appliedNotes.length > 0 ? appliedNotes : undefined,

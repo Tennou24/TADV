@@ -11,6 +11,20 @@ import { ContextActions } from './components/composer/ContextActions';
 import { RpComposer } from './components/composer/RpComposer';
 import { EncounterBar } from './components/combat/EncounterBar';
 import { StoryFeed } from './components/feed/StoryFeed';
+import './components/life/solTheme.css';
+import { AdviseModal, AffectionToast, AffectionToastData } from './components/life/AdviseModal';
+import { DateModal } from './components/life/DateModal';
+import { EventChoiceModal } from './components/life/EventChoiceModal';
+import { ExplicitCommandTray } from './components/life/ExplicitCommandTray';
+import { ConversationDeck } from './components/life/minigames/ConversationDeck';
+import { OrderBuilder } from './components/life/minigames/OrderBuilder';
+import { RhythmRingTap } from './components/life/minigames/RhythmRingTap';
+import { ShelfMatch } from './components/life/minigames/ShelfMatch';
+import { PhoneModal } from './components/life/PhoneModal';
+import { ScenePulseStrip } from './components/life/ScenePulseStrip';
+import { SoLHeader, SoLPolaroidStrip } from './components/life/SoLHeaderExtras';
+import { HARBORLIGHT_EVENTS, HARBORLIGHT_JOBS } from './data/solTemplates';
+import { MinigameId } from './types/lifeSim';
 import { BottomNav } from './components/layout/BottomNav';
 import { GameHeader } from './components/layout/GameHeader';
 import { PartyStrip } from './components/layout/PartyStrip';
@@ -26,6 +40,9 @@ import {
   findWorldNode,
   getAllWorldNodes,
   getCurrentTurnEntityId,
+  getAvailableEventsAtCurrentVenue,
+  getNpcsAtVenue,
+  getUnreadThreadCount,
   isExitCharted,
   isPlayerTurn,
 } from './engine';
@@ -88,6 +105,9 @@ export function App() {
     setLlmFailure,
     sendLlmTurn,
     retryFailedLlmTurn,
+    regenerateLastTurn,
+    continueLastTurn,
+    sendPhoneAiReply,
     applyRawEditedLlmTurn,
     testLlmProfile,
     runWorldBuilderAi,
@@ -133,6 +153,11 @@ export function App() {
   const [codexPrefill, setCodexPrefill] = useState<CodexDraftInput | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(initialTextScale);
   const [reduceMotion, setReduceMotion] = useState<boolean>(initialReduceMotion);
+  const [adviseNpcId, setAdviseNpcId] = useState<string | null>(null);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [dateModalOpen, setDateModalOpen] = useState(false);
+  const [activeMinigame, setActiveMinigame] = useState<{ game: MinigameId; npcId?: string } | null>(null);
+  const [solToast, setSolToast] = useState<AffectionToastData | null>(null);
 
   const mainProfile = resolveProfileForTask(llmSettings, 'main_rp');
   const llmReady = isProfileConfigured(mainProfile);
@@ -155,6 +180,41 @@ export function App() {
     [state, pack, mainProfile.contextBudgetTokens],
   );
   const isRpgMode = (state.gameMode ?? 'rpg') === 'rpg';
+  const isSolMode = (state.gameMode ?? 'rpg') === 'slice_of_life';
+  const effectiveSolTheme: 'cream' | 'lamp' = useMemo(() => {
+    const pref = state.lifeSim?.config.themePref ?? 'auto';
+    if (pref === 'cream' || pref === 'lamp') return pref;
+    return state.lifeSim?.slot === 'night' ? 'lamp' : 'cream';
+  }, [state.lifeSim?.config.themePref, state.lifeSim?.slot]);
+  const solResidentsHere = useMemo(
+    () => (isSolMode ? getNpcsAtVenue(state, state.currentNodeId) : []),
+    [isSolMode, state.entities, state.lifeSim, state.currentNodeId],
+  );
+  const phoneUnreadCount = isSolMode ? getUnreadThreadCount(state.lifeSim?.phone) : 0;
+  const activeLifeEvent = useMemo(() => {
+    if (!isSolMode || !state.lifeSim?.activeEventId) return null;
+    return HARBORLIGHT_EVENTS.find((e) => e.id === state.lifeSim!.activeEventId) ?? null;
+  }, [isSolMode, state.lifeSim?.activeEventId]);
+  const solJobHere = useMemo(
+    () => (isSolMode ? HARBORLIGHT_JOBS.find((j) => j.venueNodeId === state.currentNodeId) : undefined),
+    [isSolMode, state.currentNodeId],
+  );
+  const solTrainHere = useMemo(() => {
+    if (!isSolMode) return undefined;
+    switch (state.currentNodeId) {
+      case 'hl_library': return { statKey: 'wit' as const, label: 'Study · +Wit' };
+      case 'hl_gym': return { statKey: 'fitness' as const, label: 'Train · +Fitness' };
+      case 'hl_park': return { statKey: 'empathy' as const, label: 'Volunteer · +Empathy' };
+      case 'hl_home': return { statKey: 'craft' as const, label: 'Sketch / Craft' };
+      case 'hl_cafe': return { statKey: 'charm' as const, label: 'Chat & Learn · +Charm' };
+      default: return undefined;
+    }
+  }, [isSolMode, state.currentNodeId]);
+  const solEventHere = useMemo(() => {
+    if (!isSolMode) return undefined;
+    return getAvailableEventsAtCurrentVenue(state, HARBORLIGHT_EVENTS)[0];
+  }, [isSolMode, state]);
+  const adviseNpc = adviseNpcId ? state.entities[adviseNpcId] ?? null : null;
   const showBattleStage =
     !showWelcome &&
     !studioMode &&
@@ -272,6 +332,13 @@ export function App() {
 
   const sharedDrawer = (
     <DrawerSheet
+      solTheme={effectiveSolTheme}
+      onOpenAdvise={(npcId) => setAdviseNpcId(npcId)}
+      onSolToast={(toast) => setSolToast(toast)}
+      onOpenEvent={(eventId) => {
+        setDrawer(null);
+        dispatch({ type: 'SOL_TRIGGER_ENCOUNTER', eventId });
+      }}
       tab={drawer}
       settingsSection={settingsSection}
       onChangeSettingsSection={setSettingsSection}
@@ -384,7 +451,8 @@ export function App() {
 
   const hasExplorationActions = Boolean(
     node &&
-      (node.encounterTable.length > 0 ||
+      (isSolMode ||
+        node.encounterTable.length > 0 ||
         node.gatherTableId ||
         (node.chestLootTableId && !state.nodeChestLooted[node.id]) ||
         node.innCost !== undefined ||
@@ -397,41 +465,111 @@ export function App() {
   const contextAvailable = Boolean(
     node && !state.pendingRoll && !combatDefeat && (state.combat?.active ? playerCanAct : hasExplorationActions),
   );
-  const interfaceBlocked = showBattleStage || Boolean(drawer || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget || bgTarget);
+  const interfaceBlocked = showBattleStage || Boolean(drawer || phoneOpen || dateModalOpen || activeMinigame || activeLifeEvent || campaignOpen || inspectedAmbient || pendingExpansion || compactionDraft || inspectedRecord || portraitTarget || bgTarget);
 
   return (
-    <div className={`game-shell font-scale-${textScale} relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden border-x border-white/[0.06] text-slate-100`} data-reduce-motion={reduceMotion}>
+    <div
+      className={
+        isSolMode
+          ? `sol-shell sol-theme-${effectiveSolTheme}${state.lifeSim?.config.contentMode === 'explicit' && state.lifeSim.activeScene ? ' sol-explicit-scene' : ''} font-scale-${textScale} relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden border-x`
+          : `game-shell font-scale-${textScale} relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden border-x border-white/[0.06] text-slate-100`
+      }
+      data-reduce-motion={reduceMotion}
+    >
       <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" inert={interfaceBlocked || undefined} aria-hidden={interfaceBlocked}>
-        <GameHeader
-          campaignName={state.campaignName}
-          node={node}
-          player={player}
-          clock={state.clock}
-          gold={state.currencies.gold ?? 0}
-          currencyLabel={currencyLabel}
-          hpLabel={hpLabel}
-          mpLabel={mpLabel}
-          contextPct={ctxStats.pct}
-          saveStatus={saveStatus}
-          canUndo={Boolean(state.previousState)}
-          onUndo={() => dispatch({ type: 'UNDO_LAST' })}
-          onOpenCampaign={() => setCampaignOpen(true)}
-          onOpenSettings={() => openSettings('general')}
-          onOpenUsage={() => openSettings('usage')}
-        />
-        <PartyStrip
-          partyIds={state.partyIds}
-          entities={state.entities}
-          node={node}
-          inCombat={Boolean(state.combat?.active)}
-          activeTurnId={activeTurnId}
-          portraitOverrides={portraitOverrides}
-          autoRoll={state.autoRoll}
-          onToggleAutoRoll={() => dispatch({ type: 'SET_AUTO_ROLL', enabled: !state.autoRoll })}
-          onInspectEntity={inspectEntity}
-          onInspectAmbient={setInspectedAmbient}
-        />
-        {state.combat?.active && battleViewMode === 'feed' && (
+        {isSolMode && state.lifeSim ? (
+          <>
+            <SoLHeader
+              campaignName={state.campaignName}
+              lifeSim={state.lifeSim}
+              funds={state.currencies.gold ?? 0}
+              effectiveTheme={effectiveSolTheme}
+              canUndo={Boolean(state.previousState)}
+              phoneUnreadCount={phoneUnreadCount}
+              onOpenPhone={() => {
+                dispatch({ type: 'SOL_OPEN_PHONE' });
+                setPhoneOpen(true);
+              }}
+              onUndo={() => dispatch({ type: 'UNDO_LAST' })}
+              onOpenCampaign={() => setCampaignOpen(true)}
+              onOpenSettings={() => openSettings('general')}
+              onCycleTheme={(next) => dispatch({ type: 'SOL_SET_THEME_PREF', themePref: next })}
+            />
+            <SoLPolaroidStrip
+              node={node}
+              residentsHere={solResidentsHere}
+              onOpenMap={() => setDrawer('map')}
+              onInspectNpc={(npcId) => {
+                dispatch({ type: 'SOL_CHECK_SYNC_AMBIENT', entityId: npcId });
+                setDrawer('party');
+              }}
+            />
+            {state.lifeSim.config.contentMode === 'explicit' && state.lifeSim.activeScene ? (
+              <ScenePulseStrip
+                explicitScene={state.lifeSim.activeScene}
+                entities={state.entities}
+                visible={state.lifeSim.showScenePulse !== false}
+                onToggleVisible={() =>
+                  dispatch({
+                    type: 'SOL_TOGGLE_SCENE_PULSE',
+                    visible: state.lifeSim!.showScenePulse === false,
+                  })
+                }
+                onSetExplicitPrefs={(patch) => dispatch({ type: 'SOL_SET_EXPLICIT_PREFS', ...patch })}
+                onEndExplicitScene={() => dispatch({ type: 'SOL_END_EXPLICIT_SCENE' })}
+              />
+            ) : state.lifeSim.activeDate ? (
+              <ScenePulseStrip
+                pulse={state.lifeSim.activeDate}
+                visible={state.lifeSim.showScenePulse !== false}
+                onOpenDate={() => setDateModalOpen(true)}
+                onQuickResolve={() => {
+                  dispatch({ type: 'SOL_SCENE_BEAT', quickResolve: true });
+                  setDateModalOpen(true);
+                }}
+                onToggleVisible={() =>
+                  dispatch({
+                    type: 'SOL_TOGGLE_SCENE_PULSE',
+                    visible: state.lifeSim!.showScenePulse === false,
+                  })
+                }
+              />
+            ) : null}
+          </>
+        ) : (
+          <>
+            <GameHeader
+              campaignName={state.campaignName}
+              node={node}
+              player={player}
+              clock={state.clock}
+              gold={state.currencies.gold ?? 0}
+              currencyLabel={currencyLabel}
+              hpLabel={hpLabel}
+              mpLabel={mpLabel}
+              contextPct={ctxStats.pct}
+              saveStatus={saveStatus}
+              canUndo={Boolean(state.previousState)}
+              onUndo={() => dispatch({ type: 'UNDO_LAST' })}
+              onOpenCampaign={() => setCampaignOpen(true)}
+              onOpenSettings={() => openSettings('general')}
+              onOpenUsage={() => openSettings('usage')}
+            />
+            <PartyStrip
+              partyIds={state.partyIds}
+              entities={state.entities}
+              node={node}
+              inCombat={Boolean(state.combat?.active)}
+              activeTurnId={activeTurnId}
+              portraitOverrides={portraitOverrides}
+              autoRoll={state.autoRoll}
+              onToggleAutoRoll={() => dispatch({ type: 'SET_AUTO_ROLL', enabled: !state.autoRoll })}
+              onInspectEntity={inspectEntity}
+              onInspectAmbient={setInspectedAmbient}
+            />
+          </>
+        )}
+        {isRpgMode && state.combat?.active && battleViewMode === 'feed' && (
           <EncounterBar state={state} enemies={livingEnemies} activeTargetId={activeTargetId} onSelectTarget={setSelectedTargetId} onOpenStage={() => dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'stage' } })} />
         )}
         <StoryFeed
@@ -466,6 +604,8 @@ export function App() {
             const record = inspectorLogs.find((item) => item.id === inspectorId);
             if (record) setInspectedRecord(record);
           }}
+          onEditEntry={(entryId, text) => dispatch({ type: 'EDIT_FEED_ENTRY', entryId, text })}
+          onSwipeEntry={(entryId, direction) => dispatch({ type: 'SWIPE_FEED_ENTRY', entryId, direction })}
         />
 
         {llmFailure && (
@@ -485,10 +625,49 @@ export function App() {
             }}
           />
         )}
-        {!showBattleStage && state.pendingRoll && <RollCard key={state.pendingRoll.id} request={state.pendingRoll} onRoll={(advantage, ids) => resolvePendingRoll(advantage, ids)} onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })} />}
-        {!showBattleStage && combatDefeat && <DefeatBanner onRecover={() => dispatch({ type: 'RESET_DEFEAT_TO_TOWN' })} />}
+        {!isSolMode && !showBattleStage && state.pendingRoll && <RollCard key={state.pendingRoll.id} request={state.pendingRoll} onRoll={(advantage, ids) => resolvePendingRoll(advantage, ids)} onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })} />}
+        {!isSolMode && !showBattleStage && combatDefeat && <DefeatBanner onRecover={() => dispatch({ type: 'RESET_DEFEAT_TO_TOWN' })} />}
 
-        <footer className="pb-safe shrink-0 bg-[#0d1118]">
+        <footer className={isSolMode ? 'pb-safe shrink-0' : 'pb-safe shrink-0 bg-[#0d1118]'}>
+          {isSolMode && state.lifeSim?.config.contentMode === 'explicit' && state.lifeSim.activeScene && (
+            <ExplicitCommandTray
+              scene={state.lifeSim.activeScene}
+              state={state}
+              llmReady={llmReady}
+              llmBusy={llmBusy}
+              onSetTempo={(tempo) => dispatch({ type: 'SOL_SET_EXPLICIT_TEMPO', tempo })}
+              onSetTarget={(targetId) => dispatch({ type: 'SOL_SET_EXPLICIT_TARGET', targetId })}
+              onSetPosition={(position, customPosition) =>
+                dispatch({ type: 'SOL_SET_EXPLICIT_POSITION', position, customPosition })
+              }
+              onTapCommand={(cmd, note) => {
+                const activeScene = state.lifeSim!.activeScene!;
+                const targetId =
+                  activeScene.targetId !== 'all' ? activeScene.targetId : activeScene.partnerIds[0] ?? 'all';
+                dispatch({
+                  type: 'SOL_EXPLICIT_COMMAND',
+                  commandId: cmd.id,
+                  tempo: activeScene.tempo,
+                  note,
+                  targetId: activeScene.targetId,
+                  position: activeScene.position,
+                  customPosition: activeScene.customPosition,
+                });
+                if (llmReady && !cmd.isWrap) {
+                  const targetLabel =
+                    activeScene.targetId === 'all'
+                      ? activeScene.partnerIds.map((id) => state.entities[id]?.name ?? id).join(' and ')
+                      : state.entities[activeScene.targetId]?.name ?? activeScene.targetId;
+                  const noteSuffix = note ? ` Note: ${note}` : '';
+                  void sendLlmTurn(
+                    `[Command: ${cmd.label} | tempo=${activeScene.tempo} | position=${activeScene.position}${activeScene.position === 'custom' && activeScene.customPosition ? `:${activeScene.customPosition}` : ''} | target=${targetLabel}] ${cmd.promptHint}${noteSuffix}`,
+                    targetId,
+                  );
+                }
+              }}
+              onWrapScene={() => dispatch({ type: 'SOL_END_EXPLICIT_SCENE' })}
+            />
+          )}
           <RpComposer
             targetOptions={targetOptions}
             targetId={effectiveChatTargetId}
@@ -498,6 +677,9 @@ export function App() {
             profileLabel={mainProfile.model}
             onOpenNarratorSettings={() => openSettings('apis')}
             onSend={(text, targetId) => void sendLlmTurn(text, targetId)}
+            onRegenerate={regenerateLastTurn}
+            onContinue={continueLastTurn}
+            canRegenerate={Boolean(state.previousState)}
             contextAvailable={contextAvailable}
           >
             {contextAvailable && node && !state.combat?.active && (
@@ -507,10 +689,45 @@ export function App() {
                 readyQuestCount={readyQuestCount}
                 chestLooted={Boolean(state.nodeChestLooted[node.id])}
                 combatEnabled={isRpgMode}
+                solMode={isSolMode}
                 onFight={() => dispatch({ type: 'START_ENCOUNTER' })}
                 onGather={() => dispatch({ type: 'GATHER' })}
                 onOpenChest={() => dispatch({ type: 'OPEN_CHEST' })}
                 onRest={() => dispatch({ type: 'REST_INN' })}
+                onRelax={() => dispatch({ type: 'SOL_PASS_SLOT', mode: 'relax' })}
+                onSleep={() => dispatch({ type: 'SOL_SLEEP' })}
+                solNpcsHere={solResidentsHere.map((npc) => ({
+                  id: npc.id,
+                  name: npc.name,
+                  met: Boolean(npc.relationship?.met),
+                  adviseDone: Boolean(npc.relationship?.dailyAdviseDone),
+                  giftDone: Boolean(npc.relationship?.dailyGiftGiven),
+                }))}
+                solJobHere={solJobHere ? { id: solJobHere.id, title: solJobHere.title } : undefined}
+                solTrainHere={solTrainHere}
+                solEventHere={solEventHere ? { id: solEventHere.id, title: solEventHere.title } : undefined}
+                onWorkShift={(jobId) => dispatch({ type: 'SOL_WORK_SHIFT', jobId })}
+                onTrain={() => {
+                  if (solTrainHere) {
+                    dispatch({
+                      type: 'SOL_TRAIN_ACTIVITY',
+                      statKey: solTrainHere.statKey,
+                      label: solTrainHere.label,
+                      venueNodeId: state.currentNodeId,
+                    });
+                  }
+                }}
+                onOpenEvent={(eventId) => dispatch({ type: 'SOL_TRIGGER_ENCOUNTER', eventId })}
+                onOpenAdvise={(npcId) => setAdviseNpcId(npcId)}
+                onStartDate={(npcId) => {
+                  dispatch({ type: 'SOL_START_DATE', entityIds: [npcId], venueNodeId: state.currentNodeId, profileId: 'date' });
+                  setDateModalOpen(true);
+                }}
+                onMeetNpc={(npcId) => {
+                  dispatch({ type: 'SOL_CHECK_SYNC_AMBIENT', entityId: npcId });
+                  setSolToast({ id: Date.now(), label: `Met ${state.entities[npcId]?.name ?? 'Resident'}!`, tone: 'neutral' });
+                }}
+                onOpenBonds={() => setDrawer('party')}
                 onOpenQuests={() => setDrawer('quests')}
                 onOpenShop={() => setDrawer('shop')}
                 onTalk={(npcId) => dispatch({ type: 'TALK_AMBIENT', npcId })}
@@ -518,7 +735,7 @@ export function App() {
                 isExitCharted={(exit) => isExitCharted(exit, state, pack)}
               />
             )}
-            {contextAvailable && state.combat?.active && playerCanAct && player && activeTargetId && (
+            {contextAvailable && isRpgMode && state.combat?.active && playerCanAct && player && activeTargetId && (
               <CombatActionBar
                 state={state}
                 pack={pack}
@@ -543,6 +760,7 @@ export function App() {
             )}
           </RpComposer>
           <BottomNav
+            mode={isSolMode ? 'slice_of_life' : 'rpg'}
             active={drawer === 'character' || drawer === 'party' || drawer === 'bag' || drawer === 'shop' || drawer === 'quests' || drawer === 'map' || drawer === 'codex' ? (drawer === 'shop' ? 'bag' : drawer === 'codex' ? 'map' : drawer) : null}
             readyQuestCount={readyQuestCount}
             activeQuestCount={activeQuestCount}
@@ -585,6 +803,119 @@ export function App() {
       {pendingExpansion && <ExpansionDialog pending={pendingExpansion} busy={llmBusy} message={expansionMsg} onClose={() => setPendingExpansion(null)} onExpand={async (mode) => { const result = await expandUnchartedExit(mode); if (!result.ok) setExpansionMsg(result.message); }} />}
       <CompactionModal draft={compactionDraft} onCancel={() => setCompactionDraft(null)} onConfirm={(finalDraft) => void confirmCompaction(finalDraft)} />
       {sharedDrawer}
+      {isSolMode && (
+        <div className={`sol-shell sol-theme-${effectiveSolTheme}`}>
+          <AdviseModal
+            npc={adviseNpc}
+            state={state}
+            onAnswer={(entityId, choiceId) => {
+              dispatch({ type: 'SOL_ANSWER_ADVISE', entityId, choiceId });
+              const prompt = adviseNpc?.name ?? '';
+              setSolToast({ id: Date.now(), label: '+Bond', sub: prompt, tone: 'positive' });
+            }}
+            onClose={() => setAdviseNpcId(null)}
+          />
+          <AffectionToast
+            toast={solToast}
+            reduceMotion={reduceMotion}
+            onDone={() => setSolToast(null)}
+          />
+          <PhoneModal
+            open={phoneOpen}
+            state={state}
+            pack={pack}
+            solTheme={effectiveSolTheme}
+            onClose={() => setPhoneOpen(false)}
+            onMarkRead={(entityId) => dispatch({ type: 'SOL_MARK_THREAD_READ', entityId })}
+            onReplyChoice={(entityId, messageId, choiceId) =>
+              dispatch({ type: 'SOL_REPLY_PHONE_CHOICE', entityId, messageId, choiceId })
+            }
+            onSendAiReply={sendPhoneAiReply}
+            aiBusy={llmBusy}
+            onOpenBonds={() => setDrawer('party')}
+          />
+          <EventChoiceModal
+            event={activeLifeEvent}
+            state={state}
+            solTheme={effectiveSolTheme}
+            onChoose={(eventId, choiceId) =>
+              dispatch({ type: 'SOL_RESOLVE_EVENT_CHOICE', eventId, choiceId })
+            }
+            onClose={() => dispatch({ type: 'SOL_CLEAR_ACTIVE_EVENT' })}
+          />
+          {dateModalOpen && state.lifeSim?.activeDate && (
+            <DateModal
+              state={state}
+              solTheme={effectiveSolTheme}
+              llmReady={llmReady}
+              onBeat={(input) => dispatch({ type: 'SOL_SCENE_BEAT', ...input })}
+              onQuickResolve={() => dispatch({ type: 'SOL_SCENE_BEAT', quickResolve: true })}
+              onFinish={() => {
+                dispatch({ type: 'SOL_FINISH_DATE' });
+                setDateModalOpen(false);
+              }}
+              onLaunchMinigame={(game) => {
+                setActiveMinigame({ game, npcId: state.lifeSim?.activeDate?.entityIds[0] });
+              }}
+              onNarrateAi={() => {
+                const names = (state.lifeSim?.activeDate?.entityIds ?? [])
+                  .map((id) => state.entities[id]?.name ?? id)
+                  .join(' and ');
+                setDateModalOpen(false);
+                void sendLlmTurn(
+                  `Narrate the current hangout beat with ${names}. Vibe so far: ${state.lifeSim?.activeDate?.summary ?? 'getting started'}.`,
+                  state.lifeSim?.activeDate?.entityIds[0] ?? 'all',
+                );
+              }}
+              onClose={() => setDateModalOpen(false)}
+            />
+          )}
+          {activeMinigame?.game === 'order_builder' && (
+            <OrderBuilder
+              solTheme={effectiveSolTheme}
+              onComplete={(score) => {
+                dispatch({ type: 'SOL_APPLY_MINIGAME_RESULT', game: 'order_builder', score });
+                setActiveMinigame(null);
+              }}
+              onCancel={() => setActiveMinigame(null)}
+            />
+          )}
+          {activeMinigame?.game === 'shelf_match' && (
+            <ShelfMatch
+              solTheme={effectiveSolTheme}
+              reduceMotion={reduceMotion}
+              onComplete={(score) => {
+                dispatch({ type: 'SOL_APPLY_MINIGAME_RESULT', game: 'shelf_match', score });
+                setActiveMinigame(null);
+              }}
+              onCancel={() => setActiveMinigame(null)}
+            />
+          )}
+          {activeMinigame?.game === 'conversation_deck' && activeMinigame.npcId && (
+            <ConversationDeck
+              state={state}
+              npcId={activeMinigame.npcId}
+              solTheme={effectiveSolTheme}
+              onComplete={(score) => {
+                dispatch({ type: 'SOL_APPLY_MINIGAME_RESULT', game: 'conversation_deck', score });
+                setActiveMinigame(null);
+              }}
+              onCancel={() => setActiveMinigame(null)}
+            />
+          )}
+          {activeMinigame?.game === 'rhythm_ring' && (
+            <RhythmRingTap
+              solTheme={effectiveSolTheme}
+              reduceMotion={reduceMotion}
+              onComplete={(score) => {
+                dispatch({ type: 'SOL_APPLY_MINIGAME_RESULT', game: 'rhythm_ring', score });
+                setActiveMinigame(null);
+              }}
+              onCancel={() => setActiveMinigame(null)}
+            />
+          )}
+        </div>
+      )}
       <RequestInspectorModal record={inspectedRecord} onClose={() => setInspectedRecord(null)} />
       <PortraitUploader
         target={portraitTarget}

@@ -32,10 +32,33 @@ import {
 } from '../../data/sandboxWorld';
 import {
   buildPortraitPromptFromCharacter,
+  DEFAULT_SOL_CONFIG,
+  DISLIKE_PRESETS,
+  FINISH_PREF_OPTIONS,
   generateNovelAiAsset,
   isNovelAiConfigured,
+  KINK_TAG_PRESETS,
+  PREFERRED_TEMPO_OPTIONS,
   recalculateEntityDerived,
+  SENSITIVE_SPOT_PRESETS,
+  SEX_HABIT_PRESETS,
+  SEX_ROLE_OPTIONS,
+  TURN_ON_PRESETS,
+  validateAdultAge,
 } from '../../engine';
+import type {
+  BondPace,
+  ContentMode,
+  FinishPref,
+  LongVowelStyle,
+  PairingMode,
+  PreferredTempo,
+  RelationshipModel,
+  SexRoleTag,
+  SolTemplateId,
+  SolThemePref,
+  SpeechLanguage,
+} from '../../types/lifeSim';
 import { cn } from '../../lib/utils';
 import { processAndSavePortrait, useAssetUrl } from '../../store/assets';
 import { ACTIVE_RULESET } from '../../store/useGameStore';
@@ -72,6 +95,10 @@ export function loadSavedWorldDraft(): CustomWorldDraft {
     return {
       ...base,
       ...parsed,
+      solConfig: {
+        ...DEFAULT_SOL_CONFIG,
+        ...(parsed.solConfig ?? {}),
+      },
       mechanics: {
         ...base.mechanics,
         ...(parsed.mechanics ?? {}),
@@ -134,7 +161,13 @@ interface WorldCreationStudioProps {
   onRunProtagonistAi: (
     draft: CustomWorldDraft,
     hint: string,
-  ) => Promise<{ ok: true; patch: Partial<CustomWorldDraft['protagonist']> } | { ok: false; error: string }>;
+  ) => Promise<
+    | {
+        ok: true;
+        patch: Partial<CustomWorldDraft['protagonist']>;
+      }
+    | { ok: false; error: string }
+  >;
   onCreateWorld: (draft: CustomWorldDraft) => Promise<void>;
 }
 
@@ -337,6 +370,16 @@ export function WorldCreationStudio({
         background: res.patch.background?.trim() || prev.protagonist.background,
         voice: res.patch.voice?.trim() || prev.protagonist.voice,
         never: res.patch.never?.trim() || prev.protagonist.never,
+        ...(prev.gameMode === 'slice_of_life' &&
+        prev.solConfig?.contentMode === 'explicit' &&
+        res.patch.explicitProfile
+          ? {
+              explicitProfile: {
+                ...(prev.protagonist.explicitProfile ?? {}),
+                ...res.patch.explicitProfile,
+              },
+            }
+          : {}),
       },
     }));
     setProtagAiOpen(false);
@@ -385,10 +428,17 @@ export function WorldCreationStudio({
 
   async function handleLaunch() {
     if (launching) return;
-    if (!draft.worldName.trim()) {
+    const isSol = draft.gameMode === 'slice_of_life';
+    const solTemplate = draft.solConfig?.templateId ?? 'harborlight';
+    if (!isSol && !draft.worldName.trim()) {
       setStep(2);
       setWorldTab('overview');
       setStatusToast('Give your World a name before launching.');
+      return;
+    }
+    if (isSol && solTemplate === 'custom' && !draft.worldName.trim()) {
+      setStep(2);
+      setStatusToast('Give your custom town a name before launching.');
       return;
     }
     if (!draft.protagonist.name.trim()) {
@@ -396,10 +446,26 @@ export function WorldCreationStudio({
       setStatusToast('Give your protagonist a name before launching.');
       return;
     }
+    if (isSol) {
+      const ageCheck = validateAdultAge(draft.protagonist.profile?.age ?? draft.protagonist.age);
+      if (!ageCheck.ok) {
+        setStep(3);
+        setStatusToast(ageCheck.error);
+        return;
+      }
+    }
     setLaunching(true);
     try {
-      await onCreateWorld(draft);
+      await onCreateWorld(
+        isSol && solTemplate === 'harborlight'
+          ? { ...draft, worldName: 'Harborlight Town' }
+          : isSol && solTemplate === 'aoi_hill'
+            ? { ...draft, worldName: 'Aoi Hill Sharehouse' }
+            : draft,
+      );
       clearSavedWorldDraft();
+    } catch (err) {
+      setStatusToast(err instanceof Error ? err.message : 'Failed to create world.');
     } finally {
       setLaunching(false);
     }
@@ -564,23 +630,49 @@ export function WorldCreationStudio({
                 </div>
               </button>
 
-              {/* Slice-of-Life (Upcoming) */}
-              <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 opacity-65">
+              {/* Slice-of-Life */}
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    gameMode: 'slice_of_life',
+                    solConfig: { ...DEFAULT_SOL_CONFIG, ...(prev.solConfig ?? {}) },
+                    protagonist: {
+                      ...prev.protagonist,
+                      age: prev.protagonist.age || '23',
+                      pronouns: prev.protagonist.pronouns || 'they/them',
+                    },
+                  }))
+                }
+                aria-pressed={draft.gameMode === 'slice_of_life'}
+                className={cn(
+                  'pressable w-full rounded-2xl border p-4 text-left transition',
+                  draft.gameMode === 'slice_of_life'
+                    ? 'border-rose-300/45 bg-gradient-to-br from-rose-300/[0.14] to-amber-200/[0.06] shadow-[0_12px_34px_rgba(208,112,90,0.12)]'
+                    : 'border-white/10 bg-black/20',
+                )}
+              >
                 <div className="flex items-start gap-3.5">
-                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-rose-300/15 bg-rose-300/[0.06] text-rose-200/75">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-rose-300/25 bg-rose-300/[0.12] text-rose-200">
                     <Coffee size={22} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-serif text-xl font-semibold text-slate-200">Slice-of-Life</span>
-                      <Badge>Coming Soon</Badge>
+                      <span className="font-serif text-xl font-semibold text-white">Slice-of-Life</span>
+                      <Badge tone="gold"><Check size={9} />Ready</Badge>
                     </div>
-                    <p className="mt-1.5 text-xs leading-5 text-slate-400">
-                      Relationship bonds, mood &amp; emotion trackers, daily schedules, and cozy drama replacing combat math.
+                    <p className="mt-1.5 text-xs leading-5 text-slate-300/85">
+                      Cozy Planner life-sim &amp; adult (18+) romance foundation: 4-slot days, weather, free town travel, and inclusive pronouns.
                     </p>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      <Badge>Harborlight Town</Badge>
+                      <Badge>4-Slot Clock</Badge>
+                      <Badge>18+ Adults Only</Badge>
+                    </div>
                   </div>
                 </div>
-              </div>
+              </button>
 
               {/* 1-on-1 Chat (Upcoming) */}
               <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 opacity-65">
@@ -604,7 +696,329 @@ export function WorldCreationStudio({
         )}
 
         {/* ======================== STAGE 2: WORLD BUILDER ======================== */}
-        {step === 2 && (
+        {step === 2 && draft.gameMode === 'slice_of_life' && (() => {
+          const sol = { ...DEFAULT_SOL_CONFIG, ...(draft.solConfig ?? {}) };
+          const updateSol = (patch: Partial<typeof sol>) =>
+            setDraft((prev) => ({
+              ...prev,
+              solConfig: { ...DEFAULT_SOL_CONFIG, ...(prev.solConfig ?? {}), ...patch },
+            }));
+          return (
+            <div className="fade-enter space-y-4 pb-6">
+              <div>
+                <h1 className="font-serif text-2xl font-semibold text-white">Choose Your Town &amp; Rules</h1>
+                <p className="mt-1 text-xs leading-5 text-slate-400">
+                  All playable and romanceable characters are strictly adults (18+).
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['harborlight', 'Harborlight Town', '7 coastal venues & 4 residents.'],
+                    ['aoi_hill', 'Aoi Hill Sharehouse', '6 campus venues & 4 roommates.'],
+                    ['custom', 'Custom SoL Town', 'Blank town + AI autocomplete.'],
+                  ] as [SolTemplateId, string, string][]
+                ).map(([id, label, desc]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => updateSol({ templateId: id })}
+                    className={cn(
+                      'pressable rounded-2xl border p-3 text-left',
+                      sol.templateId === id
+                        ? 'border-rose-300/45 bg-rose-300/[0.12] text-white'
+                        : 'border-white/10 bg-black/25 text-slate-300',
+                    )}
+                  >
+                    <div className="text-[11px] font-bold leading-tight">{label}</div>
+                    <p className="mt-1 text-[9.5px] leading-3.5 text-slate-400">{desc}</p>
+                  </button>
+                ))}
+              </div>
+
+              {sol.templateId === 'custom' && (
+                <>
+                  {/* AI World Assistant for Custom SoL Town */}
+                  <section className="rounded-2xl border border-indigo-300/20 bg-gradient-to-r from-indigo-500/[0.12] via-violet-500/[0.08] to-rose-400/[0.08] p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <WandSparkles size={15} className="text-indigo-200" />
+                        <span className="text-xs font-bold text-indigo-100">AI Town Assistant (18+)</span>
+                      </div>
+                      {!llmReady && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenSettings('apis')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1 text-[10px] font-bold text-amber-200"
+                        >
+                          <KeyRound size={11} />Connect AI
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-4 text-slate-300/80">
+                      {sol.contentMode === 'explicit'
+                        ? 'Generate venues, adult residents (18+), gift tags, jobs, and optional sex-personality fact sheets.'
+                        : 'Generate walkable venues, adult residents (18+), inclusive pronouns, gift tags, and starter jobs.'}
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-2 gap-2">
+                      <ActionButton
+                        variant="primary"
+                        onClick={() => {
+                          setAiError(null);
+                          setAiSheetMode('organize');
+                        }}
+                        className="min-h-10 text-xs"
+                      >
+                        <BookOpen size={14} />Organize Notes
+                      </ActionButton>
+                      <ActionButton
+                        onClick={() => {
+                          setAiError(null);
+                          setAiFocus('all');
+                          setAiSheetMode('autocomplete');
+                        }}
+                        className="min-h-10 border-indigo-300/25 bg-indigo-400/10 text-xs text-indigo-100"
+                      >
+                        <Sparkles size={14} />Autocomplete Idea
+                      </ActionButton>
+                    </div>
+                  </section>
+
+                  <section className="surface space-y-3 rounded-2xl p-4">
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Town / World Name *</span>
+                      <input
+                        value={draft.worldName}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, worldName: e.target.value }))}
+                        placeholder="e.g. Maple Street, Port Willow"
+                        className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-xs text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Starting Home Name</span>
+                      <input
+                        value={draft.startingLocationName}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, startingLocationName: e.target.value }))}
+                        placeholder="Sunlit Studio"
+                        className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-xs text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Setting Description</span>
+                      <textarea
+                        rows={3}
+                        value={draft.startingLocationDesc}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, startingLocationDesc: e.target.value }))}
+                        placeholder="Describe your neighborhood and opening scene…"
+                        className="w-full rounded-xl border border-white/10 bg-black/30 p-3 text-xs text-white"
+                      />
+                    </label>
+                  </section>
+
+                  {(draft.solVenues?.length ?? 0) > 0 && (
+                    <section className="surface space-y-2 rounded-2xl p-3.5">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        <span>Generated Venues ({draft.solVenues!.length})</span>
+                      </div>
+                      {draft.solVenues!.map((v, idx) => (
+                        <div key={`${v.id}_${idx}`} className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px]">
+                          <div className="min-w-0">
+                            <div className="font-bold text-white">{v.name}</div>
+                            {v.description && <div className="truncate text-[10px] text-slate-400">{v.description}</div>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                solVenues: (prev.solVenues ?? []).filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="text-rose-300/80"
+                            aria-label={`Remove ${v.name}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+
+                  {draft.people.length > 0 && (
+                    <section className="surface space-y-2 rounded-2xl p-3.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Adult Residents ({draft.people.length})
+                      </div>
+                      {draft.people.map((p, idx) => (
+                        <div key={p.id} className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px]">
+                          <div className="min-w-0">
+                            <div className="font-bold text-white">
+                              {p.name}{' '}
+                              <span className="text-[10px] font-semibold text-rose-200">
+                                Age {p.profile?.age ?? '?'} · {p.lifeMeta?.pronouns ?? p.profile?.gender ?? 'they/them'}
+                              </span>
+                            </div>
+                            <div className="truncate text-[10px] text-slate-400">
+                              {p.lifeMeta?.occupation ? `${p.lifeMeta.occupation} — ` : ''}{p.blurb}
+                            </div>
+                            {sol.contentMode === 'explicit' && p.lifeMeta?.explicitProfile?.sexRole && (
+                              <div className="mt-0.5 text-[9.5px] font-semibold text-amber-200/80">
+                                Role: {p.lifeMeta.explicitProfile.sexRole} · Tempo: {p.lifeMeta.explicitProfile.preferredTempo ?? 'any'}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                people: prev.people.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="text-rose-300/80"
+                            aria-label={`Remove ${p.name}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+                </>
+              )}
+
+              <section className="surface space-y-3 rounded-2xl p-4">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Season Length</span>
+                    <select
+                      value={sol.seasonLength}
+                      onChange={(e) => updateSol({ seasonLength: Number(e.target.value) === 28 ? 28 : 14 })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value={14}>14 days / season</option>
+                      <option value={28}>28 days / season</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Paper Theme</span>
+                    <select
+                      value={sol.themePref ?? 'auto'}
+                      onChange={(e) => updateSol({ themePref: e.target.value as SolThemePref })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="auto">Auto (Lamp at Night)</option>
+                      <option value="cream">Always Cream Paper</option>
+                      <option value="lamp">Always Lamp-lit Desk</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={sol.rentEnabled}
+                      onChange={(e) => updateSol({ rentEnabled: e.target.checked })}
+                    />
+                    Weekly Sunday rent
+                  </label>
+                  {sol.rentEnabled && (
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      value={sol.weeklyRent}
+                      onChange={(e) => updateSol({ weeklyRent: Math.max(0, Number(e.target.value) || 0) })}
+                      className="h-8 w-20 rounded-lg border border-white/10 bg-black/30 px-2 text-right font-mono text-xs text-white"
+                    />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Pairings</span>
+                    <select
+                      value={sol.pairingMode}
+                      onChange={(e) => updateSol({ pairingMode: e.target.value as PairingMode })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="everyone_open">Everyone Open</option>
+                      <option value="custom_orientations">Custom Orientations</option>
+                      <option value="platonic_only">Platonic Only</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Relationship Model</span>
+                    <select
+                      value={sol.relationshipModel}
+                      onChange={(e) => updateSol({ relationshipModel: e.target.value as RelationshipModel })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="monogamous">Monogamous</option>
+                      <option value="polyamorous">Polyamorous</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Bond Pace</span>
+                    <select
+                      value={sol.bondPace}
+                      onChange={(e) => updateSol({ bondPace: e.target.value as BondPace })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="story">Story (×1.5)</option>
+                      <option value="balanced">Balanced (×1.0)</option>
+                      <option value="slow_burn">Slow Burn (×0.6)</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Content Mode</span>
+                    <select
+                      value={sol.contentMode}
+                      onChange={(e) => updateSol({ contentMode: e.target.value as ContentMode })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="standard">Standard</option>
+                      <option value="explicit">Explicit (18+)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Speech Format</span>
+                    <select
+                      value={sol.speechLanguage}
+                      onChange={(e) => updateSol({ speechLanguage: e.target.value as SpeechLanguage })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="english">English</option>
+                      <option value="romaji_en">Hepburn + English (Stage 6)</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Long Vowels</span>
+                    <select
+                      value={sol.longVowelStyle}
+                      onChange={(e) => updateSol({ longVowelStyle: e.target.value as LongVowelStyle })}
+                      className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 text-xs text-white"
+                    >
+                      <option value="macron">Macron (ō / ū)</option>
+                      <option value="ou">ou / uu</option>
+                      <option value="oh">oh / oo</option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+            </div>
+          );
+        })()}
+
+        {step === 2 && draft.gameMode !== 'slice_of_life' && (
           <div className="fade-enter space-y-4 pb-6">
             {/* Persistent AI Assist Bar */}
             <section className="rounded-2xl border border-indigo-300/20 bg-gradient-to-r from-indigo-500/[0.12] via-violet-500/[0.08] to-amber-400/[0.06] p-3.5">
@@ -1598,10 +2012,24 @@ export function WorldCreationStudio({
                 </label>
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="block">
-                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Age</span>
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      {draft.gameMode === 'slice_of_life' ? 'Age (18+ required) *' : 'Age'}
+                    </span>
                     <input
+                      type={draft.gameMode === 'slice_of_life' ? 'number' : 'text'}
+                      min={draft.gameMode === 'slice_of_life' ? 18 : undefined}
+                      max={draft.gameMode === 'slice_of_life' ? 120 : undefined}
                       value={draft.protagonist.age}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, protagonist: { ...prev.protagonist, age: e.target.value } }))}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          protagonist: {
+                            ...prev.protagonist,
+                            age: e.target.value,
+                            profile: { ...(prev.protagonist.profile ?? {}), age: e.target.value },
+                          },
+                        }))
+                      }
                       placeholder="e.g. 24"
                       className="min-h-10 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-xs text-white placeholder:text-slate-600"
                     />
@@ -1616,10 +2044,35 @@ export function WorldCreationStudio({
                     />
                   </label>
                 </div>
+                {draft.gameMode === 'slice_of_life' && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['she/her', 'he/him', 'they/them', 'she/they', 'he/they'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            protagonist: { ...prev.protagonist, pronouns: p },
+                          }))
+                        }
+                        className={cn(
+                          'rounded-lg border px-2 py-1 text-[10px] font-bold',
+                          draft.protagonist.pronouns.toLowerCase() === p
+                            ? 'border-rose-300/45 bg-rose-300/15 text-rose-100'
+                            : 'border-white/10 bg-black/25 text-slate-400',
+                        )}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </section>
 
-            {/* World-Driven Race & Class Selection */}
+            {/* World-Driven Race & Class Selection (RPG only) */}
+            {draft.gameMode !== 'slice_of_life' && (
             <section className="surface rounded-2xl p-4 space-y-3.5">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-100">
                 <Shield size={14} className="text-amber-200" />Origin &amp; Class
@@ -1714,6 +2167,7 @@ export function WorldCreationStudio({
                 {selectedClass?.description && <p className="text-[11px] text-slate-400">{selectedClass.description}</p>}
               </div>
             </section>
+            )}
 
             {/* Physical Profile, Appearance & Background */}
             <section className="surface rounded-2xl p-4 space-y-3">
@@ -1721,6 +2175,7 @@ export function WorldCreationStudio({
                 <UserRound size={14} className="text-amber-200" />Physical Profile, Background &amp; Voice
               </div>
               <PhysicalProfileFields
+                solMode={draft.gameMode === 'slice_of_life'}
                 profile={{
                   ...draft.protagonist.profile,
                   age: draft.protagonist.profile?.age ?? draft.protagonist.age,
@@ -1767,7 +2222,128 @@ export function WorldCreationStudio({
               </label>
             </section>
 
-            {/* Starting Attributes & Derived Preview */}
+            {/* Optional Stage 7 Explicit Preferences & Sex Personality (hidden unless explicit mode) */}
+            {draft.gameMode === 'slice_of_life' && draft.solConfig?.contentMode === 'explicit' && (() => {
+              const ep = draft.protagonist.explicitProfile ?? {};
+              const updateEp = (patch: Partial<typeof ep>) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  protagonist: {
+                    ...prev.protagonist,
+                    explicitProfile: { ...(prev.protagonist.explicitProfile ?? {}), ...patch },
+                  },
+                }));
+              const toggleTag = (key: 'turnOns' | 'kinkTags' | 'dislikes' | 'sensitiveSpots' | 'sexHabits', tag: string) => {
+                const cur = ep[key] ?? [];
+                updateEp({ [key]: cur.includes(tag) ? cur.filter((x) => x !== tag) : [...cur, tag] });
+              };
+              const addCustomTag = (key: 'turnOns' | 'kinkTags' | 'dislikes' | 'sensitiveSpots' | 'sexHabits', raw: string) => {
+                const cleaned = raw.trim().toLowerCase().replace(/\s+/g, '_');
+                if (!cleaned) return;
+                const cur = ep[key] ?? [];
+                if (!cur.includes(cleaned)) updateEp({ [key]: [...cur, cleaned] });
+              };
+              return (
+                <section className="surface space-y-3 rounded-2xl border-rose-400/25 p-4">
+                  <div className="text-xs font-bold text-rose-200">
+                    Optional Sex Preferences &amp; Personality (18+ Explicit Mode)
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="block">
+                      <span className="mb-1 block text-[9.5px] font-bold uppercase text-slate-400">Tempo</span>
+                      <select
+                        value={ep.preferredTempo ?? 'any'}
+                        onChange={(e) => updateEp({ preferredTempo: e.target.value as PreferredTempo })}
+                        className="min-h-9 w-full rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] text-white"
+                      >
+                        {PREFERRED_TEMPO_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[9.5px] font-bold uppercase text-slate-400">Role</span>
+                      <select
+                        value={ep.sexRole ?? 'switch'}
+                        onChange={(e) => updateEp({ sexRole: e.target.value as SexRoleTag })}
+                        className="min-h-9 w-full rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] text-white"
+                      >
+                        {SEX_ROLE_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[9.5px] font-bold uppercase text-slate-400">Finish Pref</span>
+                      <select
+                        value={ep.finishPref ?? 'any'}
+                        onChange={(e) => updateEp({ finishPref: e.target.value as FinishPref })}
+                        className="min-h-9 w-full rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] text-white"
+                      >
+                        {FINISH_PREF_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <input
+                    value={ep.bedsideVoice ?? ''}
+                    onChange={(e) => updateEp({ bedsideVoice: e.target.value })}
+                    placeholder="Bedside voice (1 short factual line)"
+                    className="min-h-9 w-full rounded-lg border border-white/10 bg-black/30 px-3 text-xs text-white placeholder:text-slate-600"
+                  />
+                  <input
+                    value={ep.anatomy ?? ''}
+                    onChange={(e) => updateEp({ anatomy: e.target.value })}
+                    placeholder="Anatomy / body notes (optional factual line)"
+                    className="min-h-9 w-full rounded-lg border border-white/10 bg-black/30 px-3 text-xs text-white placeholder:text-slate-600"
+                  />
+                  {(
+                    [
+                      ['turnOns', 'Turn-Ons', TURN_ON_PRESETS],
+                      ['kinkTags', 'Kink Tags', KINK_TAG_PRESETS],
+                      ['dislikes', 'Dislikes', DISLIKE_PRESETS],
+                      ['sensitiveSpots', 'Sensitive Spots', SENSITIVE_SPOT_PRESETS],
+                      ['sexHabits', 'Sex Habits', SEX_HABIT_PRESETS],
+                    ] as const
+                  ).map(([key, label, presets]) => (
+                    <div key={key} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[9.5px] font-bold uppercase text-slate-400">{label}</span>
+                        <input
+                          placeholder="+ custom tag (Enter)"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addCustomTag(key, e.currentTarget.value);
+                              e.currentTarget.value = '';
+                            }
+                          }}
+                          className="h-6 w-32 rounded border border-white/10 bg-black/30 px-1.5 text-[10px] text-white"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {Array.from(new Set([...presets, ...(ep[key] ?? [])])).map((tag) => {
+                          const active = (ep[key] ?? []).includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleTag(key, tag)}
+                              className={cn(
+                                'rounded-full border px-2 py-0.5 text-[9.5px] font-bold',
+                                active
+                                  ? 'border-rose-300/60 bg-rose-400/20 text-rose-100'
+                                  : 'border-white/10 bg-black/25 text-slate-400',
+                              )}
+                            >
+                              {tag.replace('_', ' ')}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              );
+            })()}
+
+            {/* Starting Attributes & Derived Preview (RPG only) */}
+            {draft.gameMode !== 'slice_of_life' && (
             <section className="surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -1877,6 +2453,7 @@ export function WorldCreationStudio({
                 </div>
               </div>
             </section>
+            )}
           </div>
         )}
       </main>
@@ -1934,7 +2511,7 @@ export function WorldCreationStudio({
           zIndex={50}
         >
           <div className="space-y-3.5">
-            {aiSheetMode === 'autocomplete' && (
+            {aiSheetMode === 'autocomplete' && draft.gameMode !== 'slice_of_life' && (
               <div>
                 <span className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Focus Section</span>
                 <div className="flex flex-wrap gap-1.5">
@@ -1971,9 +2548,13 @@ export function WorldCreationStudio({
               value={aiInputText}
               onChange={(e) => setAiInputText(e.target.value)}
               placeholder={
-                aiSheetMode === 'organize'
-                  ? 'Paste your raw worldbuilding notes, bullet lists, faction ideas, races, NPCs, or setting lore here…'
-                  : 'e.g. Rain-soaked solarpunk archipelago where airship couriers smuggle memories between floating guilds…'
+                draft.gameMode === 'slice_of_life'
+                  ? aiSheetMode === 'organize'
+                    ? 'Paste your neighborhood notes, venues, adult residents (18+), birthdays, gift tags, and vibe…'
+                    : 'e.g. Quiet rain-lit hill town with a late-night bakery, jazz bar, and 4 adult roommates…'
+                  : aiSheetMode === 'organize'
+                    ? 'Paste your raw worldbuilding notes, bullet lists, faction ideas, races, NPCs, or setting lore here…'
+                    : 'e.g. Rain-soaked solarpunk archipelago where airship couriers smuggle memories between floating guilds…'
               }
               className="w-full rounded-2xl border border-white/10 bg-black/30 p-3.5 text-xs leading-5 text-slate-100 placeholder:text-slate-500 focus:border-indigo-300/40 focus:outline-none"
             />

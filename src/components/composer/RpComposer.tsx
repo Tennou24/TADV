@@ -28,6 +28,9 @@ interface RpComposerProps {
   profileLabel: string;
   onOpenNarratorSettings: () => void;
   onSend: (text: string, targetId: string) => void;
+  onRegenerate?: () => void;
+  onContinue?: () => void;
+  canRegenerate?: boolean;
   children?: ReactNode;
   contextAvailable?: boolean;
 }
@@ -41,6 +44,9 @@ export function RpComposer({
   profileLabel,
   onOpenNarratorSettings,
   onSend,
+  onRegenerate,
+  onContinue,
+  canRegenerate = false,
   children,
   contextAvailable = false,
 }: RpComposerProps) {
@@ -98,21 +104,45 @@ export function RpComposer({
           </button>
         )}
 
-        {contextAvailable && (
-          <button
-            type="button"
-            onClick={() => setActionsOpen((open) => !open)}
-            aria-expanded={actionsOpen}
-            className={cn(
-              'pressable flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold',
-              actionsOpen ? 'bg-amber-200/[0.1] text-amber-200' : 'text-slate-400 hover:bg-white/[0.04]',
-            )}
-          >
-            <ListPlus size={12} />
-            Actions
-            <ChevronUp size={11} className={cn('transition-transform', !actionsOpen && 'rotate-180')} />
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {llmReady && canRegenerate && onRegenerate && (
+            <button
+              type="button"
+              disabled={llmBusy}
+              onClick={onRegenerate}
+              className="pressable h-6 rounded-full px-2 text-[10px] font-bold text-slate-400 hover:bg-white/[0.04] disabled:opacity-40"
+              title="Regenerate last reply"
+            >
+              Retry
+            </button>
+          )}
+          {llmReady && canRegenerate && onContinue && (
+            <button
+              type="button"
+              disabled={llmBusy}
+              onClick={onContinue}
+              className="pressable h-6 rounded-full px-2 text-[10px] font-bold text-slate-400 hover:bg-white/[0.04] disabled:opacity-40"
+              title="Continue narration"
+            >
+              Continue
+            </button>
+          )}
+          {contextAvailable && (
+            <button
+              type="button"
+              onClick={() => setActionsOpen((open) => !open)}
+              aria-expanded={actionsOpen}
+              className={cn(
+                'pressable flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold',
+                actionsOpen ? 'bg-amber-200/[0.1] text-amber-200' : 'text-slate-400 hover:bg-white/[0.04]',
+              )}
+            >
+              <ListPlus size={12} />
+              Actions
+              <ChevronUp size={11} className={cn('transition-transform', !actionsOpen && 'rotate-180')} />
+            </button>
+          )}
+        </div>
       </div>
 
       {actionsOpen && children}

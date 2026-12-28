@@ -22,6 +22,8 @@ import {
   buildProtagonistAssistPrompt,
   buildRecruitedCompanionEntity,
   buildSkillTreeGenPrompt,
+  buildSolProtagonistAssistPrompt,
+  buildSolWorldBuilderPrompt,
   buildWorldAutocompletePrompt,
   buildWorldExpansionPrompt,
   callLlmChatCompletion,
@@ -39,6 +41,7 @@ import {
   GameAction,
   importCampaignFromZipBytes,
   matchRelevantCodex,
+  mergeSolWorldPatchIntoDraft,
   mergeWorldPatchIntoDraft,
   migrateGameState,
   parseArcHookJson,
@@ -47,6 +50,8 @@ import {
   parseExpandedNodeJson,
   parseLocalContractsJson,
   parseProtagonistAssistJson,
+  parseSolProtagonistAssistJson,
+  parseSolWorldBuilderJson,
   parseWorldBuilderJson,
   recalculateEntityDerived,
   repairAndValidateTurnEnvelope,
@@ -652,6 +657,7 @@ export function useGameStore() {
                 type: 'APPLY_LLM_TURN',
                 envelope: { ...pVal.envelope, segments: [] },
                 usage: parserRes.usage,
+                npcSheetSchema: settings.npcSheetSchema,
               });
             }
           }
@@ -851,6 +857,7 @@ export function useGameStore() {
               usage: res.usage,
               usagePill: formatUsagePill(res.usage),
               inspectorId: doneInspector.id,
+              npcSheetSchema: settings.npcSheetSchema,
             });
             dispatch({ type: 'SET_PENDING_LLM_ROLL', request: pending });
             return true;
@@ -863,6 +870,7 @@ export function useGameStore() {
           usage: res.usage,
           usagePill: formatUsagePill(res.usage),
           inspectorId: doneInspector.id,
+          npcSheetSchema: settings.npcSheetSchema,
         });
 
         // Non-destructive auto-compact review draft when context crosses threshold outside combat.
@@ -889,6 +897,17 @@ export function useGameStore() {
           }
         }
         return true;
+      } catch (err) {
+        // Transactional rollback: revert cleanly to preSendState with zero state diff on failure.
+        dispatch({ type: 'IMPORT_CAMPAIGN_STATE', imported: preSendState });
+        setLlmFailure({
+          id: `fail_tx_${Date.now()}`,
+          userMessage: cleaned,
+          targetId,
+          rawOutput: '',
+          errorMessage: err instanceof Error ? err.message : 'Turn rolled back cleanly due to unexpected error.',
+        });
+        return false;
       } finally {
         sendTurnInFlightRef.current = false;
         if (!isStale()) setLlmBusy(false);
@@ -988,8 +1007,15 @@ export function useGameStore() {
           error: 'No AI profile configured yet. Open Settings → Narrator to add your API key & model first.',
         };
       }
-      const prompt =
-        params.mode === 'organize'
+      const isSol = params.draft.gameMode === 'slice_of_life';
+      const explicitMode = isSol && params.draft.solConfig?.contentMode === 'explicit';
+      const prompt = isSol
+        ? buildSolWorldBuilderPrompt(params.inputText, {
+            explicitMode,
+            mode: params.mode,
+            existingDraft: params.draft,
+          })
+        : params.mode === 'organize'
           ? buildLoreOrganizerPrompt(params.inputText, params.draft)
           : buildWorldAutocompletePrompt(params.inputText, params.draft, params.focus ?? 'all');
 
@@ -1017,6 +1043,17 @@ export function useGameStore() {
           ...prev,
           allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
         }));
+        if (isSol) {
+          const parsedSol = parseSolWorldBuilderJson(res.rawText, { finishReason: res.finishReason, explicitMode });
+          if (!parsedSol.ok) return { ok: false, error: parsedSol.error };
+          const mergedSol = mergeSolWorldPatchIntoDraft(
+            params.draft,
+            parsedSol.patch,
+            params.mode === 'organize' ? 'overwrite_present' : 'fill_empty',
+            explicitMode,
+          );
+          return { ok: true, draft: mergedSol.draft, summary: mergedSol.summary };
+        }
         const parsed = parseWorldBuilderJson(res.rawText, { finishReason: res.finishReason });
         if (!parsed.ok) return { ok: false, error: parsed.error };
         const merged = mergeWorldPatchIntoDraft(
@@ -1045,7 +1082,11 @@ export function useGameStore() {
           error: 'No AI profile configured yet. Open Settings → Narrator to connect an endpoint first.',
         };
       }
-      const prompt = buildProtagonistAssistPrompt(draft, hint);
+      const isSol = draft.gameMode === 'slice_of_life';
+      const explicitMode = isSol && draft.solConfig?.contentMode === 'explicit';
+      const prompt = isSol
+        ? buildSolProtagonistAssistPrompt(draft, hint)
+        : buildProtagonistAssistPrompt(draft, hint);
       setLlmBusy(true);
       try {
         const res = await callLlmChatCompletion({
@@ -1068,7 +1109,9 @@ export function useGameStore() {
           ...prev,
           allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
         }));
-        const parsed = parseProtagonistAssistJson(res.rawText, { finishReason: res.finishReason });
+        const parsed = isSol
+          ? parseSolProtagonistAssistJson(res.rawText, { finishReason: res.finishReason, explicitMode })
+          : parseProtagonistAssistJson(res.rawText, { finishReason: res.finishReason });
         if (!parsed.ok) return { ok: false, error: parsed.error };
         return { ok: true, patch: parsed.data };
       } finally {
@@ -1440,12 +1483,17 @@ export function useGameStore() {
             concept: params.concept,
             schema,
           });
+          const editableNpcBlock = (llmSettingsRef.current.promptBlocksByTask.npc_sheet_gen ?? [])
+            .find((b) => b.enabled && b.role === 'system')?.content?.trim();
           const res = await callLlmChatCompletion({
             profile,
             task: 'npc_sheet_gen',
             campaignId: reqCampaignId,
             messages: [
-              { role: 'system', content: 'Generate one RPG companion sheet in strict JSON only.' },
+              {
+                role: 'system',
+                content: editableNpcBlock || 'Generate one RPG companion sheet in strict JSON only.',
+              },
               { role: 'user', content: prompt },
             ],
             blockBreakdown: [],
@@ -2047,6 +2095,83 @@ export function useGameStore() {
     [dispatch],
   );
 
+  const regenerateLastTurn = useCallback(() => {
+    const cur = stateRef.current;
+    const player = cur.partyIds.map((id) => cur.entities[id]).find((e) => e?.isPlayer);
+    const lastPlayer = [...cur.feed].reverse().find((f) => f.speaker?.id === player?.id);
+    if (!lastPlayer || !cur.previousState) return;
+    dispatch({ type: 'UNDO_LAST' });
+    void sendLlmTurn(lastPlayer.text, 'all', { skipPlayerEcho: true });
+  }, [dispatch, sendLlmTurn]);
+
+  const continueLastTurn = useCallback(() => {
+    void sendLlmTurn('Continue the current scene seamlessly from the last beat.', 'all', {
+      skipPlayerEcho: true,
+    });
+  }, [sendLlmTurn]);
+
+  const sendPhoneAiReply = useCallback(
+    async (entityId: string, text: string): Promise<void> => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const cur = stateRef.current;
+      const npc = cur.entities[entityId];
+      if (!npc || cur.gameMode !== 'slice_of_life' || !cur.lifeSim) return;
+
+      const profile = resolveProfileForTask(llmSettingsRef.current, 'main_rp');
+      if (!isProfileConfigured(profile)) {
+        dispatch({
+          type: 'SOL_APPEND_PHONE_AI_REPLY',
+          entityId,
+          playerText: cleaned,
+          npcReply: `Got your text — talk more soon! (Connect an AI Narrator for live replies.)`,
+        });
+        return;
+      }
+
+      const thread = cur.lifeSim.phone?.threads[entityId];
+      const recentMsgs = (thread?.messages ?? []).slice(-8).map((m) => `${m.sender === 'player' ? 'Player' : npc.name}: ${m.text}`).join('\n');
+      setLlmBusy(true);
+      try {
+        // Isolated request: never reads or mutates StoryFeed prompt-cache prefix!
+        const res = await callLlmChatCompletion({
+          profile,
+          task: 'main_rp',
+          campaignId: `${cur.campaignId}_phone_${entityId}`,
+          strictIsolated: true,
+          messages: [
+            {
+              role: 'system',
+              content: `Reply as ${npc.name} (${npc.pronouns ?? 'they/them'}, age ${npc.lifeProfile?.age ?? 24}) sending ONE short casual text message (1–2 sentences plain text, no JSON, no stage directions). Voice: ${npc.voice ?? npc.blurb}.`,
+            },
+            {
+              role: 'user',
+              content: `${recentMsgs ? `Recent chat:\n${recentMsgs}\n\n` : ''}Player text: ${cleaned}`,
+            },
+          ],
+          blockBreakdown: [],
+          prefixDiffs: [],
+          totalEstTokens: 160,
+          hasExplicitCacheBreakpoints: false,
+          minMaxTokens: 120,
+        });
+        recordInspector(res.inspector);
+        const replyText = res.ok && res.rawText.trim()
+          ? res.rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 280)
+          : 'Saw this — let’s catch up in person soon!';
+        dispatch({
+          type: 'SOL_APPEND_PHONE_AI_REPLY',
+          entityId,
+          playerText: cleaned,
+          npcReply: replyText,
+        });
+      } finally {
+        setLlmBusy(false);
+      }
+    },
+    [dispatch, recordInspector],
+  );
+
   const narrateBattleAftermath = useCallback(() => {
     const report = stateRef.current.lastBattleReport;
     if (!report) return;
@@ -2098,6 +2223,9 @@ export function useGameStore() {
     setLlmFailure,
     sendLlmTurn,
     retryFailedLlmTurn,
+    regenerateLastTurn,
+    continueLastTurn,
+    sendPhoneAiReply,
     applyRawEditedLlmTurn,
     testLlmProfile,
     runWorldBuilderAi,

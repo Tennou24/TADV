@@ -112,6 +112,8 @@ interface StoryFeedProps {
   onInspectSpeaker: (speakerId: string) => void;
   onSaveToCodex: (entry: FeedEntry) => void;
   onInspectRequest: (inspectorId: string) => void;
+  onEditEntry?: (entryId: string, text: string) => void;
+  onSwipeEntry?: (entryId: string, direction: 'prev' | 'next') => void;
 }
 
 export function StoryFeed({
@@ -130,6 +132,8 @@ export function StoryFeed({
   onInspectSpeaker,
   onSaveToCodex,
   onInspectRequest,
+  onEditEntry,
+  onSwipeEntry,
 }: StoryFeedProps) {
   const scrollRef = useRef<HTMLElement>(null);
   const nearBottomRef = useRef(true);
@@ -191,6 +195,8 @@ export function StoryFeed({
               onInspectSpeaker={onInspectSpeaker}
               onSaveToCodex={onSaveToCodex}
               onInspectRequest={onInspectRequest}
+              onEditEntry={onEditEntry}
+              onSwipeEntry={onSwipeEntry}
             />
           ))}
         </div>

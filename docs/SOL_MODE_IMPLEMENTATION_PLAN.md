@@ -90,9 +90,20 @@
   3. **Deterministic Hepburn normalizer:** Normalize long vowels (`ou/oo/ō` per `longVowelStyle`), trim whitespace, fix leading capitalization, convert Japanese punctuation (`、。！？「」`) to ASCII.
   4. **Graceful fallback:** If `romaji` is absent or empty, render `text` cleanly as English. (Note: converting kanji → romaji deterministically in code requires a reading dictionary and is out of scope; the LLM emits `romaji` directly. Expect ~40–60% more speech tokens per turn when `romaji_en` is active.)
 
-### Open Visual Tweaks (To Confirm Before Implementing Stage 1)
-- **`theme-lamp` (Lamp-lit Desk) default behavior:** `Auto at Night` (switches cream → warm dark paper only on `Night` slot) vs `Always cream` vs `Manual light/dark toggle`.
-- **Handwritten accent webfont:** Pick an Android-safe bundled font (e.g., Patrick Hand / Caveat / Kalam via `@fontsource`) or keep serif + sans only.
+### Locked Visual Defaults
+- **`theme-lamp` (Lamp-lit Desk) default behavior:** **`Auto at Night` (linked to in-game time)** — switches `theme-cream` → `theme-lamp` automatically on the in-game `Night` slot, with a manual `Auto / Cream / Lamp` override toggle.
+- **Handwritten accent webfont:** Bundle an Android-safe handwritten accent font via `@fontsource` (e.g., Patrick Hand or Caveat) strictly for short display accents (headers, polaroid captions, date stamps), keeping `Source Serif 4` + `Manrope` for body prose and controls.
+
+### Cast Reuse & Hybrid NPC Strategy (Locked)
+- **Reuse existing foundation:** SoL cast members live in `state.entities` (never trapped in `ambientNpcs`), reusing `CharacterAppearance` (`bwh` decoupled from female-only regex → opt-in only), `portraitId` / `portraitOverrides` (`db.assets` + NovelAI), `llmSettings.npcSheetSchema` + `DynamicEntityFields`, `worldBuilder.ts` (`ANTI_PROSE_RULE`), and the BP2 / volatile prompt-cache split — while skipping RPG combat starter templates (`weapon`/`armor`/`skillIds`/`gambits`/`skillTree`/`HP`/`MP`) and RPG panels (`CharacterPanel`/`PartyPanel`).
+- **Preset core cast (Stages 1–2):** 4–6 authored NPCs on Day 1 with full schedules, Birthdays, Phone pings, Gift Matrices, and hand-authored Heart Events. They start **`Unmet`** (or `Already Known` for roommate/sharehouse starts) and pin to the `Bonds` corkboard on first meet.
+- **Dynamic expansion (Stage 6 — `+ Add to Bonds` & `+ New Contact`):**
+  - **`+ Add to Bonds` (promote `spawn_npc` ambient extras):** `Add with AI` (wires `npc_sheet_gen` to its editable Prompt Block + `npcSheetSchema`, fixing the hardcoded prompt and `schema: []` gap in `llmValidator.ts`) or `Quick Add (Offline)`. Shows editable `age` (required **`>= 18`** hard floor), `pronouns`, and `homeNodeId` before confirming.
+  - **Atomic move, keep the exact same `id`:** Promotes `amb_dyn_X` straight into `state.entities['amb_dyn_X']` so `portraitOverrides[id]`, chat speaker tags, and `memoryNotes` stay linked automatically; converts existing `affinity` softly into starting `bond` (capped below Tier 3); removes them from `node.ambientNpcs` and clears `ambientNpcState[id]` so they never duplicate.
+  - **Deterministic SoL fill:** Anchors a 4-slot schedule around `homeNodeId` (+ 1–2 nearby venues on evenings/weekends), assigns a seeded Birthday, picks 1 loved / 1–2 liked / 1 disliked gift tag from the world's **existing** item tags, and fills neutral fallback `voice`/`never`/`samples` if offline.
+  - **Full parity minus hand-authored Heart Events:** Promoted NPCs use shared Bond/Gift/`Advise`/Dates/`ScenePulse`/`✨ Synergy`/generic Phone pings/Stage 7 Command Deck + kink discovery. At Tier 2/3/4/5 `READY!` gates they run a **generic milestone card** (optional AI narration when online) so they reach Tier 5 cleanly.
+  - **`+ New Contact` in `Bonds`:** 1-line trope → AI or offline draft placed onto a venue schedule.
+  - **`Archive / Hide from Bonds`:** Reversible toggle pausing a promoted NPC's schedule and Phone pings without wiping history.
 
 ---
 
@@ -234,13 +245,13 @@ export interface PhoneThread {
 - **Checklist:**
   - [ ] `src/types/lifeSim.ts` defines `TimeSlot`, `Season`, `Weather`, `ConditionTier`, `StructuredPronouns`, `LifeProfile`, `RelationshipState`, `LifeSimState`, and `PhoneState` types (only `lifeSim` clock/stats/resources initialized in Stage 1).
   - [ ] `lifeClock.ts`: 4-slot progression (`Morning 08:00 → Afternoon 13:00 → Evening 18:00 → Night 21:30 → Sleep`), weekday (`Mon–Sun`), configurable 14/28-day season, deterministic weather (`rngSeed + day`), Condition tiers (`Slump → Normal → Good → Peak`), late-night fatigue (`80/100` Energy next morning if strenuous at Night), `06:00` rollover sync with `clock.ts`.
-  - [ ] `lifeProfile.ts`: structured pronoun presets (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`, custom) + `{sub}/{obj}/{pos}/{ref}/{is_are}` formatter; numeric `age` field on `LifeProfile` (enabling `age >= 18` invariant checks when explicit mode is used in Stage 7); pairing compatibility helper (`everyone_open` vs `custom_orientations` + `platonic_only` + `monogamous`/`polyamorous`).
+  - [ ] `lifeProfile.ts`: structured pronoun presets (`she/her`, `he/him`, `they/them`, `she/they`, `he/they`, custom) + `{sub}/{obj}/{pos}/{ref}/{is_are}` formatter; required numeric `age` field on `LifeProfile` with hard **`age >= 18` floor** enforced for every player and NPC across all SoL worlds (rejects `< 18`, missing, or non-numeric/ambiguous ages); pairing compatibility helper (`everyone_open` vs `custom_orientations` + `platonic_only` + `monogamous`/`polyamorous`).
   - [ ] *Harborlight Town* starter template with 4 diverse adult NPCs (varied genders/pronouns/personalities) and 5 Life Stats (`Charm`, `Wit`, `Craft`, `Fitness`, `Empathy`).
   - [ ] SoL UI shell uses Cozy Planner styling (scoped cream paper / optional Night lamp-lit desk tokens, desk-calendar header, 4-slot stamps, taped polaroid scene card) and hides `HP`/`MP`, `BattleStage`, `Hunt`/`Forage`/`Chest`, `Skill Tree`, weapon/armor slots, and RPG attributes.
-  - [ ] `lifeSim` config saves `speechLanguage` (`'english' | 'romaji_en'`), `longVowelStyle` (`'macron' | 'ou' | 'oh'`), `bondPace` (`'story' | 'balanced' | 'slow_burn'`, default `'balanced'`), and `contentMode` (`'standard' | 'explicit'`, default `'standard'`; explicit runtime/audit features land in Stage 7).
+  - [ ] `lifeSim` config saves `speechLanguage` (`'english' | 'romaji_en'`), `longVowelStyle` (`'macron' | 'ou' | 'oh'`), `bondPace` (`'story' | 'balanced' | 'slow_burn'`, default `'balanced'`), and `contentMode` (`'standard' | 'explicit'`, default `'standard'`; Stage 7 explicit features land in Stage 7).
   - [ ] Free movement between town locations consumes 0 slots & 0 Energy.
 - **Explicitly OUT OF SCOPE for Stage 1:** Bond progression/Confession Gate UI, Gift Matrix, `Advise`, Phone modal/pings, Jobs/Rent execution, Stamp Card, Dates, Minigames, Memory Album, Event Flowchart, SoL LLM prompt/ops changes, *Aoi Hill Sharehouse* template.
-- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (including new `solStage1.test.ts` checking 4-slot rollover, 14/28-day season wrap, weather determinism, pronoun formatter, pairing compatibility matrix, free travel, and unchanged RPG/narrative tests); `npm.cmd run build`. **STOP after Stage 1.**
+- **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (including new `solStage1.test.ts` checking 4-slot rollover, 14/28-day season wrap, weather determinism, pronoun formatter, `age >= 18` floor validation, pairing compatibility matrix, free travel, and unchanged RPG/narrative tests); `npm.cmd run build`. **STOP after Stage 1.**
 
 ---
 
@@ -256,7 +267,7 @@ export interface PhoneThread {
   - Edit minimally: `src/components/layout/PartyStrip.tsx` (or SoL Town Strip), `src/components/composer/ContextActions.tsx` (`Give Gift`, `Advise`), `src/components/panels/InventoryPanel.tsx` (SoL giftable/snack tags & restore use), `src/components/panels/WorldPanel.tsx` (live NPC presence + `✨ Synergy` pins per venue), `src/components/panels/DrawerSheet.tsx`, `src/App.tsx`
   - Create test: `src/__tests__/solStage2.test.ts`
 - **Checklist:**
-  - [ ] Single unified Bond track (`0–1000`, Tiers `0–5`: `0 / 100 / 250 / 450 / 700 / 950`) with `READY!` milestone gate (overflow banked up to next threshold − 1), max 1 tier-up/NPC/in-game day, **≥1 hangout/date required before Tier 3** (stub hangout counter tracked for Stage 5A dates), **zero idle decay**, and `bondPace` multiplier (`×1.5 / ×1.0 / ×0.6`). Confession & QPP unlock strictly at `Tier 3+` (respecting `everyone_open` / `custom_orientations` / `platonic_only`).
+  - [ ] Single unified Bond track (`0–1000`, Tiers `0–5`: `0 / 100 / 250 / 450 / 700 / 950`) with `READY!` milestone gate (overflow banked up to next threshold − 1), max 1 tier-up/NPC/in-game day, **≥1 hangout/date required before Tier 3** (stub hangout counter tracked for Stage 5A dates), **zero idle decay**, and `bondPace` multiplier (`×1.5 / ×1.0 / ×0.6`). Confession & QPP unlock strictly at `Tier 3+` (respecting `everyone_open` / `custom_orientations` / `platonic_only`). Preset cast starts `Unmet` (or `Already Known` for sharehouse starts) and pins to `Bonds` on first meet.
   - [ ] Platonic path never penalizes ignoring Confession; Mono mode triggers Tension on 2nd romantic confession, Poly mode allows multiple partners cleanly.
   - [ ] Weekday/weekend 4-slot schedules move NPCs across *Harborlight Town*; `Town` map and strip reflect current slot live + show `✨ Synergy` badge for Tier 2+ friends.
   - [ ] 5-tier Gift Matrix (`Loved +80`, `Liked +45`, `Neutral +20`, `Disliked -20`, `Hated -40`, `Birthday ×3`, daily 1-gift cap) with **same-gift fatigue (`100% → 50% → 25%`)** auto-logs discovered tags on the sheet.
@@ -368,6 +379,7 @@ export interface PhoneThread {
   - Edit: `src/components/life/PhoneModal.tsx`, `src/store/useGameStore.ts` (optional isolated free-text AI reply inside Phone thread — never polluting `StoryFeed` prefix!)
   - Edit: `src/data/solTemplates.ts` (add Template #2: **Aoi Hill Sharehouse** — campus/roommates, 4 diverse adult characters, schedules, jobs, errands, events, phone pings)
   - Edit: `src/engine/worldBuilder.ts` (SoL mode JSON schema for generating neighborhoods, jobs, schedules, and inclusive casts with `age >= 18`)
+  - Edit: `src/engine/livingWorld.ts`, `src/store/useGameStore.ts`, `src/engine/llmValidator.ts`, `src/components/life/BondsPanel.tsx` (Hybrid dynamic cast: `+ Add to Bonds` ambient promotion keeping exact `id` + removing from `ambientNpcs` + `age >= 18` gate + deterministic schedule/birthday/gift-tag fill + generic Phone pings & Tier 2–5 milestone cards; `+ New Contact` creator; reversible `Archive / Hide from Bonds`; wire `npc_sheet_gen` to editable Prompt Block and pass live `npcSheetSchema` instead of `schema: []` in runtime `recruit_companion`)
   - Create test: `src/__tests__/solStage6.test.ts`
 - **Checklist:**
   - [ ] Static cache prefixes (`blk_static_rules`, `blk_cast_xml`) remain byte-identical across SoL turns; volatile life state stays exclusively in `blk_volatile_tail`.
@@ -375,29 +387,69 @@ export interface PhoneThread {
   - [ ] Transactional turn wrapper commits only on success and rolls back cleanly with zero state diff; `Regenerate / Swipe`, `Edit`, and `Continue` work in both RPG and SoL without corrupting cache prefixes.
   - [ ] Every new SoL op is clamped deterministically, blocked in `'rpg'` mode, and preserves existing `narrativeIntegration.test.ts` behavior.
   - [ ] Free-text Phone AI reply runs in isolation without breaking main-RP prompt cache.
+  - [ ] Hybrid cast promotion (`+ Add to Bonds`) preserves exact `id`/`portraitOverrides`/`memoryNotes`, prevents duplicates in `ambientNpcs`, enforces `age >= 18`, caps converted bond below Tier 3, fills schedule/birthday/existing-tag gifts deterministically, supports generic Tier 2–5 milestones & `Archive`, and fixes `npc_sheet_gen` Prompt Block + `schema: []` gaps.
   - [ ] *Aoi Hill Sharehouse* passes all template integrity checks (unique IDs, valid schedules, valid gift tags, inclusive pronoun formatting, adult ages).
 - **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test` (full suite green including prompt-cache prefix hash checks, transactional rollback tests, RPG isolation, and `narrativeIntegration.test.ts`); `npm.cmd run build`. **STOP after Stage 6 (ready for `v0.4.0` Cozy Life Sim APK review before Stage 7).**
 
 ---
 
-### Stage 7 — Opt-In Explicit Mode Layer (Runtime-Only, Deterministic Gate & Audit)
-**Goal:** Add the opt-in adult romance / intimacy layer strictly gated to `slice_of_life` worlds where `contentMode === 'explicit'` and `age >= 18` holds for every character. Explicit prose is generated strictly at runtime by the user's LLM and is **never** committed to the repo, templates, tests, or docs. Zero effect on `'rpg'` or `'standard'` SoL worlds.
+### Stage 7 — Opt-In Explicit Mode Layer (Runtime-Only, Deterministic Gate & Command Deck)
+**Goal:** Add the opt-in explicit sex / ERP layer strictly gated to `slice_of_life` worlds where `contentMode === 'explicit'` and hard floor `age >= 18` holds for every player and NPC (enforced across all SoL worlds since Stage 1). Explicit prose is generated strictly at runtime by the user's LLM and is **never** committed to the repo, templates, tests, or docs. Zero effect on `'rpg'` or `'standard'` SoL worlds. No runtime classifier / `outputAudit.ts` — keeps turns fast with zero extra LLM calls and zero false-positive rollbacks; Stage 6's `Undo / Retry / Edit / Swipe` handles bad outputs.
 
 - **Allowed files (create/edit):**
   - Create: `src/engine/intimacyGate.ts` (pure derived `canBeIntimate(npc, state)` computed from **pre-turn snapshot** — never stored, never op-writable; blocks `sys_*` reserved flag namespace; checks `contentMode === 'explicit'`, `age >= 18`, pairing compat, `bondTier >= 3`, `status !== 'tense'`, `status !== 'platonic'`, and `monogamyClear`)
-  - Create: `src/engine/outputAudit.ts` (pre-persist audit: required `heat` `0–3` envelope tag + narrow lexicon tripwire scanning **both** narration and English `speech.text` + isolated prose-only classifier hook with zero player text + atomic rollback via Stage 6 transactional wrapper → 1 corrective regenerate note in `blk_volatile_tail` → deterministic in-character deflection fallback)
+  - Create: `src/engine/explicitCommands.ts` (deterministic reactive command deck builder, phase/state/target/preference filter, split-arousal & stamina math, `Round 2` reset, `lastActs[]` diminishing returns `1.0 → 0.6 → 0.3`, and kink/turn-on discovery triggers)
+  - Create: `src/components/life/ExplicitCommandTray.tsx` (compact 2–3 row inline command tray above the composer: **1-tap immediate send**, `Gentle / Steady / Rough` tempo toggle, optional `+ Add note` toggle, `Position` preset strip, multi-partner `All | <Name>` target pill, `★` liked / dimmed disliked markers)
   - Edit minimally: `src/data/sceneProfiles.ts` (add dedicated literal `SceneProfile` for Stage 7 wired into `scenePulse.ts` — unambiguous terminology for small local models like Gemma/Qwen, never reusing softened date euphemisms)
-  - Edit minimally: `src/types/lifeSim.ts` (`activeScene { partnerIds[], venue, stage, beatCount, pacing }` supporting multi-partner/poly runs, `scene_state` continuity scratchpad surviving compaction, `lastTags[]` anti-repetition list)
-  - Edit minimally: `src/engine/promptBuilder.ts`, `src/engine/llmValidator.ts`, `src/engine/worldBuilder.ts` (BP1 static agency/anti-meta rules for explicit mode; BP2 static character preference tags as flavor never gate; volatile `<intimacy_lock>` tag + XML-escaped isolated player block; op gate dropping `begin_scene` / `escalate_intimacy` when locked and triggering audit; `age >= 18` validation on world/character creation when `contentMode === 'explicit'`)
-  - Edit minimally: `src/components/composer/RpComposer.tsx`, `src/components/life/ScenePulseStrip.tsx` (optional beat length `Short / Standard / Long`, pacing `Slow burn / Natural / Direct`, +1 rung/turn pacing guard, optional player-initiated skip, optional darker candle/ember ambience strip — no extra nav tab or separate app)
+  - Edit minimally: `src/types/lifeSim.ts` (split arousal & scene state in `activeScene`: `{ partnerIds[], venue, phase, beatCount, pacing, tempo, position, clothing: Record<string, 'dressed' | 'undone' | 'undressed'>, playerArousal, partnerArousal: Record<string, number>, orgasmCount: { player: number; partners: Record<string, number> }, lastActs[], scene_state, lastTags[] }` + optional stored preference & sex-personality fields on `LifeProfile` (injected only in `blk_volatile_tail` while `activeScene` is open, never in BP2): `preferredTempo?: 'gentle' | 'steady' | 'rough' | 'any'`, `turnOns?: string[]`, `kinkTags?: string[]`, `dislikes?: string[]`, `sensitiveSpots?: string[]`, `anatomy?: string`, `sexRole?: 'switch' | 'dominant' | 'submissive' | 'service' | 'bratty' | 'shy' | 'playful' | 'intense'`, `bedsideVoice?: string`, `sexHabits?: string[]`, `finishPref?: 'any' | 'inside' | 'pull_out' | 'oral' | 'chest'`, and discovered preference / Contrast Reveal logs on `RelationshipState`)
+  - Edit minimally: `src/engine/promptBuilder.ts`, `src/engine/llmValidator.ts`, `src/engine/worldBuilder.ts` (BP1 static agency/anti-meta rules for explicit mode; short volatile `SEX VOICE LOCK` / `<sex_persona>` block in `blk_volatile_tail` emitted **only while `activeScene` is open** — never in BP2, zero daytime tokens, maximum recency attention; volatile `<intimacy_lock>` tag + literal `MUST` / `DO NOT` command/state lines + XML-escaped isolated player block; deterministic op-gate dropping `begin_scene` / `escalate_intimacy` when locked and rejecting `sys_*` flags; `heat` `0–3` validation with non-blocking warning if a locked turn emits `heat >= 2`; optional `preferredTempo` / `turnOns` / `kinkTags` / `dislikes` / `sensitiveSpots` / `anatomy` / `sexRole` / `bedsideVoice` / `sexHabits` / `finishPref` pickers + custom tag input in World Builder & `+ Add to Bonds` AI fill when `contentMode === 'explicit'`, plus `age >= 18` hard floor across all SoL character generation)
+  - Edit minimally: `src/components/life/BondsPanel.tsx` (new **Preferences / Kinks** discovery notebook & **Sex Personality** card on expanded character sheet mirroring Gift Notebook — strictly hidden unless `contentMode === 'explicit'` and `bondTier >= 3`; `sexRole` / `bedsideVoice` / `sexHabits` / `finishPref` stay hidden until first explicit scene ("Contrast Reveal") and stay editable afterward)
+  - Edit minimally: `src/components/composer/RpComposer.tsx`, `src/components/life/ScenePulseStrip.tsx` (split `Your Arousal` + per-partner `Arousal` bars alongside `Sync` / `Heat` / `Stamina`, optional beat length `Short / Standard / Long`, pacing `Slow burn / Natural / Direct`, +1 rung/turn pacing guard, optional player-initiated skip, optional darker candle/ember ambience strip — no extra nav tab or separate app)
   - Create test: `src/__tests__/solStage7.test.ts` (uses abstract/non-explicit placeholder fixtures only)
+
+#### Locked Stage 7 Mechanics — Command-Driven `ScenePulse` & Kink Discovery
+- **Core loop (text-first, no arcade/timing minigame):** Inline **reactive command deck** above the composer backed by `ScenePulse` (same role as the RPG Battle Stage action chips, never a popup rhythm/ring game). Tapping an act **sends immediately (1-tap)** with a toggleable `Gentle / Steady / Rough` tempo pill and an optional `+ Add note` toggle; freeform RP + Intent pill routes through the exact same deterministic reducer.
+- **Split arousal & shared bars (`activeScene`):**
+  - **Split:** `playerArousal` (`0–100`), `partnerArousal[entityId]` (`0–100`), and `orgasmCount` (`player` + per partner) — unlocks edging, making a partner cum first, mutual orgasm, and proper multi-partner tracking.
+  - **Shared:** `Sync` (comfort/chemistry), `Heat` (intensity mapping to `heat` `0–3`), `Stamina` (energy starting from current daily `Energy`).
+  - **Near-orgasm (`>= 85`) & `100`:** Reaching `85+` surfaces `Edge / Hold Back` and `Push Over`. Hitting `100` never triggers an automatic fade-to-black — the player chooses whether to edge, finish, go for **`Round 2`**, or move to `Aftercare / Wrap Up`.
+- **Anti-hallucination scene state (injected as literal `MUST` / `DO NOT` directives in `blk_volatile_tail`):**
+  - `phase`: `0 Build-up → 1 Foreplay → 2 Main Act → 3 Peak / Edge → 4 Orgasm & Aftercare` (`Main Act` covers oral, hands, toys, penetration, and kink equally).
+  - `clothing`: per-participant (`dressed` | `undone` | `undressed`).
+  - `position`: 7 built-in presets (`standing`, `sitting`, `missionary`, `on_top`, `from_behind`, `oral`, `side`) + `custom` for freeform shifts.
+  - `lastActs[]`: anti-repetition decay (`1.0 → 0.6 → 0.3`).
+- **Reactive command filtering (2–3 thumb rows, no 40-button wall):**
+  - Pools: `Kiss / Touch`, `Undress`, `Foreplay`, `Position`, `Main Act`, `Tease / Edge`, `Dirty Talk`, `Slow Down / Speed Up`, `Finish / Cum`, `Round 2`, `Aftercare`.
+  - Phase-gated (`Undress` hides once `undressed`; `Finish / Cum` surfaces at `85+`; `Round 2` & `Aftercare` surface after an orgasm), state-reactive (low `Stamina` surfaces `Slow Down / Catch Breath`), target-reactive (`All | <Name>` pill when `partnerIds.length > 1`), and preference-reactive (`★` marker on discovered likes, dimmed disliked acts).
+- **`preferredTempo` & `Round 2` stamina carry-over:**
+  - `preferredTempo` (`gentle | steady | rough | any`): matching tempo boosts `Sync` and partner `Arousal`; clashing tempo slows/dips `Sync`.
+  - `Round 2` resets `Arousal` down while imposing a heavier `Stamina` drain (more drain for `Rough` / `Main Act` / extra rounds, minimal for `Kiss` / `Talk` / `Aftercare`). Reaching `0` Stamina ends with heavy fatigue rather than a crash or game-over. Remaining `Stamina` writes back to daily `Energy` so marathon `Night` sessions cause realistic next-morning fatigue.
+- **Kink / turn-on discovery (mirrors Gift Notebook):**
+  - Optional stored fields & World Builder pickers (pill lists + custom tag input, strictly hidden unless `contentMode === 'explicit'`): `turnOns[]`, `kinkTags[]`, `dislikes[]`, `preferredTempo`. Empty tags default to neutral.
+  - Discovered either by **trying a matching act during a scene** (deterministic unlock + discovery toast) or via **pillow talk / `Aftercare` / Tier 3+ hint**. Displayed in the `Bonds` sheet **Preferences / Kinks** section only when `contentMode === 'explicit'` and `bondTier >= 3`.
+- **Sex personality (short volatile block in `blk_volatile_tail` only while `activeScene` is open — never in BP2):**
+  - `sexRole`: `switch` (default) | `dominant` | `submissive` | `service` | `bratty` | `shy` | `playful` | `intense` — automatically surfaces reactive Command Deck chips (`dominant` → `Let Them Lead`, `submissive` → `Take Charge`, `bratty` → `Hold Down / Tease Back`).
+  - `bedsideVoice`: 1 short neutral fact-sheet line describing how speech/energy shifts during sex (prevents flattening every character into the same generic voice).
+  - `sexHabits`: optional preset pills (`eye_contact`, `quiet`, `vocal`, `clingy`, `handsy`, `biting`, `blushes_hard`, `dirty_talk`, `checks_in`, `praise_heavy`, `marks_skin`, `aftercare_cuddler`, `sleeps_right_after`) + custom tags.
+  - `finishPref`: optional 1-pill preference (`any` | `inside` | `pull_out` | `oral` | `chest`).
+  - `anatomy`: optional 1 short fact-sheet line (genitals, piercings, grooming, under-clothes body traits — stops guessing/contradicting across scenes, especially for trans/intersex/custom characters).
+  - `sensitiveSpots`: optional pill list (e.g., `neck`, `ears`, `inner_thigh`, `lower_back`, `collarbone`, `hips`, `nipples`, `nape`) — plugs into discovery + small `Arousal` bonus on matching acts.
+  - **Prompt placement:** Emitted strictly as a compact `SEX VOICE LOCK` block in `blk_volatile_tail` while `activeScene` is active (alongside `preferredTempo` / relevant `turnOns` / `kinkTags` / `dislikes` / `sensitiveSpots` / `anatomy`) — zero BP2 churn, zero daytime tokens, maximum recency attention for small 7B–27B local models.
+  - **Contrast Reveal:** Hidden on the `Bonds` sheet until the player's first explicit scene with that character, then visible and editable afterward. World Builder and `+ Add to Bonds` (AI) generate them in plain fact-sheet style (zero explicit transcripts stored in the repo).
+- **`heat` `0–3` envelope ladder (UI pacing & soft locked-turn warning; no classifier call):**
+  - `0` Non-sexual / aftercare / cuddling / talking
+  - `1` Tension / kissing / teasing / undressing
+  - `2` Heavy foreplay / hands / oral / grinding / edging
+  - `3` Explicit main act / penetration / orgasm
+
 - **Checklist:**
-  - [ ] `contentMode === 'standard'` and `'rpg'` worlds completely skip Stage 7 rules, tags, and audit paths.
+  - [ ] `contentMode === 'standard'` and `'rpg'` worlds completely skip Stage 7 rules, tags, command tray, and kink UI.
   - [ ] Derived `canBeIntimate` enforces `age >= 18`, `bondTier >= 3`, pairing compat, `status !== 'tense'`, `status !== 'platonic'`, and `monogamyClear` from the pre-turn snapshot (same-turn threshold crossing cannot escalate).
-  - [ ] `set_flag('sys_...')` rejected; dropped `begin_scene` / `escalate_intimacy` ops below Tier 3 trigger audit rollback; player text XML-escaped in its own isolated block.
-  - [ ] Output audit scans **both** narration prose and English `speech.text` (for `romaji_en` worlds) using narrow tripwire + isolated prose-only classifier; failed audit rolls back cleanly with zero state diff (nothing enters `StoryFeed`, BP3, memory, phone, or save), retries once with a volatile corrective note, and falls back deterministically if retry fails.
-  - [ ] `activeScene.partnerIds[]` supports `Polyamorous` / multi-partner scenes cleanly without partner amnesia or accidental infidelity triggers.
-  - [ ] Tests cover forged XML/OOC injection, `sys_*` rejection, `adjust_bond` clamping, rollback zero-diff, `romaji_en` audit scanning, `status === 'tense'` / `'platonic'` / `monogamy` blocks, and clean Tier 3+ pass-through.
+  - [ ] `set_flag('sys_...')` rejected; `begin_scene` / `escalate_intimacy` ops dropped deterministically when locked; locked turn emitting `heat >= 2` attaches a non-blocking warning (no extra LLM call, no retry loop); player text XML-escaped in its own isolated block.
+  - [ ] Reactive command tray sends 1-tap beats with `Gentle / Steady / Rough` tempo + optional `+ Add note`, tracks split `playerArousal` / `partnerArousal[]` / `orgasmCount`, clothing, 7 `position` presets + `custom`, `lastActs[]` decay, `Round 2` stamina drain → daily `Energy`, and kink/turn-on discovery in `Bonds` (no auto fade-to-black at `100`).
+  - [ ] World Builder shows optional `preferredTempo`, `turnOns`, `kinkTags`, `dislikes`, `sensitiveSpots`, `anatomy`, `sexRole`, `bedsideVoice`, `sexHabits`, and `finishPref` pickers (with custom tag input) strictly when `contentMode === 'explicit'`; `Bonds` applies Contrast Reveal (hidden until first explicit scene) and reactive `sexRole` command chips.
+  - [ ] `activeScene.partnerIds[]` supports `Polyamorous` / multi-partner scenes cleanly with target pill (`All | <Name>`), per-partner arousal/clothing/orgasm tracking, and no partner amnesia or accidental infidelity triggers.
+  - [ ] Tests cover forged XML/OOC injection, `sys_*` rejection, `adjust_bond` clamping, `age >= 18` hard floor, locked op drop + non-blocking `heat` warning, `status === 'tense'` / `'platonic'` / `monogamy` blocks, clean Tier 3+ pass-through, command filtering, split-arousal edging/`Round 2` stamina math, and kink discovery visibility gating.
 - **Verification Gate:** `npm.cmd run typecheck`; `npm.cmd test`; `npm.cmd run build`. **STOP after Stage 7 (ready for Android APK build & release review).**
 
 ---
@@ -413,6 +465,6 @@ export interface PhoneThread {
 ---
 
 ## Design Decisions History (Archived Notes)
-- Earlier ERP planning inputs were promoted into **Stage 7** above. Remaining deferred details: exact isolated classifier backend/model choice (handled by project owner at deployment) and whether `adjust_bond` should offer an optional strict `"deterministic-only positive bond"` toggle on top of the locked `[-5, +3]` / `+8` daily cap.
+- Earlier ERP planning inputs were promoted into **Stage 7** above, with `outputAudit.ts` / second classifier LLM intentionally dropped in favor of the hard `age >= 18` floor across all SoL players/NPCs, deterministic pre-turn `canBeIntimate`, deterministic op-gate, `heat` `0–3` UI/pacing tag, and Stage 6 `Undo / Retry / Edit / Swipe`. Remaining deferred detail: whether `adjust_bond` should offer an optional strict `"deterministic-only positive bond"` toggle on top of the locked `[-5, +3]` / `+8` daily cap.
 - Local save editing remains out of scope (self-hosted single-player app).
-- No separate intimacy minigame is required as core loop — `ScenePulse` stays optional with `Quick Resolve`. Fade-to-black is never a forced default (player-initiated skip only).
+- Stage 7 uses the **command-driven `ScenePulse` deck** (1-tap immediate send, split `playerArousal` / `partnerArousal[]`, `position` presets, `preferredTempo`, `kinkTags` / `turnOns` / `dislikes` discovery, `Round 2` stamina carry-over, `heat` `0–3` ladder) — no separate arcade/timing/rhythm minigame popup. Fade-to-black is never a forced default (player-initiated skip only).

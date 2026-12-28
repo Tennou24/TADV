@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UsageTotals } from './llm';
+import { LifeProfile, LifeSimState, RelationshipState } from './lifeSim';
 import { RangeBandSchema } from './ruleset';
 
 export type Role = 'Tank' | 'Healer' | 'DPS' | 'Support' | 'Mob' | 'Merchant' | 'NPC';
@@ -114,6 +115,11 @@ export interface ItemDef {
   stackable: boolean;
   maxStack: number;
   baseValue: number;
+  lifeTags?: string[];
+  giftable?: boolean;
+  energyRestore?: number;
+  moodRestore?: number;
+  outfitStyle?: string;
   statModifiers?: Record<string, number>;
   weaponDice?: string;
   weaponRange?: 'Melee' | 'Close' | 'Far';
@@ -277,6 +283,8 @@ export interface Entity {
   memoryNotes?: { id: string; nodeId: string; text: string; day: number }[];
   dialogueFlag?: string;
   dialogueLine?: string;
+  lifeProfile?: LifeProfile;
+  relationship?: RelationshipState;
 }
 
 export interface CharacterAppearance {
@@ -567,6 +575,11 @@ export interface FeedEntry {
   timestampTime: string;
   kind: FeedEntryKind;
   text: string;
+  /** Optional modified Hepburn romaji line (displayed above italic English `text` in romaji_en SoL worlds). */
+  romaji?: string;
+  /** Optional alternative text versions for Swipe / Regenerate controls. */
+  alternatives?: string[];
+  activeAltIndex?: number;
   speaker?: {
     id: string;
     name: string;
@@ -772,6 +785,8 @@ export interface GameStateSnapshot {
   storyDirector?: StoryDirectorState;
   /** Progress clocks tracking escalating threats, mysteries, or opportunities */
   storyClocks?: StoryClock[];
+  /** Optional Slice of Life deterministic state (present only in gameMode === 'slice_of_life'). */
+  lifeSim?: LifeSimState;
   nextIdCounter: number;
 }
 

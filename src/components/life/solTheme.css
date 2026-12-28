@@ -1,0 +1,383 @@
+/* Cozy Planner scoped theme — strictly isolated under .sol-shell so RPG dark/gold tokens stay untouched. */
+
+.sol-shell.sol-theme-cream {
+  color-scheme: light;
+  --p-paper: #fffdf7;
+  --p-paper-line: rgba(188, 169, 138, 0.24);
+  --p-dot: rgba(188, 169, 138, 0.34);
+  --p-chrome: #fbf5ea;
+  --p-card: #ffffff;
+  --p-soft: #f3e9d8;
+  --p-line: #e6d8c0;
+  --p-ink: #3c3328;
+  --p-sub: #7e6f59;
+  --p-mute: #a4947a;
+  --p-acc: #d0705a;
+  --p-acc-soft: #ffe4dc;
+  --p-player: #2f5d8a;
+  --p-player-line: #9cc3e6;
+  --p-player-bg: #f1f7fc;
+  --p-cork: #c9a77c;
+  --p-map-sea: #cfe5ee;
+  --p-map-land: #efe5ce;
+  --p-map-path: #c4ae88;
+  --p-tape: rgba(242, 224, 180, 0.72);
+  --p-shadow: 0 6px 20px rgba(84, 62, 34, 0.11);
+  --p-shadow-sm: 0 2px 8px rgba(84, 62, 34, 0.08);
+  --gold-bright: #d0705a;
+}
+
+.sol-shell.sol-theme-lamp {
+  color-scheme: dark;
+  --p-paper: #231f1b;
+  --p-paper-line: rgba(191, 176, 154, 0.09);
+  --p-dot: rgba(191, 176, 154, 0.14);
+  --p-chrome: #1b1815;
+  --p-card: #2c2722;
+  --p-soft: #352f28;
+  --p-line: #463d34;
+  --p-ink: #f2e8d8;
+  --p-sub: #bfb09a;
+  --p-mute: #8f806c;
+  --p-acc: #e9967a;
+  --p-acc-soft: #4a2e27;
+  --p-player: #a7cbeb;
+  --p-player-line: #5d89b3;
+  --p-player-bg: rgba(93, 137, 179, 0.14);
+  --p-cork: #4a3828;
+  --p-map-sea: #1e2e3a;
+  --p-map-land: #332c24;
+  --p-map-path: #685947;
+  --p-tape: rgba(181, 152, 108, 0.44);
+  --p-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
+  --p-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.25);
+  --gold-bright: #e9967a;
+}
+
+.sol-shell {
+  background: var(--p-paper);
+  color: var(--p-ink);
+  border-color: var(--p-line);
+}
+
+.sol-hand {
+  font-family: "Patrick Hand", "Source Serif 4 Variable", ui-rounded, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.sol-lined-paper {
+  background-color: var(--p-paper);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 27px,
+    var(--p-paper-line) 27px,
+    var(--p-paper-line) 28px
+  );
+  background-position: 0 12px;
+}
+
+.sol-dotted-paper {
+  background-color: var(--p-paper);
+  background-image: radial-gradient(var(--p-dot) 1.1px, transparent 1.1px);
+  background-size: 16px 16px;
+}
+
+.sol-desk-calendar {
+  background: var(--p-card);
+  border: 1px solid var(--p-line);
+  box-shadow: var(--p-shadow-sm);
+  transform: rotate(-2.2deg);
+}
+
+.sol-polaroid {
+  position: relative;
+  background: var(--p-card);
+  border: 1px solid var(--p-line);
+  box-shadow: var(--p-shadow);
+  transform: rotate(-0.5deg);
+}
+
+.sol-polaroid::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 58px;
+  height: 14px;
+  transform: translateX(-50%) rotate(1.5deg);
+  background: var(--p-tape);
+  border: 1px solid rgba(164, 148, 122, 0.22);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* Override dark StoryFeed chrome cleanly when inside SoL Cozy Planner shell */
+.sol-shell main[aria-label="Story timeline"] {
+  background-color: var(--p-paper);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 27px,
+    var(--p-paper-line) 27px,
+    var(--p-paper-line) 28px
+  );
+  background-position: 0 8px;
+  color: var(--p-ink);
+}
+
+.sol-shell .scene-vignette {
+  background: var(--p-card);
+  border: 1px solid var(--p-line);
+  border-radius: 14px;
+  box-shadow: var(--p-shadow);
+  transform: rotate(-0.45deg);
+}
+
+.sol-shell .scene-vignette::after {
+  display: none;
+}
+
+.sol-shell .scene-vignette::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  z-index: 20;
+  width: 54px;
+  height: 13px;
+  transform: translateX(-50%) rotate(1.2deg);
+  background: var(--p-tape);
+  border: 1px solid rgba(164, 148, 122, 0.22);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.sol-shell .scene-vignette h2,
+.sol-shell .scene-vignette p,
+.sol-shell .scene-vignette span,
+.sol-shell .scene-vignette div {
+  color: var(--p-ink);
+}
+
+.sol-shell .scene-vignette .text-white\/65,
+.sol-shell .scene-vignette .text-amber-100\/70 {
+  color: var(--p-sub);
+}
+
+.sol-shell .scene-vignette .bg-gradient-to-t {
+  background: linear-gradient(to top, rgba(25, 20, 16, 0.85), rgba(25, 20, 16, 0.25), transparent);
+}
+
+.sol-shell .scene-vignette:has(img) h2,
+.sol-shell .scene-vignette:has(img) p,
+.sol-shell .scene-vignette:has(img) .text-amber-100\/70,
+.sol-shell .scene-vignette:has(img) .text-white\/65 {
+  color: #fffdf7;
+}
+
+.sol-shell .gold-rule {
+  background: linear-gradient(90deg, transparent, var(--p-line), transparent);
+}
+
+.sol-shell main[aria-label="Story timeline"] .text-slate-600,
+.sol-shell main[aria-label="Story timeline"] .text-slate-500,
+.sol-shell main[aria-label="Story timeline"] .text-slate-400 {
+  color: var(--p-mute);
+}
+
+.sol-shell main[aria-label="Story timeline"] .divide-y > * {
+  border-color: var(--p-line);
+}
+
+.sol-shell main[aria-label="Story timeline"] .story-copy {
+  color: var(--p-ink);
+}
+
+.sol-shell main[aria-label="Story timeline"] article .bg-amber-200\/\[0\.05\] {
+  background: var(--p-player-bg);
+  border-color: var(--p-player-line);
+  border-left: 3px solid var(--p-player-line);
+  color: var(--p-player);
+}
+
+.sol-shell main[aria-label="Story timeline"] article .text-amber-200 {
+  color: var(--p-player);
+}
+
+.sol-shell main[aria-label="Story timeline"] article .text-slate-100,
+.sol-shell main[aria-label="Story timeline"] article .text-slate-200,
+.sol-shell main[aria-label="Story timeline"] article .text-slate-300 {
+  color: var(--p-ink);
+}
+
+.sol-shell main[aria-label="Story timeline"] article .bg-white\/\[0\.035\],
+.sol-shell main[aria-label="Story timeline"] article .bg-amber-400\/\[0\.07\],
+.sol-shell main[aria-label="Story timeline"] article .bg-emerald-400\/\[0\.05\],
+.sol-shell main[aria-label="Story timeline"] article .bg-sky-400\/\[0\.05\],
+.sol-shell main[aria-label="Story timeline"] article .bg-rose-400\/\[0\.055\] {
+  background: var(--p-card);
+  border-color: var(--p-line);
+  box-shadow: var(--p-shadow-sm);
+}
+
+.sol-shell main[aria-label="Story timeline"] article span.bg-black\/20 {
+  background: var(--p-soft);
+  border-color: var(--p-line);
+  color: var(--p-sub);
+}
+
+.sol-shell main[aria-label="Story timeline"] article .rotate-45 {
+  background: var(--p-acc-soft);
+  border-color: var(--p-acc);
+}
+
+/* Composer & Footer in Cozy Planner shell */
+.sol-shell footer {
+  background: var(--p-chrome);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] {
+  background: var(--p-chrome);
+  border-color: var(--p-line);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] textarea {
+  color: var(--p-ink);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] textarea::placeholder {
+  color: var(--p-mute);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] form > div {
+  background: var(--p-card);
+  border-color: var(--p-line);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] form > div:focus-within {
+  border-color: var(--p-acc);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] button[type="submit"] {
+  background: var(--p-acc);
+  border-color: var(--p-acc);
+  color: #fffdf7;
+  box-shadow: var(--p-shadow-sm);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] .border-indigo-300\/20 {
+  background: var(--p-soft);
+  border-color: var(--p-line);
+  color: var(--p-ink);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] .bg-white\/\[0\.04\] {
+  background: var(--p-card);
+  border-color: var(--p-line);
+  color: var(--p-ink);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] .bg-amber-200\/10 {
+  background: var(--p-acc-soft);
+  border-color: var(--p-acc);
+  color: var(--p-ink);
+}
+
+.sol-shell section[aria-label="Roleplay composer"] .bg-black\/15 {
+  background: var(--p-soft);
+  border-color: var(--p-line);
+  color: var(--p-ink);
+}
+
+/* Cozy Planner BottomSheet override */
+.sol-shell [role="dialog"] {
+  background: var(--p-paper);
+  border-color: var(--p-line);
+  color: var(--p-ink);
+}
+
+.sol-shell [role="dialog"] > div:first-child {
+  background: var(--p-line);
+}
+
+.sol-shell [role="dialog"] > header {
+  background: var(--p-chrome);
+  border-color: var(--p-line);
+}
+
+.sol-shell [role="dialog"] > header h2 {
+  color: var(--p-ink);
+}
+
+.sol-shell [role="dialog"] > header p {
+  color: var(--p-sub);
+}
+
+.sol-shell [role="dialog"] > header button {
+  background: var(--p-soft);
+  border-color: var(--p-line);
+  color: var(--p-ink);
+}
+
+.sol-shell[data-reduce-motion="true"] .sol-desk-calendar,
+.sol-shell[data-reduce-motion="true"] .sol-polaroid,
+.sol-shell[data-reduce-motion="true"] .scene-vignette {
+  transform: none;
+}
+
+/* Small utility pill colors scoped to Cozy Planner */
+.sol-chip {
+  background: var(--p-soft);
+  border: 1px solid var(--p-line);
+  color: var(--p-sub);
+}
+
+.sol-card {
+  background: var(--p-card);
+  border: 1px solid var(--p-line);
+  box-shadow: var(--p-shadow-sm);
+}
+
+.sol-accent-btn {
+  background: var(--p-acc);
+  border: 1px solid var(--p-acc);
+  color: #fffdf7;
+}
+
+.sol-accent-pill {
+  background: var(--p-acc-soft);
+  border: 1px solid var(--p-acc);
+  color: var(--p-acc);
+}
+
+.sol-cork-board {
+  background-color: var(--p-cork);
+  background-image: radial-gradient(rgba(60, 40, 20, 0.14) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.sol-pin-a { transform: rotate(-1.4deg); }
+.sol-pin-b { transform: rotate(1.1deg); }
+.sol-pin-c { transform: rotate(0.9deg); }
+.sol-pin-d { transform: rotate(-1.2deg); }
+
+.sol-shell[data-reduce-motion="true"] .sol-pin-a,
+.sol-shell[data-reduce-motion="true"] .sol-pin-b,
+.sol-shell[data-reduce-motion="true"] .sol-pin-c,
+.sol-shell[data-reduce-motion="true"] .sol-pin-d {
+  transform: none;
+}
+
+/* Stage 7 optional candle/ember ambience when an explicit sex scene is active. */
+.sol-shell.sol-explicit-scene .sol-explicit-tray {
+  background: linear-gradient(180deg, rgba(42, 22, 20, 0.96), rgba(28, 16, 15, 0.98));
+  border-color: rgba(233, 150, 122, 0.34);
+  color: #f7e7dc;
+}
+
+.sol-explicit-strip {
+  background: linear-gradient(180deg, #2b1815, #211210);
+  border-color: rgba(233, 150, 122, 0.35);
+  color: #f7e7dc;
+}

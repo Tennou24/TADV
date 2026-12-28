@@ -3,6 +3,8 @@ import { appendFeed } from '../engine/combat';
 import { DEFAULT_UI_PREFS } from '../engine/gameEngine';
 import { ensureEntitySkillTree } from '../engine/skillTree';
 import { recalculateEntityDerived } from '../engine/stats';
+import { LifeProfile, LifeSimConfig, LifeStatKey, Season } from '../types/lifeSim';
+import { buildCustomSolWorldState } from './solTemplates';
 import {
   CodexCategory,
   Entity,
@@ -123,6 +125,30 @@ export interface DraftPersonEntry {
   never: string;
   samples: string;
   portraitId?: string;
+  /** Optional Slice-of-Life fields populated by SoL Autocomplete / Lore Organizer. */
+  lifeMeta?: {
+    pronouns?: string;
+    occupation?: string;
+    lovedTags?: string[];
+    likedTags?: string[];
+    dislikedTags?: string[];
+    birthday?: { season: Season; day: number };
+    explicitProfile?: CustomWorldDraft['protagonist']['explicitProfile'];
+  };
+}
+
+export interface DraftSolVenueEntry {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface DraftSolJobEntry {
+  id: string;
+  title: string;
+  venueId: string;
+  statKey: LifeStatKey;
+  basePay: number;
 }
 
 export interface DraftExitEntry {
@@ -135,6 +161,9 @@ export interface DraftExitEntry {
 
 export interface CustomWorldDraft {
   gameMode: GameMode;
+  solConfig?: Partial<LifeSimConfig>;
+  solVenues?: DraftSolVenueEntry[];
+  solJobs?: DraftSolJobEntry[];
   worldName: string;
   genre: string;
   tone: string;
@@ -176,6 +205,21 @@ export interface CustomWorldDraft {
     portraitId?: string;
     portraitFit?: 'cover' | 'contain';
     baseAttributes: Record<string, number>;
+    explicitProfile?: Partial<
+      Pick<
+        LifeProfile,
+        | 'preferredTempo'
+        | 'turnOns'
+        | 'kinkTags'
+        | 'dislikes'
+        | 'sensitiveSpots'
+        | 'anatomy'
+        | 'sexRole'
+        | 'bedsideVoice'
+        | 'sexHabits'
+        | 'finishPref'
+      >
+    >;
   };
 }
 
@@ -486,6 +530,9 @@ export function createCustomWorldState(
   baseRuleset: Ruleset,
   options: { campaignId: string; seed?: number },
 ): GameState {
+  if (draft.gameMode === 'slice_of_life' && draft.solConfig) {
+    return buildCustomSolWorldState(draft, baseRuleset, options);
+  }
   const worldName = draft.worldName.trim() || 'Untitled World';
   const genre = draft.genre.trim() || WORLD_MECHANIC_PRESETS.find((p) => p.id === draft.mechanics.presetId)?.genreLabel || 'Roleplay';
   const startNodeId = 'node_origin';

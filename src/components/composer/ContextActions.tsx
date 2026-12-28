@@ -2,11 +2,19 @@ import {
   ArrowRight,
   BedDouble,
   BookOpenText,
+  Briefcase,
+  Coffee,
   Compass,
+  Dumbbell,
+  Gift,
+  Heart,
   Leaf,
   MessageCircle,
+  MessageCircleHeart,
+  Moon,
   PackageOpen,
   ShoppingBag,
+  Sparkles,
   Swords,
 } from 'lucide-react';
 import { NodeExit, WorldNode } from '../../types/game';
@@ -17,10 +25,24 @@ interface ContextActionsProps {
   readyQuestCount: number;
   chestLooted: boolean;
   combatEnabled?: boolean;
+  solMode?: boolean;
   onFight: () => void;
   onGather: () => void;
   onOpenChest: () => void;
   onRest: () => void;
+  onRelax?: () => void;
+  onSleep?: () => void;
+  solNpcsHere?: { id: string; name: string; met: boolean; adviseDone: boolean; giftDone: boolean }[];
+  solJobHere?: { id: string; title: string };
+  solTrainHere?: { statKey: string; label: string };
+  solEventHere?: { id: string; title: string };
+  onWorkShift?: (jobId: string) => void;
+  onTrain?: () => void;
+  onOpenEvent?: (eventId: string) => void;
+  onOpenAdvise?: (npcId: string) => void;
+  onStartDate?: (npcId: string) => void;
+  onMeetNpc?: (npcId: string) => void;
+  onOpenBonds?: () => void;
   onOpenQuests: () => void;
   onOpenShop: () => void;
   onTalk: (npcId: string) => void;
@@ -42,16 +64,123 @@ export function ContextActions({
   readyQuestCount,
   chestLooted,
   combatEnabled = true,
+  solMode = false,
   onFight,
   onGather,
   onOpenChest,
   onRest,
+  onRelax,
+  onSleep,
+  solNpcsHere,
+  solJobHere,
+  solTrainHere,
+  solEventHere,
+  onWorkShift,
+  onTrain,
+  onOpenEvent,
+  onOpenAdvise,
+  onStartDate,
+  onMeetNpc,
+  onOpenBonds,
   onOpenQuests,
   onOpenShop,
   onTalk,
   onExit,
   isExitCharted,
 }: ContextActionsProps) {
+  if (solMode) {
+    return (
+      <div className="fade-enter space-y-2 pb-1">
+        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
+          {solEventHere && onOpenEvent && (
+            <ActionChip
+              icon={<Sparkles size={13} />}
+              label={`Event! ${solEventHere.title}`}
+              onClick={() => onOpenEvent(solEventHere.id)}
+              accent
+            />
+          )}
+          {solJobHere && onWorkShift && (
+            <ActionChip
+              icon={<Briefcase size={13} />}
+              label="Work Shift · 1 slot"
+              onClick={() => onWorkShift(solJobHere.id)}
+            />
+          )}
+          {solTrainHere && onTrain && (
+            <ActionChip
+              icon={<Dumbbell size={13} />}
+              label={`${solTrainHere.label} · 1 slot`}
+              onClick={onTrain}
+            />
+          )}
+          {onRelax && <ActionChip icon={<Coffee size={13} />} label="Relax / Nap · 1 slot" onClick={onRelax} accent />}
+          {onSleep && <ActionChip icon={<Moon size={13} />} label="Sleep → Morning" onClick={onSleep} />}
+          {solNpcsHere?.map((npc) =>
+            !npc.met ? (
+              <ActionChip
+                key={`meet-${npc.id}`}
+                icon={<MessageCircle size={13} />}
+                label={`Meet ${npc.name.split(' ')[0]}`}
+                onClick={() => onMeetNpc?.(npc.id)}
+                accent
+              />
+            ) : (
+              !npc.adviseDone && (
+                <ActionChip
+                  key={`adv-${npc.id}`}
+                  icon={<MessageCircleHeart size={13} />}
+                  label={`Advise ${npc.name.split(' ')[0]}`}
+                  onClick={() => onOpenAdvise?.(npc.id)}
+                />
+              )
+            ),
+          )}
+          {solNpcsHere?.some((npc) => npc.met) && onStartDate && (
+            <ActionChip
+              icon={<Heart size={13} />}
+              label={`Hang Out · ${solNpcsHere.find((n) => n.met)!.name.split(' ')[0]}`}
+              onClick={() => onStartDate(solNpcsHere.find((n) => n.met)!.id)}
+              accent
+            />
+          )}
+          {solNpcsHere?.some((npc) => npc.met && !npc.giftDone) && onOpenBonds && (
+            <ActionChip icon={<Gift size={13} />} label="Give Gift" onClick={onOpenBonds} />
+          )}
+          {node.hasShop && <ActionChip icon={<ShoppingBag size={13} />} label="Browse counter" onClick={onOpenShop} />}
+          {node.ambientNpcs.map((npc) => (
+            <ActionChip
+              key={npc.id}
+              icon={<MessageCircle size={13} />}
+              label={`Talk to ${npc.name.split(' ').at(-1)}`}
+              onClick={() => onTalk(npc.id)}
+            />
+          ))}
+        </div>
+        {node.exits.length > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-[0.16em]" style={{ color: 'var(--p-mute)' }}>
+              Walk
+            </span>
+            <div className="no-scrollbar flex gap-2 overflow-x-auto">
+              {node.exits.map((exit) => (
+                <button
+                  type="button"
+                  key={exit.toNodeId}
+                  onClick={() => onExit(exit)}
+                  className="pressable inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-black/15 px-2.5 text-[10px] font-semibold"
+                >
+                  <ArrowRight size={11} />
+                  {exit.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const canRest = node.innCost !== undefined || (node.safeZone && node.nodeType === 'town');
   const restLabel = node.innCost && node.innCost > 0 ? `Rest · ${node.innCost}${currencyShortLabel}` : 'Rest';
   return (

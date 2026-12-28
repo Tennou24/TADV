@@ -238,6 +238,8 @@ export interface LlmGlobalSettings {
 export interface LlmSegment {
   type: 'narration' | 'speech';
   text: string;
+  /** Optional modified Hepburn romaji emitted only in slice_of_life romaji_en worlds. */
+  romaji?: string;
   speaker?: string;
   speakerId?: string;
   role?: string;
@@ -470,7 +472,19 @@ export type LlmEngineOp =
   | { op: 'set_flag'; flag: string }
   | { op: 'advance_time'; minutes: number }
   | { op: 'rest'; kind: 'short' | 'long' }
-  | { op: 'grant_xp'; tier: 'minor' | 'moderate' | 'major'; amount?: number; reason?: string };
+  | { op: 'grant_xp'; tier: 'minor' | 'moderate' | 'major'; amount?: number; reason?: string }
+  // Bounded Slice-of-Life ops (strictly ignored outside slice_of_life mode)
+  | { op: 'adjust_bond'; entityId: string; delta: number; reason?: string }
+  | { op: 'adjust_life_stat'; stat: 'charm' | 'wit' | 'craft' | 'fitness' | 'empathy'; xpDelta: number }
+  | { op: 'adjust_energy_mood'; energyDelta?: number; moodDelta?: number }
+  | { op: 'gift_item'; entityId: string; itemId: string }
+  | { op: 'log_relationship_milestone'; entityId: string; label: string }
+  | { op: 'propose_date'; entityId: string; venueNodeId?: string; dayOffset?: number; slot?: 'morning' | 'afternoon' | 'evening' | 'night'; kind?: 'hangout' | 'date' }
+  | { op: 'send_phone_ping'; entityId: string; text: string }
+  | { op: 'update_life_profile_discovery'; entityId: string; tag: string; reaction: 'loved' | 'liked' | 'disliked' | 'hated' }
+  // Stage 7 opt-in explicit sex ops (deterministically gated on pre-turn canBeIntimate)
+  | { op: 'begin_scene'; partnerIds: string[]; tempo?: 'gentle' | 'steady' | 'rough'; position?: string }
+  | { op: 'escalate_intimacy'; partnerIds?: string[]; targetHeat?: 0 | 1 | 2 | 3; act?: string; tempo?: 'gentle' | 'steady' | 'rough'; position?: string };
 
 export interface ParsedTurnEnvelope {
   segments: LlmSegment[];
@@ -478,6 +492,8 @@ export interface ParsedTurnEnvelope {
   codex_ops: LlmCodexOp[];
   roll_request?: LlmRollRequest;
   turn_cost: 'free' | 'action';
+  /** Optional Stage 7 heat rung (0 non-sexual, 1 tension/kiss, 2 heavy foreplay/oral, 3 explicit main act/orgasm). */
+  heat?: 0 | 1 | 2 | 3;
   warnings: string[];
 }
 

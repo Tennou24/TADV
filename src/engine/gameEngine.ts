@@ -24,6 +24,86 @@ import { CompactionDraft, EMPTY_USAGE_TOTALS, ParsedTurnEnvelope, TurnUsageRecor
 import { Ruleset } from '../types/ruleset';
 import { advanceClockMinutes, createInitialClock, restockShops } from './clock';
 import {
+  advanceLifeSlot,
+  computeCondition,
+  createInitialLifeSimState,
+  DEFAULT_SOL_CONFIG,
+  relaxLifeSlot,
+  sleepLifeRollover,
+} from './lifeClock';
+import { formatPronounLabel, validateAdultAge } from './lifeProfile';
+import { syncEntityLocationsForSlot } from './lifeSchedules';
+import {
+  applyPhoneChoice,
+  appendPhoneMessage,
+  createInitialPhoneState,
+  ensurePhoneState,
+  markThreadRead,
+  runPhoneTriggers,
+} from './lifePhone';
+import {
+  createCustomBondContact,
+  promoteAmbientNpcToBonds,
+  PromoteAmbientOptions,
+} from './lifeCast';
+import {
+  applyBondDelta,
+  advanceReadyTier,
+  answerAdvise,
+  apologizeToNpc,
+  attemptConfess,
+  attemptSetQpp,
+  createInitialRelationship,
+  giveGiftToNpc,
+  getTier5KeepsakeAndTitle,
+  meetNpc,
+  resetDailyRelationships,
+  stayPlatonic,
+} from './relationships';
+import {
+  createInitialRentState,
+  payRentNow,
+  performJobShift,
+  performTrainActivity,
+  processSundayRentRollover,
+} from './jobs';
+import {
+  claimWeeklyStampReward,
+  createInitialStampCard,
+  markStamp,
+  resolveEventChoice,
+  rollStreetEncounter,
+} from './lifeEvents';
+import { HARBORLIGHT_EVENTS, HARBORLIGHT_JOBS } from '../data/solTemplates';
+import { getSceneProfile } from '../data/sceneProfiles';
+import {
+  applyDateSceneBeat,
+  applyMinigameBonusToDate,
+  cancelScheduledDate,
+  checkMissedScheduledDates,
+  finishDateSession,
+  scheduleDate,
+  startDateSession,
+} from './dates';
+import { quickResolveScenePulse } from './scenePulse';
+import {
+  applyExplicitCommand,
+  createActiveExplicitScene,
+  endExplicitScene,
+} from './explicitCommands';
+import type {
+  BeatLength,
+  ExplicitPacing,
+  ExplicitPositionPreset,
+  ExplicitTempo,
+  LifeProfile,
+  LifeStatKey,
+  MinigameId,
+  SceneProfileId,
+  SolThemePref,
+  TimeSlot,
+} from '../types/lifeSim';
+import {
   CodexDraftInput,
   createCodexEntry,
   deleteCodexEntry,
@@ -157,7 +237,11 @@ export type GameAction =
       usage?: TurnUsageRecord;
       usagePill?: string;
       inspectorId?: string;
+      npcSheetSchema?: import('../types/llm').NpcSheetFieldDef[];
+      asSwipeAlternative?: boolean;
     }
+  | { type: 'EDIT_FEED_ENTRY'; entryId: string; text: string }
+  | { type: 'SWIPE_FEED_ENTRY'; entryId: string; direction: 'prev' | 'next' }
   | { type: 'RESET_CAMPAIGN_USAGE' }
   | { type: 'COMMIT_EXPANDED_NODE'; node: WorldNode; fromNodeId: string; travelMinutes: number }
   | {
@@ -175,7 +259,106 @@ export type GameAction =
   | { type: 'GOD_MODE_PATCH'; goldDelta?: number; healPartyFull?: boolean; advanceHours?: number }
   | { type: 'UNDO_LAST' }
   | { type: 'RESET_DEFEAT_TO_TOWN' }
-  | { type: 'NEW_CAMPAIGN'; seed?: number };
+  | { type: 'NEW_CAMPAIGN'; seed?: number }
+  | {
+      type: 'SOL_PASS_SLOT';
+      mode?: 'relax' | 'advance';
+      strenuous?: boolean;
+      energyDelta?: number;
+      moodDelta?: number;
+      reason?: string;
+    }
+  | { type: 'SOL_SLEEP'; lateNight?: boolean; reason?: string }
+  | { type: 'SOL_UPDATE_PROFILE'; entityId: string; patch: Partial<LifeProfile> }
+  | { type: 'SOL_SET_THEME_PREF'; themePref: SolThemePref }
+  | { type: 'SOL_SET_VIBE_HINTS'; enabled: boolean }
+  | { type: 'SOL_GIVE_GIFT'; entityId: string; itemId: string }
+  | { type: 'SOL_ANSWER_ADVISE'; entityId: string; choiceId: string }
+  | { type: 'SOL_CONFESS'; entityId: string }
+  | { type: 'SOL_SET_QPP'; entityId: string }
+  | { type: 'SOL_STAY_PLATONIC'; entityId: string }
+  | { type: 'SOL_APOLOGIZE'; entityId: string }
+  | { type: 'SOL_ADVANCE_READY_TIER'; entityId: string }
+  | { type: 'SOL_CHECK_SYNC_AMBIENT'; entityId?: string }
+  | { type: 'SOL_USE_SNACK'; itemId: string }
+  | { type: 'SOL_OPEN_PHONE' }
+  | { type: 'SOL_MARK_THREAD_READ'; entityId: string }
+  | { type: 'SOL_REPLY_PHONE_CHOICE'; entityId: string; messageId: string; choiceId: string }
+  | { type: 'SOL_WORK_SHIFT'; jobId: string }
+  | { type: 'SOL_ENROLL_SHIFT'; jobId: string; enrolled: boolean }
+  | { type: 'SOL_TRAIN_ACTIVITY'; statKey: LifeStatKey; label: string; venueNodeId?: string }
+  | { type: 'SOL_PAY_RENT'; mode?: 'pay' | 'loan' }
+  | { type: 'SOL_CLAIM_STAMP_REWARD' }
+  | { type: 'SOL_RESOLVE_EVENT_CHOICE'; eventId: string; choiceId: string }
+  | { type: 'SOL_TRIGGER_ENCOUNTER'; eventId?: string }
+  | { type: 'SOL_CLEAR_ACTIVE_EVENT' }
+  | { type: 'SOL_COMPLETE_ERRAND'; questId: string }
+  | {
+      type: 'SOL_SCHEDULE_DATE';
+      entityId: string;
+      venueNodeId: string;
+      day: number;
+      slot: TimeSlot;
+      kind: 'hangout' | 'date';
+    }
+  | {
+      type: 'SOL_START_DATE';
+      entityIds: string[];
+      venueNodeId?: string;
+      profileId?: SceneProfileId;
+    }
+  | { type: 'SOL_SCENE_BEAT'; actionId?: string; freeformText?: string; quickResolve?: boolean }
+  | { type: 'SOL_FINISH_DATE' }
+  | { type: 'SOL_CANCEL_DATE'; dateId: string }
+  | { type: 'SOL_APPLY_MINIGAME_RESULT'; game: MinigameId; score: number }
+  | { type: 'SOL_TOGGLE_SCENE_PULSE'; visible: boolean }
+  | { type: 'SOL_SET_ACTIVE_TITLE'; title: string }
+  | { type: 'SOL_EQUIP_OUTFIT'; outfitStyle: string }
+  | { type: 'SOL_SET_MEMORY_CG'; memoryId: string; assetId: string }
+  | { type: 'SOL_PROMOTE_AMBIENT_NPC'; ambientId: string; options: PromoteAmbientOptions }
+  | { type: 'SOL_ADD_CUSTOM_CONTACT'; name: string; trope: string; age: number | string; pronouns?: string; homeNodeId?: string }
+  | { type: 'SOL_ARCHIVE_NPC'; entityId: string; archived: boolean }
+  | { type: 'SOL_APPEND_PHONE_AI_REPLY'; entityId: string; playerText: string; npcReply: string }
+  | {
+      type: 'SOL_BEGIN_EXPLICIT_SCENE';
+      partnerIds: string[];
+      tempo?: ExplicitTempo;
+      position?: ExplicitPositionPreset;
+      customPosition?: string;
+    }
+  | {
+      type: 'SOL_EXPLICIT_COMMAND';
+      commandId: string;
+      tempo?: ExplicitTempo;
+      note?: string;
+      targetId?: 'all' | string;
+      position?: ExplicitPositionPreset;
+      customPosition?: string;
+    }
+  | { type: 'SOL_SET_EXPLICIT_TEMPO'; tempo: ExplicitTempo }
+  | { type: 'SOL_SET_EXPLICIT_TARGET'; targetId: 'all' | string }
+  | { type: 'SOL_SET_EXPLICIT_POSITION'; position: ExplicitPositionPreset; customPosition?: string }
+  | { type: 'SOL_SET_EXPLICIT_PREFS'; beatLength?: BeatLength; pacing?: ExplicitPacing }
+  | { type: 'SOL_END_EXPLICIT_SCENE' }
+  | {
+      type: 'SOL_UPDATE_SEX_PROFILE';
+      entityId: string;
+      patch: Partial<
+        Pick<
+          LifeProfile,
+          | 'preferredTempo'
+          | 'turnOns'
+          | 'kinkTags'
+          | 'dislikes'
+          | 'sensitiveSpots'
+          | 'anatomy'
+          | 'sexRole'
+          | 'bedsideVoice'
+          | 'sexHabits'
+          | 'finishPref'
+        >
+      >;
+    };
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
   speechStyle: 'inline_tag',
@@ -237,10 +420,57 @@ export function migrateGameState(raw: Partial<GameState> & Pick<GameState, 'camp
     dynamicItems: Array.isArray(snap.dynamicItems) ? snap.dynamicItems : [],
     ambientNpcState: snap.ambientNpcState && typeof snap.ambientNpcState === 'object' ? snap.ambientNpcState : {},
     lastBattleReport: snap.lastBattleReport ?? null,
+    lifeSim:
+      (snap.gameMode ?? 'rpg') === 'slice_of_life'
+        ? snap.lifeSim
+          ? {
+              ...snap.lifeSim,
+              config: {
+                ...DEFAULT_SOL_CONFIG,
+                ...(snap.lifeSim.config ?? {}),
+              },
+              phone: snap.lifeSim.phone ?? createInitialPhoneState(),
+              scheduledDates: Array.isArray(snap.lifeSim.scheduledDates)
+                ? snap.lifeSim.scheduledDates
+                : [],
+              jobProgress:
+                snap.lifeSim.jobProgress && typeof snap.lifeSim.jobProgress === 'object'
+                  ? snap.lifeSim.jobProgress
+                  : {},
+              rent: snap.lifeSim.rent ?? createInitialRentState(),
+              stampCard: snap.lifeSim.stampCard ?? createInitialStampCard(),
+              completedEventIds: Array.isArray(snap.lifeSim.completedEventIds)
+                ? snap.lifeSim.completedEventIds
+                : [],
+              eventChoiceHistory:
+                snap.lifeSim.eventChoiceHistory && typeof snap.lifeSim.eventChoiceHistory === 'object'
+                  ? snap.lifeSim.eventChoiceHistory
+                  : {},
+              activeEventId: snap.lifeSim.activeEventId ?? null,
+              activeDate: snap.lifeSim.activeDate ?? null,
+              activeScene: snap.lifeSim.activeScene ?? null,
+              showScenePulse: snap.lifeSim.showScenePulse !== false,
+              anniversaryLogs: Array.isArray(snap.lifeSim.anniversaryLogs)
+                ? snap.lifeSim.anniversaryLogs
+                : [],
+              memoryAlbum: Array.isArray(snap.lifeSim.memoryAlbum)
+                ? snap.lifeSim.memoryAlbum
+                : [],
+              keepsakes: Array.isArray(snap.lifeSim.keepsakes)
+                ? snap.lifeSim.keepsakes
+                : [],
+              earnedTitles: Array.isArray(snap.lifeSim.earnedTitles)
+                ? snap.lifeSim.earnedTitles
+                : [],
+            }
+          : createInitialLifeSimState(undefined, typeof snap.rngSeed === 'number' ? snap.rngSeed : 1)
+        : snap.lifeSim,
     entities: Object.fromEntries(
       Object.entries(snap.entities ?? {}).map(([id, ent]) => [
         id,
-        ent && !ent.isEnemy && !ent.skillTree ? ensureEntitySkillTree(ent) : ent,
+        ent && !ent.isEnemy && (snap.gameMode ?? 'rpg') === 'rpg' && !ent.skillTree
+          ? ensureEntitySkillTree(ent)
+          : ent,
       ]),
     ),
   });
@@ -569,6 +799,1002 @@ export function dispatchGameAction(
       ...state,
       entities: { ...state.entities, [ent.id]: updated },
     };
+  }
+
+  if (action.type === 'SOL_SET_THEME_PREF') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        config: {
+          ...state.lifeSim.config,
+          themePref: action.themePref,
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_SET_VIBE_HINTS') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        config: {
+          ...state.lifeSim.config,
+          showVibeHints: action.enabled,
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_CHECK_SYNC_AMBIENT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const synced = syncEntityLocationsForSlot(stripPrevious(state));
+    const day = synced.lifeSim!.day;
+    const nextEntities = { ...synced.entities };
+    let changed = false;
+    if (action.entityId && nextEntities[action.entityId] && !nextEntities[action.entityId].isPlayer) {
+      const updated = meetNpc(nextEntities[action.entityId], day);
+      if (updated !== nextEntities[action.entityId]) {
+        nextEntities[action.entityId] = updated;
+        changed = true;
+      }
+    } else {
+      for (const [id, ent] of Object.entries(nextEntities)) {
+        if (!ent.isPlayer && ent.locationNodeId === synced.currentNodeId && !ent.relationship?.met) {
+          nextEntities[id] = meetNpc(ent, day);
+          changed = true;
+        }
+      }
+    }
+    return withSnapshot(
+      state,
+      changed ? { ...synced, entities: nextEntities } : synced,
+      false,
+    );
+  }
+
+  if (action.type === 'SOL_GIVE_GIFT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const npc = base.entities[action.entityId];
+    if (!npc || npc.isPlayer) return state;
+    const invIdx = base.inventory.findIndex((e) => e.itemId === action.itemId && e.qty > 0);
+    if (invIdx === -1) {
+      return withSnapshot(state, appendFeed(base, 'warning', 'That item is not in your tote bag.'), false);
+    }
+    const item = getItemDef(pack, action.itemId);
+    if (!item || item.giftable === false) {
+      return withSnapshot(state, appendFeed(base, 'warning', 'That item cannot be gifted.'), false);
+    }
+    const res = giveGiftToNpc(npc, item, life);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    const nextInv = base.inventory
+      .map((entry, idx) => (idx === invIdx ? { ...entry, qty: entry.qty - 1 } : entry))
+      .filter((entry) => entry.qty > 0);
+    let next: GameStateSnapshot = {
+      ...base,
+      inventory: nextInv,
+      entities: { ...base.entities, [npc.id]: res.entity },
+    };
+    next = markStamp(next, 'gift_friend');
+    const deltaPill = `${res.delta >= 0 ? '+' : ''}${res.delta} Bond`;
+    return withSnapshot(
+      state,
+      appendFeed(next, 'system', res.message, {
+        pills: [
+          res.reaction.toUpperCase(),
+          deltaPill,
+          ...(res.birthdayBonus ? ['Birthday ×3'] : []),
+          ...(res.fatigueMult < 1 ? [`Repeat ${Math.round(res.fatigueMult * 100)}%`] : []),
+        ],
+      }),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_ANSWER_ADVISE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const npc = base.entities[action.entityId];
+    if (!npc || npc.isPlayer) return state;
+    const res = answerAdvise(npc, action.choiceId, life);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [npc.id]: res.entity },
+    };
+    next = markStamp(next, 'advise_talk');
+    return withSnapshot(
+      state,
+      appendFeed(next, 'system', res.message, {
+        pills: ['Advise', `+${res.delta} Bond`],
+      }),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_CONFESS') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const player = base.partyIds.map((id) => base.entities[id]).find((e) => e?.isPlayer);
+    const npc = base.entities[action.entityId];
+    if (!player || !npc || npc.isPlayer) return state;
+    const res = attemptConfess(player, npc, base.entities, life.config, life.day);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [npc.id]: res.entity },
+    };
+    next = markStamp(next, 'advise_talk');
+    return withSnapshot(
+      state,
+      appendFeed(next, res.outcome === 'tension_conflict' ? 'warning' : 'system', res.message, {
+        pills: [res.outcome === 'tension_conflict' ? 'Tension' : 'Confession'],
+      }),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_SET_QPP') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const player = base.partyIds.map((id) => base.entities[id]).find((e) => e?.isPlayer);
+    const npc = base.entities[action.entityId];
+    if (!player || !npc || npc.isPlayer) return state;
+    const res = attemptSetQpp(player, npc, life.config, life.day);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    return withSnapshot(
+      state,
+      appendFeed(
+        { ...base, entities: { ...base.entities, [npc.id]: res.entity } },
+        'system',
+        res.message,
+        { pills: ['QPP'] },
+      ),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_STAY_PLATONIC') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const npc = base.entities[action.entityId];
+    if (!npc || npc.isPlayer) return state;
+    const res = stayPlatonic(npc, life.day);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    return withSnapshot(
+      state,
+      appendFeed(
+        { ...base, entities: { ...base.entities, [npc.id]: res.entity } },
+        'system',
+        res.message,
+        { pills: ['Platonic'] },
+      ),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_APOLOGIZE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const npc = base.entities[action.entityId];
+    if (!npc || npc.isPlayer) return state;
+    const res = apologizeToNpc(npc, life);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [npc.id]: res.entity },
+    };
+    const slotRes = advanceLifeSlot(next, ruleset, pack, {
+      strenuous: false,
+      reason: `Talked things through with ${npc.name}.`,
+    });
+    next = slotRes.slept
+      ? syncEntityLocationsForSlot(resetDailyRelationships(slotRes.state))
+      : syncEntityLocationsForSlot(slotRes.state);
+    if (slotRes.slept) {
+      const rentRes = processSundayRentRollover(next, life.day);
+      next = rentRes.state;
+      if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    }
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    next = appendFeed(next, 'system', res.message, {
+      pills: ['Cleared Tension', `+${res.delta} Bond`, ...slotRes.pills],
+    });
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_ADVANCE_READY_TIER') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const npc = base.entities[action.entityId];
+    if (!npc || npc.isPlayer) return state;
+    const res = advanceReadyTier(npc, life.day);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    let nextLife = life;
+    let extraNote = '';
+    const updatedRel = res.entity.relationship;
+    if (updatedRel?.tier === 5) {
+      const ks = getTier5KeepsakeAndTitle(res.entity, updatedRel.status);
+      const existingKs = life.keepsakes ?? [];
+      const nextKeepsakes = existingKs.some((k) => k.id === ks.id)
+        ? existingKs
+        : [...existingKs, { ...ks, entityId: npc.id, day: life.day, routeStatus: updatedRel.status }];
+      const nextTitles = Array.from(new Set([...(life.earnedTitles ?? []), ks.titleUnlocked]));
+      const nextAlbum = [...(life.memoryAlbum ?? [])];
+      if (!nextAlbum.some((m) => m.id === `mem_t5_${npc.id}`)) {
+        nextAlbum.push({
+          id: `mem_t5_${npc.id}`,
+          title: `Tier 5 · ${npc.name}`,
+          day: life.day,
+          season: life.season,
+          venueNodeId: base.currentNodeId,
+          entityIds: [npc.id],
+          summary: ks.description,
+          kind: 'tier5',
+        });
+      }
+      nextLife = {
+        ...life,
+        keepsakes: nextKeepsakes,
+        earnedTitles: nextTitles,
+        activeTitle: life.activeTitle ?? ks.titleUnlocked,
+        memoryAlbum: nextAlbum,
+      };
+      extraNote = ` Keepsake: ${ks.name} · Title: “${ks.titleUnlocked}”.`;
+    }
+    return withSnapshot(
+      state,
+      appendFeed(
+        { ...base, lifeSim: nextLife, entities: { ...base.entities, [npc.id]: res.entity } },
+        'system',
+        `${res.message}${extraNote}`,
+        { pills: [`Tier ${res.entity.relationship?.tier}`, ...(updatedRel?.tier === 5 ? ['Keepsake!'] : [])] },
+      ),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_USE_SNACK') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const invIdx = base.inventory.findIndex((e) => e.itemId === action.itemId && e.qty > 0);
+    if (invIdx === -1) return state;
+    const item = getItemDef(pack, action.itemId);
+    if (!item || (!item.energyRestore && !item.moodRestore)) return state;
+    const nextInv = base.inventory
+      .map((entry, idx) => (idx === invIdx ? { ...entry, qty: entry.qty - 1 } : entry))
+      .filter((entry) => entry.qty > 0);
+    const energy = Math.min(life.maxEnergy, life.energy + (item.energyRestore ?? 0));
+    const mood = Math.min(100, life.mood + (item.moodRestore ?? 0));
+    const condition = computeCondition(mood, energy, life.lateNightFatigue);
+    const next: GameStateSnapshot = {
+      ...base,
+      inventory: nextInv,
+      lifeSim: { ...life, energy, mood, condition },
+    };
+    const pills = [
+      ...(item.energyRestore ? [`+${item.energyRestore} En`] : []),
+      ...(item.moodRestore ? [`+${item.moodRestore} Mood`] : []),
+    ];
+    return withSnapshot(
+      state,
+      appendFeed(next, 'system', `Had ${item.name}.`, { pills }),
+      true,
+    );
+  }
+
+  if (action.type === 'SOL_UPDATE_PROFILE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life') return state;
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const nextAgeRaw = action.patch.age !== undefined ? action.patch.age : ent.lifeProfile?.age;
+    const ageCheck = validateAdultAge(nextAgeRaw);
+    if (!ageCheck.ok) {
+      return withSnapshot(
+        state,
+        appendFeed(stripPrevious(state), 'warning', ageCheck.error, { pills: ['Age 18+'] }),
+        false,
+      );
+    }
+    const existing = ent.lifeProfile;
+    const nextPronouns = action.patch.pronouns ?? existing?.pronouns;
+    if (!nextPronouns) return state;
+    const merged: LifeProfile = {
+      ...(existing ?? { age: ageCheck.age, pronouns: nextPronouns }),
+      ...action.patch,
+      age: ageCheck.age,
+      pronouns: nextPronouns,
+    };
+    const pronounLabel = formatPronounLabel(merged.pronouns);
+    const updated: Entity = {
+      ...ent,
+      age: String(merged.age),
+      pronouns: pronounLabel,
+      profile: {
+        ...(ent.profile ?? {}),
+        age: String(merged.age),
+        gender: merged.genderIdentity ?? ent.profile?.gender,
+        outfit: merged.outfitStyle ?? ent.profile?.outfit,
+      },
+      lifeProfile: merged,
+    };
+    return {
+      ...state,
+      entities: { ...state.entities, [ent.id]: updated },
+    };
+  }
+
+  if (action.type === 'SOL_OPEN_PHONE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const next = runPhoneTriggers(base);
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SOL_MARK_THREAD_READ') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const life = state.lifeSim;
+    const phone = ensurePhoneState(life);
+    const nextPhone = markThreadRead(phone, action.entityId);
+    if (nextPhone === phone) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...life,
+        phone: nextPhone,
+      },
+    };
+  }
+
+  if (action.type === 'SOL_REPLY_PHONE_CHOICE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = applyPhoneChoice(base, action.entityId, action.messageId, action.choiceId);
+    if (!res.ok) return state;
+    const next = appendFeed(res.state, 'system', res.summary, {
+      pills: [
+        'Phone',
+        ...(res.bondDelta ? [`${res.bondDelta >= 0 ? '+' : ''}${res.bondDelta} Bond`] : []),
+        ...(res.moodDelta ? [`${res.moodDelta >= 0 ? '+' : ''}${res.moodDelta} Mood`] : []),
+        ...(res.scheduledEntry ? ['Scheduled'] : []),
+      ],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SOL_WORK_SHIFT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const prevDay = base.lifeSim!.day;
+    const job = HARBORLIGHT_JOBS.find((j) => j.id === action.jobId);
+    if (!job) return state;
+    const res = performJobShift(base, job, ruleset, pack);
+    if (!res.ok) return state;
+    let next = res.slept
+      ? syncEntityLocationsForSlot(resetDailyRelationships(res.state))
+      : syncEntityLocationsForSlot(res.state);
+    next = markStamp(next, 'work_shift');
+    if (res.slept) {
+      const rentRes = processSundayRentRollover(next, prevDay);
+      next = rentRes.state;
+      if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    }
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    next = appendFeed(next, 'system', res.message, { pills: res.pills });
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_ENROLL_SHIFT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const life = state.lifeSim;
+    const prev = life.jobProgress?.[action.jobId] ?? { level: 1 as const, shiftsCompleted: 0, enrolled: false };
+    return {
+      ...state,
+      lifeSim: {
+        ...life,
+        jobProgress: {
+          ...(life.jobProgress ?? {}),
+          [action.jobId]: { ...prev, enrolled: action.enrolled },
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_TRAIN_ACTIVITY') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const prevDay = base.lifeSim!.day;
+    const venueNodeId = action.venueNodeId ?? base.currentNodeId;
+    const res = performTrainActivity(base, action.statKey, action.label, venueNodeId, ruleset, pack);
+    if (!res.ok) return state;
+    let next = res.slept
+      ? syncEntityLocationsForSlot(resetDailyRelationships(res.state))
+      : syncEntityLocationsForSlot(res.state);
+    next = markStamp(next, 'train_study');
+    if (res.slept) {
+      const rentRes = processSundayRentRollover(next, prevDay);
+      next = rentRes.state;
+      if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    }
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    next = appendFeed(next, 'system', res.message, { pills: res.pills });
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_PAY_RENT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = payRentNow(base, action.mode ?? 'pay');
+    const next = appendFeed(res.state, res.ok ? 'system' : 'warning', res.message, {
+      pills: res.ok ? [action.mode === 'loan' ? 'Harbor Loan' : 'Rent Paid'] : ['Rent'],
+    });
+    return withSnapshot(state, next, res.ok);
+  }
+
+  if (action.type === 'SOL_CLAIM_STAMP_REWARD') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = claimWeeklyStampReward(base);
+    const next = appendFeed(res.state, res.ok ? 'system' : 'warning', res.message, {
+      pills: res.ok ? ['Stamp Bonus', '+60¢'] : ['Stamp Card'],
+    });
+    return withSnapshot(state, next, res.ok);
+  }
+
+  if (action.type === 'SOL_TRIGGER_ENCOUNTER') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const life = state.lifeSim;
+    const targetId = action.eventId ?? rollStreetEncounter(stripPrevious(state), state.currentNodeId, HARBORLIGHT_EVENTS)?.id;
+    if (!targetId) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...life,
+        activeEventId: targetId,
+      },
+    };
+  }
+
+  if (action.type === 'SOL_CLEAR_ACTIVE_EVENT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        activeEventId: null,
+      },
+    };
+  }
+
+  if (action.type === 'SOL_RESOLVE_EVENT_CHOICE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const ev = HARBORLIGHT_EVENTS.find((e) => e.id === action.eventId);
+    if (!ev) return state;
+    const res = resolveEventChoice(base, ev, action.choiceId);
+    const next = appendFeed(res.state, res.ok ? 'system' : 'warning', res.message, { pills: res.pills });
+    return withSnapshot(state, next, res.ok);
+  }
+
+  if (action.type === 'SOL_COMPLETE_ERRAND') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    const idx = base.bounties.findIndex((b) => b.id === action.questId && b.status === 'active');
+    if (idx === -1) return state;
+    const quest = base.bounties[idx];
+    const nextBounties = base.bounties.map((b, i) =>
+      i === idx ? { ...b, progress: b.requiredCount, status: 'turned_in' as const } : b,
+    );
+    const nextEntities = { ...base.entities };
+    let bondPill = '';
+    const giver = Object.values(nextEntities).find(
+      (e) => !e.isPlayer && (e.name === quest.giverName || e.lifeProfile?.homeNodeId === quest.giverNodeId),
+    );
+    if (giver) {
+      const rel = giver.relationship ?? createInitialRelationship({ met: true });
+      const bRes = applyBondDelta(rel, 25, {
+        pace: life.config.bondPace,
+        currentDay: life.day,
+        source: 'hangout',
+      });
+      nextEntities[giver.id] = { ...giver, relationship: bRes.relationship };
+      bondPill = `+${bRes.appliedDelta} Bond`;
+    }
+    let next: GameStateSnapshot = {
+      ...base,
+      bounties: nextBounties,
+      entities: nextEntities,
+      currencies: { ...base.currencies, gold: (base.currencies.gold ?? 0) + quest.rewardGold },
+    };
+    next = markStamp(next, 'visit_errand');
+    next = appendFeed(
+      next,
+      'quest',
+      `Errand completed: ${quest.title} (+${quest.rewardGold}¢${bondPill ? `, ${bondPill} with ${giver?.name}` : ''}).`,
+      { pills: ['Errand', `+${quest.rewardGold}¢`, ...(bondPill ? [bondPill] : [])] },
+    );
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_SCHEDULE_DATE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = scheduleDate(base, action);
+    const next = appendFeed(res.state, res.conflicts.length > 0 ? 'warning' : res.ok ? 'system' : 'warning', res.message, {
+      pills: res.ok ? (res.conflicts.length > 0 ? ['Conflict!', 'Scheduled'] : ['Scheduled']) : ['Date'],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SOL_CANCEL_DATE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = cancelScheduledDate(base, action.dateId);
+    const next = appendFeed(res.state, 'system', res.message, { pills: ['Cancelled'] });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SOL_START_DATE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = startDateSession(base, action.entityIds, action.venueNodeId ?? base.currentNodeId, action.profileId ?? 'date');
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message), false);
+    }
+    return withSnapshot(state, appendFeed(res.state, 'system', res.message, { pills: ['ScenePulse'] }), false);
+  }
+
+  if (action.type === 'SOL_SCENE_BEAT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim?.activeDate) return state;
+    const base = stripPrevious(state);
+    const life = base.lifeSim!;
+    if (action.quickResolve) {
+      const profile = getSceneProfile(life.activeDate!.profileId);
+      const resolved = quickResolveScenePulse(life.activeDate!, profile);
+      const next: GameStateSnapshot = {
+        ...base,
+        lifeSim: { ...life, activeDate: resolved },
+      };
+      return withSnapshot(state, appendFeed(next, 'system', resolved.summary ?? 'Quick-resolved scene.', { pills: ['Quick Resolve'] }), false);
+    }
+    const res = applyDateSceneBeat(base, { actionId: action.actionId, freeformText: action.freeformText });
+    if (!res.ok) return state;
+    return withSnapshot(state, res.state, false);
+  }
+
+  if (action.type === 'SOL_APPLY_MINIGAME_RESULT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = applyMinigameBonusToDate(base, action.game, action.score);
+    return withSnapshot(
+      state,
+      appendFeed(res.state, 'system', res.message, {
+        pills: ['Minigame', `${Math.round(action.score)}/100`, ...(res.revealedTag ? [`#${res.revealedTag}`] : [])],
+      }),
+      false,
+    );
+  }
+
+  if (action.type === 'SOL_TOGGLE_SCENE_PULSE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    return {
+      ...state,
+      lifeSim: { ...state.lifeSim, showScenePulse: action.visible },
+    };
+  }
+
+  if (action.type === 'SOL_SET_ACTIVE_TITLE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    return {
+      ...state,
+      lifeSim: { ...state.lifeSim, activeTitle: action.title },
+    };
+  }
+
+  if (action.type === 'SOL_EQUIP_OUTFIT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
+    if (!player?.lifeProfile) return state;
+    const style = action.outfitStyle.trim().toLowerCase() || 'casual';
+    return withSnapshot(
+      state,
+      appendFeed(
+        {
+          ...stripPrevious(state),
+          entities: {
+            ...state.entities,
+            [player.id]: {
+              ...player,
+              lifeProfile: { ...player.lifeProfile, outfitStyle: style },
+            },
+          },
+        },
+        'system',
+        `Changed outfit style to ${style}.`,
+        { pills: [`Outfit: ${style}`] },
+      ),
+      false,
+    );
+  }
+
+  if (action.type === 'EDIT_FEED_ENTRY') {
+    const cleaned = action.text.trim();
+    if (!cleaned) return state;
+    return withSnapshot(
+      state,
+      {
+        ...stripPrevious(state),
+        feed: state.feed.map((entry) =>
+          entry.id === action.entryId ? { ...entry, text: cleaned } : entry,
+        ),
+      },
+      false,
+    );
+  }
+
+  if (action.type === 'SWIPE_FEED_ENTRY') {
+    return {
+      ...state,
+      feed: state.feed.map((entry) => {
+        if (entry.id !== action.entryId || !entry.alternatives || entry.alternatives.length < 2) {
+          return entry;
+        }
+        const len = entry.alternatives.length;
+        const cur = entry.activeAltIndex ?? 0;
+        const nextIdx = (cur + (action.direction === 'next' ? 1 : -1) + len) % len;
+        return {
+          ...entry,
+          text: entry.alternatives[nextIdx],
+          activeAltIndex: nextIdx,
+        };
+      }),
+    };
+  }
+
+  if (action.type === 'SOL_PROMOTE_AMBIENT_NPC') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = promoteAmbientNpcToBonds(base, action.ambientId, pack, action.options);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message, { pills: ['Age 18+'] }), false);
+    }
+    return withSnapshot(state, appendFeed(res.state, 'system', res.message, { pills: ['Promoted'] }), false);
+  }
+
+  if (action.type === 'SOL_ADD_CUSTOM_CONTACT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const base = stripPrevious(state);
+    const res = createCustomBondContact(base, pack, action);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', res.message, { pills: ['Age 18+'] }), false);
+    }
+    return withSnapshot(state, appendFeed(res.state, 'system', res.message, { pills: ['New Contact'] }), false);
+  }
+
+  if (action.type === 'SOL_ARCHIVE_NPC') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const npc = state.entities[action.entityId];
+    if (!npc || npc.isPlayer || !npc.relationship) return state;
+    return {
+      ...state,
+      entities: {
+        ...state.entities,
+        [npc.id]: {
+          ...npc,
+          relationship: { ...npc.relationship, archived: action.archived },
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_APPEND_PHONE_AI_REPLY') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const life = state.lifeSim;
+    let phone = ensurePhoneState(life);
+    const ts = `D${life.day} ${life.slot}`;
+    phone = appendPhoneMessage(phone, action.entityId, {
+      id: `pm_p_${state.nextIdCounter}`,
+      sender: 'player',
+      text: action.playerText.trim(),
+      day: life.day,
+      slot: life.slot,
+      timestampLabel: ts,
+    });
+    phone = appendPhoneMessage(phone, action.entityId, {
+      id: `pm_n_${state.nextIdCounter + 1}`,
+      sender: 'npc',
+      text: action.npcReply.trim(),
+      day: life.day,
+      slot: life.slot,
+      timestampLabel: ts,
+    });
+    return {
+      ...state,
+      nextIdCounter: state.nextIdCounter + 2,
+      lifeSim: { ...life, phone },
+    };
+  }
+
+  if (action.type === 'SOL_BEGIN_EXPLICIT_SCENE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || state.lifeSim?.config.contentMode !== 'explicit') {
+      return state;
+    }
+    const base = stripPrevious(state);
+    const created = createActiveExplicitScene(base, action.partnerIds, {
+      tempo: action.tempo,
+      position: action.position,
+      customPosition: action.customPosition,
+    });
+    if (!created.ok) {
+      return withSnapshot(state, appendFeed(base, 'warning', created.reason, { pills: ['Locked'] }), false);
+    }
+    const names = created.scene.partnerIds.map((id) => base.entities[id]?.name ?? id).join(' & ');
+    return withSnapshot(
+      state,
+      appendFeed(
+        { ...base, lifeSim: { ...base.lifeSim!, activeScene: created.scene } },
+        'system',
+        `Started explicit scene with ${names} (${created.scene.tempo}, ${created.scene.position}).`,
+        { pills: ['Explicit Scene', `Heat ${created.scene.heat}/3`] },
+      ),
+      false,
+    );
+  }
+
+  if (action.type === 'SOL_EXPLICIT_COMMAND') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim?.activeScene) return state;
+    const base = stripPrevious(state);
+    const res = applyExplicitCommand(base, {
+      commandId: action.commandId,
+      tempo: action.tempo,
+      note: action.note,
+      targetId: action.targetId,
+      position: action.position,
+      customPosition: action.customPosition,
+    });
+    if (!res.ok) return state;
+    let next = res.state;
+    const pills = res.wrapped
+      ? ['Scene Ended']
+      : [`Heat ${next.lifeSim?.activeScene?.heat ?? 0}/3`, ...(res.discoveryNotes.length > 0 ? ['Discovered!'] : [])];
+    next = appendFeed(next, 'system', res.summary, { pills });
+    for (const note of res.discoveryNotes) {
+      next = appendFeed(next, 'system', note, { pills: ['Discovery'] });
+    }
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SOL_SET_EXPLICIT_TEMPO') {
+    if (!state.lifeSim?.activeScene) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        activeScene: { ...state.lifeSim.activeScene, tempo: action.tempo },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_SET_EXPLICIT_TARGET') {
+    if (!state.lifeSim?.activeScene) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        activeScene: { ...state.lifeSim.activeScene, targetId: action.targetId },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_SET_EXPLICIT_POSITION') {
+    if (!state.lifeSim?.activeScene) return state;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        activeScene: {
+          ...state.lifeSim.activeScene,
+          position: action.position,
+          customPosition: action.customPosition ?? state.lifeSim.activeScene.customPosition,
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_SET_EXPLICIT_PREFS') {
+    if (!state.lifeSim) return state;
+    const nextBeatLength = action.beatLength ?? state.lifeSim.explicitBeatLength;
+    const nextPacing = action.pacing ?? state.lifeSim.explicitPacing;
+    return {
+      ...state,
+      lifeSim: {
+        ...state.lifeSim,
+        explicitBeatLength: nextBeatLength,
+        explicitPacing: nextPacing,
+        activeScene: state.lifeSim.activeScene
+          ? {
+              ...state.lifeSim.activeScene,
+              beatLength: nextBeatLength ?? state.lifeSim.activeScene.beatLength,
+              pacing: nextPacing ?? state.lifeSim.activeScene.pacing,
+            }
+          : state.lifeSim.activeScene,
+      },
+    };
+  }
+
+  if (action.type === 'SOL_END_EXPLICIT_SCENE') {
+    if (!state.lifeSim?.activeScene) return state;
+    const base = stripPrevious(state);
+    const res = endExplicitScene(base);
+    return withSnapshot(
+      state,
+      appendFeed(res.state, 'system', res.summary, { pills: ['Scene Ended'] }),
+      false,
+    );
+  }
+
+  if (action.type === 'SOL_UPDATE_SEX_PROFILE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || state.lifeSim?.config.contentMode !== 'explicit') {
+      return state;
+    }
+    const npc = state.entities[action.entityId];
+    if (!npc || !npc.lifeProfile) return state;
+    return {
+      ...state,
+      entities: {
+        ...state.entities,
+        [npc.id]: {
+          ...npc,
+          lifeProfile: { ...npc.lifeProfile, ...action.patch },
+        },
+      },
+    };
+  }
+
+  if (action.type === 'SOL_SET_MEMORY_CG') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim) return state;
+    const nextAlbum = (state.lifeSim.memoryAlbum ?? []).map((entry) =>
+      entry.id === action.memoryId ? { ...entry, cgAssetId: action.assetId } : entry,
+    );
+    return {
+      ...state,
+      lifeSim: { ...state.lifeSim, memoryAlbum: nextAlbum },
+    };
+  }
+
+  if (action.type === 'SOL_FINISH_DATE') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life' || !state.lifeSim?.activeDate) return state;
+    const base = stripPrevious(state);
+    const prevDay = base.lifeSim!.day;
+    const res = finishDateSession(base, ruleset, pack);
+    if (!res.ok) return state;
+    let next = res.slept
+      ? syncEntityLocationsForSlot(resetDailyRelationships(res.state))
+      : syncEntityLocationsForSlot(res.state);
+    if (res.slept) {
+      const rentRes = processSundayRentRollover(next, prevDay);
+      next = rentRes.state;
+      if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    }
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    next = appendFeed(next, 'system', res.message, { pills: res.pills });
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_PASS_SLOT') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life') return state;
+    const base = stripPrevious(state);
+    const prevDay = base.lifeSim?.day ?? 1;
+    const res =
+      (action.mode ?? 'relax') === 'relax'
+        ? relaxLifeSlot(base, ruleset, pack)
+        : advanceLifeSlot(base, ruleset, pack, {
+            strenuous: action.strenuous,
+            energyDelta: action.energyDelta,
+            moodDelta: action.moodDelta,
+            reason: action.reason,
+          });
+    let next = res.slept
+      ? syncEntityLocationsForSlot(resetDailyRelationships(res.state))
+      : syncEntityLocationsForSlot(res.state);
+    if (res.slept) {
+      const rentRes = processSundayRentRollover(next, prevDay);
+      next = rentRes.state;
+      if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    }
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    for (const msg of res.messages) {
+      next = appendFeed(next, 'system', msg, { pills: res.pills });
+    }
+    return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'SOL_SLEEP') {
+    if ((state.gameMode ?? 'rpg') !== 'slice_of_life') return state;
+    const base = stripPrevious(state);
+    const prevDay = base.lifeSim?.day ?? 1;
+    const res = sleepLifeRollover(base, ruleset, pack, {
+      lateNight: action.lateNight,
+      reason: action.reason,
+    });
+    let next = syncEntityLocationsForSlot(resetDailyRelationships(res.state));
+    const rentRes = processSundayRentRollover(next, prevDay);
+    next = rentRes.state;
+    if (rentRes.message) next = appendFeed(next, rentRes.overdue ? 'warning' : 'system', rentRes.message, { pills: [rentRes.overdue ? 'Overdue' : 'Rent Paid'] });
+    if (next.lifeSim) {
+      const missedRes = checkMissedScheduledDates(next, next.lifeSim.day, next.lifeSim.slot);
+      next = missedRes.state;
+      for (const mm of missedRes.missedMessages) {
+        next = appendFeed(next, 'warning', mm, { pills: ['Stood Up', 'Tension'] });
+      }
+    }
+    next = runPhoneTriggers(next);
+    for (const msg of res.messages) {
+      next = appendFeed(next, 'system', msg, { pills: res.pills });
+    }
+    return withSnapshot(state, next, true);
   }
 
   if (action.type === 'ALLOCATE_STAT_POINTS') {
@@ -1176,7 +2402,17 @@ export function dispatchGameAction(
         op.op === 'set_flag' ||
         op.op === 'advance_time' ||
         op.op === 'rest' ||
-        op.op === 'grant_xp'
+        op.op === 'grant_xp' ||
+        op.op === 'adjust_bond' ||
+        op.op === 'adjust_life_stat' ||
+        op.op === 'adjust_energy_mood' ||
+        op.op === 'gift_item' ||
+        op.op === 'log_relationship_milestone' ||
+        op.op === 'propose_date' ||
+        op.op === 'send_phone_ping' ||
+        op.op === 'update_life_profile_discovery' ||
+        op.op === 'begin_scene' ||
+        op.op === 'escalate_intimacy'
       ) {
         continue; // handled inside applyValidatedEnvelopeExtras below
       }
@@ -1291,6 +2527,7 @@ export function dispatchGameAction(
         usagePill: action.usagePill,
         inspectorId: action.inspectorId,
         turnCountForCodex: state.turnCount,
+        npcSheetSchema: action.npcSheetSchema,
       },
     );
     next = extraRes.state;
@@ -1408,6 +2645,7 @@ export function dispatchGameAction(
       if (base.combat?.active) {
         return withSnapshot(state, appendFeed(base, 'warning', 'Cannot travel during combat! Flee or defeat enemies first.'), false);
       }
+      const isSol = (base.gameMode ?? 'rpg') === 'slice_of_life' && Boolean(base.lifeSim);
       const currentNode = findWorldNode(pack, base, base.currentNodeId);
       const normTarget = action.toNodeId.trim().toLowerCase();
       const exit = currentNode?.exits.find(
@@ -1417,7 +2655,9 @@ export function dispatchGameAction(
       );
       const resolvedNodeId = exit?.toNodeId ?? action.toNodeId;
       if (resolvedNodeId === base.currentNodeId) return state;
-      const isFastTravel = !exit && Boolean(action.allowFastTravel && base.visitedNodeIds.includes(resolvedNodeId));
+      const isFastTravel =
+        !exit &&
+        Boolean((action.allowFastTravel || isSol) && base.visitedNodeIds.includes(resolvedNodeId));
       if (!exit && !isFastTravel) return state;
       if (exit?.uncharted) {
         return withSnapshot(
@@ -1434,26 +2674,45 @@ export function dispatchGameAction(
       const targetNode = findWorldNode(pack, base, resolvedNodeId);
       if (!targetNode) return state;
 
-      const travelMinutes = exit?.travelMinutes ?? 15;
+      // Free movement between town venues in Slice of Life costs 0 slots, 0 Energy, 0 minutes.
+      const travelMinutes = isSol ? 0 : (exit?.travelMinutes ?? 15);
       let next = base;
-      const clockRes = advanceClockMinutes(next, travelMinutes, ruleset, pack);
+      const clockRes = isSol
+        ? { state: next, messages: [] as string[] }
+        : advanceClockMinutes(next, travelMinutes, ruleset, pack);
       next = clockRes.state;
       const visited = next.visitedNodeIds.includes(targetNode.id)
         ? next.visitedNodeIds
         : [...next.visitedNodeIds, targetNode.id];
 
-      const hook = applyQuestEventHook(next.bounties, 'onNodeEntered', targetNode.id, 1);
+      const hook = isSol
+        ? { bounties: next.bounties, updates: [] as string[] }
+        : applyQuestEventHook(next.bounties, 'onNodeEntered', targetNode.id, 1);
       next = {
         ...next,
         currentNodeId: targetNode.id,
         visitedNodeIds: visited,
         bounties: hook.bounties,
       };
+      if (isSol && next.lifeSim && !next.lifeSim.activeEventId) {
+        const encounter = rollStreetEncounter(next, targetNode.id, HARBORLIGHT_EVENTS);
+        if (encounter) {
+          next = {
+            ...next,
+            lifeSim: {
+              ...next.lifeSim,
+              activeEventId: encounter.id,
+            },
+          };
+        }
+      }
       next = appendFeed(
         next,
         'narration',
-        `${isFastTravel ? 'Returned' : 'Traveled'} to ${targetNode.name} (${travelMinutes}m). ${targetNode.description}`,
-        { pills: [targetNode.safeZone ? 'Safe Zone' : 'Danger Zone'] },
+        isSol
+          ? `Walked over to ${targetNode.name}. ${targetNode.description}`
+          : `${isFastTravel ? 'Returned' : 'Traveled'} to ${targetNode.name} (${travelMinutes}m). ${targetNode.description}`,
+        { pills: isSol ? ['Free walk'] : [targetNode.safeZone ? 'Safe Zone' : 'Danger Zone'] },
       );
       for (const m of clockRes.messages) next = appendFeed(next, 'system', m, { pills: ['Clock Reset'] });
       for (const qm of hook.updates) next = appendFeed(next, 'quest', qm, { pills: ['Quest Updated'] });
@@ -1491,6 +2750,12 @@ export function dispatchGameAction(
 
     case 'REST_INN': {
       if (base.combat?.active) return state;
+      if ((base.gameMode ?? 'rpg') === 'slice_of_life' && base.lifeSim) {
+        const res = sleepLifeRollover(base, ruleset, pack, { reason: 'Turned in for the night.' });
+        let next = syncEntityLocationsForSlot(resetDailyRelationships(res.state));
+        for (const m of res.messages) next = appendFeed(next, 'system', m, { pills: res.pills });
+        return withSnapshot(state, next, true);
+      }
       const node = findWorldNode(pack, base, base.currentNodeId);
       const cost = node?.innCost ?? 0;
       const canRestHere = Boolean(node?.safeZone && (node.innCost !== undefined || node.nodeType === 'town'));
