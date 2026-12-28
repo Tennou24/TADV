@@ -452,9 +452,14 @@ export function acceptBounty(
   bounties: BountyQuest[],
   questId: string,
 ): { bounties: BountyQuest[]; accepted: BountyQuest | null } {
+  const norm = questId.trim().toLowerCase();
+  const target =
+    bounties.find((q) => q.status === 'available' && q.id === questId) ??
+    bounties.find((q) => q.status === 'available' && q.title.trim().toLowerCase() === norm);
+  if (!target) return { bounties, accepted: null };
   let accepted: BountyQuest | null = null;
   const next = bounties.map((q) => {
-    if (q.id === questId && q.status === 'available') {
+    if (q.id === target.id && q.status === 'available') {
       accepted = { ...q, status: 'active' };
       return accepted;
     }

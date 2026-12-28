@@ -1105,6 +1105,39 @@ export function dispatchGameAction(
       ) {
         continue; // handled inside applyValidatedEnvelopeExtras below
       }
+      const resolveCombatTargetId = (rawTarget: string): string => {
+        if (getCombatant(next, rawTarget)) return rawTarget;
+        const low = rawTarget.trim().toLowerCase();
+        if (low === 'player' || low === 'protagonist' || low === 'self') {
+          return next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer)?.id ?? rawTarget;
+        }
+        const enemyMatch = next.combat?.active
+          ? Object.values(next.combat.enemies).find((e) => !e.dead && e.name.toLowerCase() === low)
+          : undefined;
+        if (enemyMatch) return enemyMatch.id;
+        const allyMatch = Object.values(next.entities).find((e) => e.name.toLowerCase() === low);
+        return allyMatch?.id ?? rawTarget;
+      };
+      const resolveSkillId = (rawSkill: string): string => {
+        const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
+        if (getSkillDef(pack, rawSkill, next.combat, player)) return rawSkill;
+        const low = rawSkill.trim().toLowerCase();
+        const candidateIds = player?.equippedSkillIds?.length
+          ? player.equippedSkillIds
+          : player?.skillIds ?? [];
+        for (const sid of candidateIds) {
+          const def = getSkillDef(pack, sid, next.combat, player);
+          if (def && def.name.toLowerCase() === low) return def.id;
+        }
+        const packMatch = pack.skills.find((s) => s.name.toLowerCase() === low);
+        return packMatch?.id ?? rawSkill;
+      };
+      const resolveItemId = (rawItem: string): string => {
+        const allItems = [...pack.items, ...(next.dynamicItems ?? [])];
+        const low = rawItem.trim().toLowerCase();
+        const found = allItems.find((i) => i.id === rawItem || i.name.toLowerCase() === low);
+        return found?.id ?? rawItem;
+      };
       const mapped: GameAction | null = (() => {
         switch (op.op) {
           case 'travel':
@@ -1122,9 +1155,13 @@ export function dispatchGameAction(
           case 'end_combat':
             return { type: 'END_COMBAT', outcome: op.outcome, summary: op.summary };
           case 'attack':
-            return { type: 'COMBAT_ATTACK', targetId: op.targetId };
+            return { type: 'COMBAT_ATTACK', targetId: resolveCombatTargetId(op.targetId) };
           case 'skill':
-            return { type: 'COMBAT_SKILL', skillId: op.skillId, targetId: op.targetId };
+            return {
+              type: 'COMBAT_SKILL',
+              skillId: resolveSkillId(op.skillId),
+              targetId: resolveCombatTargetId(op.targetId),
+            };
           case 'guard':
             return { type: 'COMBAT_GUARD' };
           case 'move':
@@ -1132,7 +1169,11 @@ export function dispatchGameAction(
           case 'flee':
             return { type: 'COMBAT_FLEE' };
           case 'use_item':
-            return { type: 'USE_ITEM', itemId: op.itemId, targetId: op.targetId ?? next.partyIds[0] };
+            return {
+              type: 'USE_ITEM',
+              itemId: resolveItemId(op.itemId),
+              targetId: op.targetId ? resolveCombatTargetId(op.targetId) : next.partyIds[0],
+            };
           case 'talk_ambient':
             return { type: 'TALK_AMBIENT', npcId: op.npcId };
           case 'accept_bounty':
@@ -1342,7 +1383,10 @@ export function dispatchGameAction(
 
     case 'TALK_AMBIENT': {
       const node = findWorldNode(pack, base, base.currentNodeId);
-      const npc = node?.ambientNpcs.find((a) => a.id === action.npcId);
+      const lowNpc = action.npcId.trim().toLowerCase();
+      const npc = node?.ambientNpcs.find(
+        (a) => a.id === action.npcId || a.name.trim().toLowerCase() === lowNpc,
+      );
       if (!npc) return state;
       let next = base;
       if (npc.dialogueFlag && !next.dialogueFlags.includes(npc.dialogueFlag)) {

@@ -28,10 +28,15 @@ import {
 } from './inventory';
 import { buildRecruitedCompanionEntity } from './livingWorld';
 import {
+  normalizeCodexOp,
+  normalizeRawEngineOp,
+  normalizeRollRequest,
+  normalizeSegment,
+} from './llmOpNormalizer';
+import {
   DEFAULT_STORY_DIRECTOR,
   applyQuestEventHook,
   computeContractRewards,
-  normalizeContractFields,
 } from './quests';
 import { autoInvestSkillPoints } from './skillTree';
 import { grantXp, recalculateEntityDerived } from './stats';
@@ -371,16 +376,10 @@ function extractJsonCandidate(raw: string): string {
   return working;
 }
 
-function normalizeRawEngineOp(raw: unknown): unknown {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-  const cleaned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (v !== null && v !== undefined) cleaned[k] = v;
-  }
-  if (cleaned.op === 'create_contract') {
-    return normalizeContractFields(cleaned, 20, 60);
-  }
-  return cleaned;
+function formatFirstZodIssue(err: z.ZodError): string {
+  const firstIssue = err.issues[0];
+  if (!firstIssue) return '';
+  return ` (${firstIssue.path.length > 0 ? `${firstIssue.path.join('.')}: ` : ''}${firstIssue.message})`;
 }
 
 /**
@@ -421,11 +420,11 @@ export function repairAndValidateTurnEnvelope(
   const segments: LlmSegment[] = [];
   if (Array.isArray(obj.segments)) {
     for (let i = 0; i < obj.segments.length; i++) {
-      const res = SegmentSchema.safeParse(obj.segments[i]);
+      const res = SegmentSchema.safeParse(normalizeSegment(obj.segments[i]));
       if (res.success) {
         segments.push(res.data);
       } else {
-        warnings.push(`Skipped invalid segment #${i + 1}`);
+        warnings.push(`Skipped invalid segment #${i + 1}${formatFirstZodIssue(res.error)}`);
       }
     }
   }
@@ -439,11 +438,7 @@ export function repairAndValidateTurnEnvelope(
         engine_ops.push(res.data);
       } else {
         const rawOp = (obj.engine_ops[i] as { op?: string } | null)?.op ?? `#${i + 1}`;
-        const firstIssue = res.error.issues[0];
-        const detail = firstIssue
-          ? ` (${firstIssue.path.length > 0 ? `${firstIssue.path.join('.')}: ` : ''}${firstIssue.message})`
-          : '';
-        warnings.push(`Skipped op "${rawOp}"${detail}`);
+        warnings.push(`Skipped op "${rawOp}"${formatFirstZodIssue(res.error)}`);
       }
     }
   }
@@ -451,22 +446,22 @@ export function repairAndValidateTurnEnvelope(
   const codex_ops: LlmCodexOp[] = [];
   if (Array.isArray(obj.codex_ops)) {
     for (let i = 0; i < obj.codex_ops.length; i++) {
-      const res = CodexOpSchema.safeParse(obj.codex_ops[i]);
+      const res = CodexOpSchema.safeParse(normalizeCodexOp(obj.codex_ops[i]));
       if (res.success) {
         codex_ops.push(res.data);
       } else {
-        warnings.push(`Skipped invalid codex_op #${i + 1}`);
+        warnings.push(`Skipped invalid codex_op #${i + 1}${formatFirstZodIssue(res.error)}`);
       }
     }
   }
 
   let roll_request: LlmRollRequest | undefined;
   if (obj.roll_request && typeof obj.roll_request === 'object') {
-    const res = RollRequestSchema.safeParse(obj.roll_request);
+    const res = RollRequestSchema.safeParse(normalizeRollRequest(obj.roll_request));
     if (res.success) {
       roll_request = res.data;
     } else {
-      warnings.push('Skipped malformed roll_request');
+      warnings.push(`Skipped malformed roll_request${formatFirstZodIssue(res.error)}`);
     }
   }
 
@@ -591,11 +586,31 @@ export function applyValidatedEnvelopeExtras(
     return curNode?.ambientNpcs.find((a) => a.id === idOrName || a.name.toLowerCase() === lower);
   };
   const resolveEntityOrAmbient = (st: GameStateSnapshot, idOrName: string) => {
-    const ent = st.entities[idOrName] ?? Object.values(st.entities).find((e) => e.name.toLowerCase() === idOrName.trim().toLowerCase());
+    const lower = idOrName.trim().toLowerCase();
+    const ent =
+      st.entities[idOrName] ??
+      ((lower === 'player' || lower === 'protagonist' || lower === 'self')
+        ? st.partyIds.map((id) => st.entities[id]).find((e) => e?.isPlayer)
+        : Object.values(st.entities).find((e) => e.name.toLowerCase() === lower));
     if (ent && presentIds.has(ent.id)) return { kind: 'entity' as const, entity: ent };
     const amb = findAmbientInRoom(st, idOrName);
     if (amb) return { kind: 'ambient' as const, ambient: amb };
     return null;
+  };
+  const resolveEntityByIdOrName = (st: GameStateSnapshot, idOrName: string): Entity | undefined => {
+    const direct = getCombatant(st, idOrName) ?? st.entities[idOrName];
+    if (direct) return direct;
+    const lower = idOrName.trim().toLowerCase();
+    if (!lower) return undefined;
+    if (lower === 'player' || lower === 'protagonist' || lower === 'self') {
+      return st.partyIds.map((id) => st.entities[id]).find((e) => e?.isPlayer);
+    }
+    const byEntName = Object.values(st.entities).find((e) => e.name.toLowerCase() === lower);
+    if (byEntName) return byEntName;
+    if (st.combat?.active) {
+      return Object.values(st.combat.enemies).find((e) => e.name.toLowerCase() === lower);
+    }
+    return undefined;
   };
 
   // Apply non-dispatch entity/memory/affinity/ad-hoc/discovery/world/economy/cast ops directly here
@@ -715,7 +730,7 @@ export function applyValidatedEnvelopeExtras(
         appliedNotes.push(`Memory logged for ${amb.name}`);
       }
     } else if (op.op === 'adjust_hp' || op.op === 'adjust_mp') {
-      const ent = next.entities[op.entityId];
+      const ent = resolveEntityByIdOrName(next, op.entityId);
       if (!ent) {
         warnings.push(`Skipped ${op.op} (unknown entity "${op.entityId}")`);
         continue;
@@ -863,11 +878,15 @@ export function applyValidatedEnvelopeExtras(
       appliedNotes.push(`Contract +${quest.title}`);
     } else if (op.op === 'progress_contract') {
       const norm = op.title?.trim().toLowerCase();
-      const quest = (next.bounties ?? []).find(
-        (q) =>
-          q.status === 'active' &&
-          (op.questId ? q.id === op.questId : norm ? q.title.trim().toLowerCase() === norm : false),
-      );
+      const qidNorm = op.questId?.trim().toLowerCase();
+      const activeList = (next.bounties ?? []).filter((q) => q.status === 'active');
+      const quest =
+        activeList.find((q) => (op.questId && q.id === op.questId) || (norm && q.title.trim().toLowerCase() === norm)) ??
+        activeList.find(
+          (q) =>
+            (qidNorm && q.title.trim().toLowerCase() === qidNorm) ||
+            (norm && q.title.trim().toLowerCase().includes(norm)),
+        );
       if (!quest) {
         warnings.push(`Skipped progress_contract (no matching active contract)`);
         continue;
@@ -896,11 +915,15 @@ export function applyValidatedEnvelopeExtras(
       appliedNotes.push(`${quest.title} ${nextProgress}/${quest.requiredCount}`);
     } else if (op.op === 'complete_contract') {
       const norm = op.title?.trim().toLowerCase();
-      const quest = (next.bounties ?? []).find(
-        (q) =>
-          (q.status === 'active' || q.status === 'completed') &&
-          (op.questId ? q.id === op.questId : norm ? q.title.trim().toLowerCase() === norm : false),
-      );
+      const qidNorm = op.questId?.trim().toLowerCase();
+      const openList = (next.bounties ?? []).filter((q) => q.status === 'active' || q.status === 'completed');
+      const quest =
+        openList.find((q) => (op.questId && q.id === op.questId) || (norm && q.title.trim().toLowerCase() === norm)) ??
+        openList.find(
+          (q) =>
+            (qidNorm && q.title.trim().toLowerCase() === qidNorm) ||
+            (norm && q.title.trim().toLowerCase().includes(norm)),
+        );
       if (!quest) {
         warnings.push(`Skipped complete_contract (no matching contract)`);
         continue;
@@ -962,10 +985,18 @@ export function applyValidatedEnvelopeExtras(
       appliedNotes.push(`Clock +${clock.label}`);
     } else if (op.op === 'tick_clock') {
       const norm = op.label?.trim().toLowerCase();
+      const cidNorm = op.clockId?.trim().toLowerCase();
       const clocks = [...(next.storyClocks ?? [])];
-      const idx = clocks.findIndex((c) =>
+      let idx = clocks.findIndex((c) =>
         op.clockId ? c.id === op.clockId : norm ? c.label.trim().toLowerCase() === norm : false,
       );
+      if (idx === -1) {
+        idx = clocks.findIndex(
+          (c) =>
+            (cidNorm && c.label.trim().toLowerCase() === cidNorm) ||
+            (norm && c.label.trim().toLowerCase().includes(norm)),
+        );
+      }
       if (idx === -1) {
         warnings.push(`Skipped tick_clock (clock not found)`);
         continue;
@@ -1060,7 +1091,7 @@ export function applyValidatedEnvelopeExtras(
     } else if (op.op === 'equip_item') {
       const livePack = mergePack(next);
       const player = next.partyIds.map((id) => next.entities[id]).find((e) => e?.isPlayer);
-      const ent = op.entityId ? next.entities[op.entityId] : player;
+      const ent = op.entityId ? resolveEntityByIdOrName(next, op.entityId) : player;
       if (!ent) {
         warnings.push('Skipped equip_item (entity not found)');
         continue;
@@ -1278,33 +1309,41 @@ export function applyValidatedEnvelopeExtras(
       }
       appliedNotes.push(`Mood: ${cleanMood}`);
     } else if (op.op === 'apply_status') {
-      const target = getCombatant(next, op.entityId) ?? next.entities[op.entityId];
+      const target = resolveEntityByIdOrName(next, op.entityId);
       if (!target) {
         warnings.push(`Skipped apply_status (unknown "${op.entityId}")`);
         continue;
       }
-      const statusDef = ruleset.statusEffects.find((s) => s.key === op.statusKey);
+      const normStatus = op.statusKey.trim().toLowerCase();
+      const statusDef = ruleset.statusEffects.find(
+        (s) => s.key.toLowerCase() === normStatus || s.label.toLowerCase() === normStatus,
+      );
       if (!statusDef) {
         warnings.push(`Skipped apply_status (unknown status "${op.statusKey}")`);
         continue;
       }
       const dur = Math.max(1, Math.min(5, Math.round(op.duration ?? statusDef.defaultDuration ?? 2)));
-      const applied = applyStatusEffect(target, op.statusKey, dur, 'narrative', ruleset, mergePack(next));
+      const applied = applyStatusEffect(target, statusDef.key, dur, 'narrative', ruleset, mergePack(next));
       next = setCombatant(next, applied.entity);
       appliedNotes.push(`${target.name}: +${statusDef.label}(${dur}t)`);
     } else if (op.op === 'clear_status') {
-      const target = getCombatant(next, op.entityId) ?? next.entities[op.entityId];
+      const target = resolveEntityByIdOrName(next, op.entityId);
       if (!target) {
         warnings.push(`Skipped clear_status (unknown "${op.entityId}")`);
         continue;
       }
+      const normStatus = op.statusKey.trim().toLowerCase();
+      const statusDef = ruleset.statusEffects.find(
+        (s) => s.key.toLowerCase() === normStatus || s.label.toLowerCase() === normStatus,
+      );
+      const matchKey = statusDef?.key ?? op.statusKey;
       const updated = recalculateEntityDerived(
-        { ...target, statuses: target.statuses.filter((s) => s.key !== op.statusKey) },
+        { ...target, statuses: target.statuses.filter((s) => s.key.toLowerCase() !== matchKey.toLowerCase()) },
         ruleset,
         mergePack(next),
       );
       next = setCombatant(next, updated);
-      appliedNotes.push(`${target.name}: cleared ${op.statusKey}`);
+      appliedNotes.push(`${target.name}: cleared ${statusDef?.label ?? op.statusKey}`);
     } else if (op.op === 'set_flag') {
       const flag = op.flag.trim();
       if (!flag) continue;

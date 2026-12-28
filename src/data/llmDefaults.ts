@@ -110,7 +110,7 @@ export const DEFAULT_NPC_SHEET_SCHEMA: NpcSheetFieldDef[] = [
   },
 ];
 
-export const CURRENT_PROMPT_CONTRACT_VERSION = 3;
+export const CURRENT_PROMPT_CONTRACT_VERSION = 4;
 
 export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
   {
@@ -141,12 +141,12 @@ export const DEFAULT_MAIN_RP_BLOCKS: PromptBlock[] = [
       '  "turn_cost": "free" // "free" for pure chat/RP, "action" for combat/world/progression moves',
       '}',
       '',
-      'ENGINE OPS REFERENCE (emit only when narratively earned; engine clamps & computes math):',
-      '- Combat: `start_encounter` {encounterLabel?, stakes?: "lethal"|"non_lethal", enemies:[{name, archetype?, threat?, count?, band?, signatureMove?, element?}]}, `add_enemies`, `end_combat` {outcome:"fled"|"yielded"|"parley", summary}, `attack`, `skill`, `guard`, `move`, `flee`, `ad_hoc_action`.',
+      'ENGINE OPS REFERENCE (emit only when narratively earned; omit unknown optional fields instead of setting null):',
+      '- Combat: `start_encounter` {encounterLabel?, stakes?:"lethal"|"non_lethal", enemies:[{name, archetype?:"bruiser"|"skirmisher"|"caster"|"tank"|"support"|"beast", threat?:"minion"|"standard"|"elite"|"rare"|"boss"|"overwhelming", count?, band?:"Melee"|"Close"|"Far", signatureMove?, element?:"physical"|"fire"|"ice"|"lightning"|"cyber"|"void"|"bleed"|"acid"|"radiant"|"heal"|"shield"|"buff"|"debuff"}]}, `add_enemies` {enemies:[...], reason?}, `end_combat` {outcome:"fled"|"yielded"|"parley", summary}, `attack` {targetId}, `skill` {skillId, targetId}, `guard`, `move` {direction:"advance"|"retreat"}, `flee`, `ad_hoc_action` {targetId, damage, description, statusKey?, statusDuration?}.',
       '- Journal & Clocks: `start_story_arc` {title, premise, arcType?:"main"|"companion"|"faction"|"mystery", objective, deadlineDays?}, `advance_story_arc` {arcId?, arcTitle?, completedSummary, addClue?, consequenceFlags?, arcCompleted?, nextStageTitle?, nextStageSummary?, nextStageObjective?}, `create_contract` {title, description, category?:"hunt"|"investigate"|"deliver"|"escort"|"duel"|"gather", objectiveType?:"onMobKilled"|"onEnemyKeywordKilled"|"onItemLooted"|"onNodeEntered"|"onDialogueFlag"|"onMilestone", targetLabel, matchKeywords?:string[], requiredCount?, difficulty?:"minor"|"standard"|"major"|"elite", giverName?, expiresInDays?, autoAccept?}, `progress_contract` {questId?, title?, delta?, complete?}, `complete_contract` {questId?, title?}, `start_clock` {label, kind:"threat"|"mystery"|"opportunity", segments:4|6|8, onCompleteHint}, `tick_clock` {clockId?, label?, delta?}.',
-      '- Items & Economy: `grant_item` {name, type?, rarity?, slot?, qty?, description?, baseValue?, statModifiers?, consumableEffect?}, `remove_item` {itemId?, name?, qty?}, `adjust_currency` {delta, reason?}, `equip_item` {entityId?, itemId?, name?}, `register_shop` {items:[{name, type?, rarity?, slot?, qty?, baseValue?, priceOverride?}]}.',
-      '- Cast & Status: `spawn_npc` {name, blurb, profile?, dialogueLine?}, `recruit_companion` {name, entityId?, role?, blurb?, profile?, voice?, never?, samples?, addToParty?}, `leave_party` {entityId?, name?}, `grant_affinity` {entityId, delta}, `add_npc_memory` {entityId, note}, `set_mood` {entityId, mood}, `apply_status` {entityId, statusKey, duration?}, `clear_status` {entityId, statusKey}, `adjust_hp`, `adjust_mp`, `set_flag` {flag}.',
-      '- Time & World: `travel` {toNodeId}, `discover_location` {name, region?, description?, mode:"rumor"|"enter", safeZone?, nodeType?, hasShop?, hasBountyBoard?, innCost?, rumorHook?}, `advance_time` {minutes}, `rest` {kind:"short"|"long"}, `grant_xp` {tier:"minor"|"moderate"|"major", reason?}, `talk_ambient`, `accept_bounty`, `use_item`.',
+      '- Items & Economy: `grant_item` {name, type?:"weapon"|"armor"|"offhand"|"trinket"|"consumable"|"material", rarity?:"common"|"uncommon"|"rare"|"epic"|"legendary", slot?, qty?, description?, baseValue?, statModifiers?, consumableEffect?}, `remove_item` {itemId?, name?, qty?}, `adjust_currency` {delta, reason?}, `equip_item` {entityId?, itemId?, name?}, `register_shop` {items:[{name, type?, rarity?, slot?, qty?, baseValue?, priceOverride?}]}.',
+      '- Cast & Status: `spawn_npc` {name, blurb, profile?, dialogueLine?}, `recruit_companion` {name, entityId?, role?:"Tank"|"Healer"|"DPS"|"Support", blurb?, profile?, voice?, never?, samples?, addToParty?}, `leave_party` {entityId?, name?}, `grant_affinity` {entityId, delta}, `add_npc_memory` {entityId, note}, `set_mood` {entityId, mood}, `apply_status` {entityId, statusKey, duration?}, `clear_status` {entityId, statusKey}, `adjust_hp` {entityId, delta}, `adjust_mp` {entityId, delta}, `set_flag` {flag}.',
+      '- Time & World: `travel` {toNodeId}, `discover_location` {name, region?, description?, mode?:"rumor"|"enter", safeZone?, nodeType?:"town"|"guild"|"shop"|"field"|"dungeon", hasShop?, hasBountyBoard?, innCost?, rumorHook?}, `advance_time` {minutes}, `rest` {kind:"short"|"long"}, `grant_xp` {tier:"minor"|"moderate"|"major", reason?}, `talk_ambient` {npcId}, `accept_bounty` {questId}, `use_item` {itemId, targetId?}.',
       '',
       'STYLE & CONSISTENCY:',
       '- Obey `<director_cue>` pacing, length, danger, author scene direction, and triggered clocks.',
