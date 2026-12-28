@@ -46,11 +46,11 @@ function extractUsageTelemetry(
   hasExplicitCache: boolean,
   cacheableEstTokens = 0,
 ): TurnUsageRecord {
-  const u = (json.usage ?? {}) as Record<string, unknown>;
+  const u = ((json.usage ?? json.usageMetadata ?? {}) as Record<string, unknown>);
   const promptDetails = (u.prompt_tokens_details ?? u.input_tokens_details ?? {}) as Record<string, unknown>;
   const completionDetails = (u.completion_tokens_details ?? u.output_tokens_details ?? {}) as Record<string, unknown>;
 
-  const hasPromptTokens = u.prompt_tokens !== undefined;
+  const hasPromptTokens = u.prompt_tokens !== undefined || u.promptTokenCount !== undefined;
   const cachedReadTokens =
     Number(
       promptDetails.cached_tokens ??
@@ -67,14 +67,15 @@ function extractUsageTelemetry(
         0,
     ) || 0;
 
-  // OpenRouter/OpenAI Chat prompt_tokens and OpenAI Responses input_tokens include cached+write tokens;
-  // only Anthropic-direct Messages input_tokens excludes cache_read_input_tokens / cache_creation_input_tokens.
+  // OpenRouter/OpenAI Chat prompt_tokens, OpenAI Responses input_tokens, and Gemini usageMetadata.promptTokenCount
+  // all include cached tokens; only Anthropic-direct Messages input_tokens excludes cache_read/cache_creation.
   const isAnthropicDirectUsage =
     !hasPromptTokens &&
     u.input_tokens !== undefined &&
     u.input_tokens_details === undefined &&
     (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined);
-  const rawInputTokens = Number(u.prompt_tokens ?? u.input_tokens ?? estInputTokens) || 0;
+  const rawInputTokens =
+    Number(u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount ?? estInputTokens) || 0;
   const freshInputTokens = isAnthropicDirectUsage
     ? Math.max(0, rawInputTokens)
     : Math.max(0, rawInputTokens - cachedReadTokens - cacheWriteTokens);
@@ -82,9 +83,15 @@ function extractUsageTelemetry(
     ? freshInputTokens + cachedReadTokens + cacheWriteTokens
     : rawInputTokens;
 
-  const outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
-  const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0) || 0;
-  const totalTokens = Number(u.total_tokens ?? promptTokens + outputTokens) || 0;
+  const thoughtsTokens = Number(u.thoughtsTokenCount ?? 0) || 0;
+  const candidatesTokens = Number(u.candidatesTokenCount ?? 0) || 0;
+  const outputTokens =
+    u.completion_tokens !== undefined || u.output_tokens !== undefined
+      ? Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0
+      : candidatesTokens + thoughtsTokens;
+  const reasoningTokens = Number(completionDetails.reasoning_tokens ?? thoughtsTokens) || 0;
+  const totalTokens =
+    Number(u.total_tokens ?? u.totalTokenCount ?? promptTokens + outputTokens) || 0;
 
   let costUsd = Number(u.cost ?? 0) || 0;
   const cacheDiscountUsd = Number(u.cache_discount ?? 0) || 0;
@@ -170,7 +177,11 @@ export async function callLlmChatCompletion(options: {
   } = options;
 
   const base = profile.baseUrl.replace(/\/+$/, '');
+  const isGeminiNative =
+    profile.provider === 'custom_oai' &&
+    (profile.customOai.apiProtocol === 'gemini_native' || base.endsWith(':generateContent'));
   const isResponsesApi =
+    !isGeminiNative &&
     profile.provider === 'custom_oai' &&
     (profile.customOai.apiProtocol === 'responses' || base.endsWith('/responses'));
   const normalizedBase = base.endsWith('/chat/completions')
@@ -178,7 +189,14 @@ export async function callLlmChatCompletion(options: {
     : base.endsWith('/responses')
       ? base.slice(0, -'/responses'.length)
       : base;
-  const url = isResponsesApi ? `${normalizedBase}/responses` : `${normalizedBase}/chat/completions`;
+  const geminiRoot = normalizedBase.replace(/\/v1beta$/, '').replace(/\/v1$/, '');
+  const url = isGeminiNative
+    ? base.endsWith(':generateContent')
+      ? base
+      : `${geminiRoot}/v1beta/models/${encodeURIComponent(profile.model.trim())}:generateContent`
+    : isResponsesApi
+      ? `${normalizedBase}/responses`
+      : `${normalizedBase}/chat/completions`;
 
   const customHeaders = safeParseJsonObject(profile.customHeadersJson);
   const headers: Record<string, string> = {
@@ -187,7 +205,11 @@ export async function callLlmChatCompletion(options: {
   };
 
   if (profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+    if (isGeminiNative) {
+      headers['x-goog-api-key'] = profile.apiKey.trim();
+    } else {
+      headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+    }
   }
   if (profile.provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://maverick.local';
@@ -214,14 +236,95 @@ export async function callLlmChatCompletion(options: {
     },
     required: ['segments', 'turn_cost'],
   };
+  const geminiRpEnvelopeSchema = {
+    type: 'OBJECT',
+    properties: {
+      segments: { type: 'ARRAY', items: { type: 'OBJECT' } },
+      engine_ops: { type: 'ARRAY', items: { type: 'OBJECT' } },
+      codex_ops: { type: 'ARRAY', items: { type: 'OBJECT' } },
+      roll_request: { type: 'OBJECT', nullable: true },
+      turn_cost: { type: 'STRING', enum: ['free', 'action'] },
+    },
+    required: ['segments', 'turn_cost'],
+  };
+
+  const extractMsgText = (msg: BuiltChatMessage): string =>
+    typeof msg.content === 'string'
+      ? msg.content
+      : msg.content.map((p) => p.text).join('\n');
 
   let payload: Record<string, unknown>;
-  if (isResponsesApi) {
-    const extractMsgText = (msg: BuiltChatMessage): string =>
-      typeof msg.content === 'string'
-        ? msg.content
-        : msg.content.map((p) => p.text).join('\n');
+  if (isGeminiNative) {
+    const systemParts: string[] = [];
+    const contents: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
+    let passedLeadingSystem = false;
+    for (const msg of messages) {
+      const text = extractMsgText(msg);
+      if (!text.trim()) continue;
+      if (msg.role === 'system' && !passedLeadingSystem) {
+        systemParts.push(text);
+      } else {
+        passedLeadingSystem = true;
+        contents.push({
+          role: (msg.role as string) === 'assistant' ? 'model' : 'user',
+          parts: [{ text }],
+        });
+      }
+    }
 
+    const generationConfig: Record<string, unknown> = {
+      temperature: profile.temperature,
+      topP: profile.topP,
+      maxOutputTokens: effectiveMaxTokens,
+    };
+
+    if (profile.structuredOutputMode === 'json_object') {
+      generationConfig.responseMimeType = 'application/json';
+    } else if (profile.structuredOutputMode === 'json_schema') {
+      generationConfig.responseMimeType = 'application/json';
+      if (isRpTurnTask) {
+        generationConfig.responseSchema = geminiRpEnvelopeSchema;
+      }
+    }
+
+    if (extraBody.reasoning_effort !== undefined) {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: String(extraBody.reasoning_effort).toUpperCase(),
+      };
+    }
+    if (extraBody.thinkingConfig && typeof extraBody.thinkingConfig === 'object' && !Array.isArray(extraBody.thinkingConfig)) {
+      generationConfig.thinkingConfig = {
+        ...((generationConfig.thinkingConfig as Record<string, unknown>) ?? {}),
+        ...(extraBody.thinkingConfig as Record<string, unknown>),
+      };
+    }
+    if (extraBody.generationConfig && typeof extraBody.generationConfig === 'object' && !Array.isArray(extraBody.generationConfig)) {
+      Object.assign(generationConfig, extraBody.generationConfig as Record<string, unknown>);
+    }
+
+    const extraTopLevel: Record<string, unknown> = {};
+    const disallowedGeminiKeys = new Set([
+      'reasoning_effort',
+      'thinkingConfig',
+      'generationConfig',
+      'cachedContent',
+      'serviceTier',
+      'store',
+      'prompt_cache_key',
+    ]);
+    for (const [k, v] of Object.entries(extraBody)) {
+      if (!disallowedGeminiKeys.has(k)) extraTopLevel[k] = v;
+    }
+
+    payload = {
+      ...(systemParts.length > 0
+        ? { systemInstruction: { parts: [{ text: systemParts.join('\n\n') }] } }
+        : {}),
+      contents,
+      generationConfig,
+      ...extraTopLevel,
+    };
+  } else if (isResponsesApi) {
     const instructionParts: string[] = [];
     const inputItems: { role: 'user' | 'developer'; content: string }[] = [];
     let passedLeadingSystem = false;
@@ -419,9 +522,10 @@ export async function callLlmChatCompletion(options: {
     };
   }
 
+  const rawUsageSource = responseJson.usage ?? responseJson.usageMetadata;
   const rawUsage =
-    responseJson.usage && typeof responseJson.usage === 'object' && !Array.isArray(responseJson.usage)
-      ? (responseJson.usage as Record<string, unknown>)
+    rawUsageSource && typeof rawUsageSource === 'object' && !Array.isArray(rawUsageSource)
+      ? (rawUsageSource as Record<string, unknown>)
       : undefined;
 
   if (status < 200 || status >= 300) {
@@ -469,7 +573,35 @@ export async function callLlmChatCompletion(options: {
   let textContent = '';
   let reasoningOnly = false;
 
-  if (isResponsesApi) {
+  if (isGeminiNative) {
+    const candidates = Array.isArray(responseJson.candidates) ? responseJson.candidates : [];
+    const firstCandidate = (candidates[0] ?? {}) as {
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: unknown; thought?: unknown }> };
+    };
+    const rawFinish = typeof firstCandidate.finishReason === 'string' ? firstCandidate.finishReason : undefined;
+    finishReason =
+      rawFinish === 'MAX_TOKENS'
+        ? 'length'
+        : rawFinish === 'STOP'
+          ? 'stop'
+          : rawFinish;
+    const parts = Array.isArray(firstCandidate.content?.parts) ? firstCandidate.content.parts : [];
+    const textParts: string[] = [];
+    let sawReasoning = false;
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.thought === true) {
+        sawReasoning = true;
+        continue;
+      }
+      if (typeof part.text === 'string') {
+        textParts.push(part.text);
+      }
+    }
+    textContent = textParts.join('\n');
+    reasoningOnly = !textContent.trim() && sawReasoning;
+  } else if (isResponsesApi) {
     const incompleteDetails = responseJson.incomplete_details as { reason?: string } | undefined;
     finishReason =
       typeof incompleteDetails?.reason === 'string'
@@ -616,7 +748,11 @@ export async function fetchAvailableModels(
     ? base.slice(0, -'/chat/completions'.length)
     : base.endsWith('/responses')
       ? base.slice(0, -'/responses'.length)
-      : base;
+      : base.endsWith(':generateContent')
+        ? base.replace(/\/v1beta\/models\/[^/]+:generateContent$/, '/v1').replace(/\/v1\/models\/[^/]+:generateContent$/, '/v1')
+        : base.endsWith('/v1beta')
+          ? `${base.slice(0, -'/v1beta'.length)}/v1`
+          : base;
   const url = trimmedBase.endsWith('/models') ? trimmedBase : `${trimmedBase}/models`;
 
   const customHeaders = safeParseJsonObject(profile.customHeadersJson);

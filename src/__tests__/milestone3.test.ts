@@ -527,13 +527,19 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
       previousBlocks: builtBefore.blockBreakdown,
     });
 
-    // New template with custom_oai (implicit caching) must merge frozen + ongoing into ONE user message
-    const beforeHistText = String(builtBefore.messages[2].content);
-    const afterHistText = String(builtAfter.messages[2].content);
-    expect(builtBefore.messages.length).toBe(4);
-    expect(builtAfter.messages.length).toBe(4);
+    // Under implicit caching (custom_oai), each frozen chunk is emitted as its own immutable message
+    // so input[0] never mutates on subsequent turns, and the concatenated history remains a strict prefix
+    // with no FROZEN TIMELINE / RECENT TIMELINE heading shifts.
+    const beforeHistMsgs = builtBefore.messages.slice(2, -1).map((m) => String(m.content));
+    const afterHistMsgs = builtAfter.messages.slice(2, -1).map((m) => String(m.content));
+    expect(beforeHistMsgs.length).toBeGreaterThanOrEqual(2);
+    expect(afterHistMsgs.length).toBeGreaterThan(beforeHistMsgs.length);
+    expect(afterHistMsgs[0]).toBe(beforeHistMsgs[0]);
+    const beforeHistText = beforeHistMsgs.join('\n');
+    const afterHistText = afterHistMsgs.join('\n');
     expect(afterHistText.startsWith(beforeHistText)).toBe(true);
     expect(afterHistText).not.toContain('RECENT TIMELINE:');
+    expect(afterHistText).not.toContain('FROZEN TIMELINE:');
 
     // Frozen history diff must be flagged as appended (not broken/changed!)
     const histDiff = builtAfter.prefixDiffs.find((d) => d.blockId === 'blk_history');
@@ -575,7 +581,10 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
       targetId: 'all',
       previousBlocks: legacyBefore.blockBreakdown,
     });
-    expect(String(legacyAfter.messages[2].content).startsWith(String(legacyBefore.messages[2].content))).toBe(true);
+    const legacyBeforeHist = legacyBefore.messages.slice(2, -1).map((m) => String(m.content)).join('\n');
+    const legacyAfterHist = legacyAfter.messages.slice(2, -1).map((m) => String(m.content)).join('\n');
+    expect(String(legacyAfter.messages[2].content)).toBe(String(legacyBefore.messages[2].content));
+    expect(legacyAfterHist.startsWith(legacyBeforeHist)).toBe(true);
 
     // Verify x-request-id, rawUsage, and input_tokens_details.cached_tokens are captured
     const rawUsageObj = {
@@ -697,5 +706,100 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
     expect(res.usage.reasoningTokens).toBe(200);
     expect(res.usage.hitRatePct).toBe(71);
     expect(res.inspector.requestId).toBe('gw_resp_1');
+  });
+
+  it('supports Google Gemini Native (:generateContent) with x-goog-api-key, systemInstruction, and usageMetadata', async () => {
+    const state = createInitialGameState(RULESET, PACK, { seed: 102 });
+    const settings = createDefaultLlmSettings();
+    const geminiProfile = {
+      ...settings.profiles[1],
+      baseUrl: 'https://api.modelgo.ai/v1',
+      apiKey: 'mgk_gemini_test',
+      model: 'gemini-helium',
+      structuredOutputMode: 'json_schema' as const,
+      extraBodyJson: '{"reasoning_effort":"low","cachedContent":"should_strip","store":false}',
+      customOai: {
+        ...settings.profiles[1].customOai,
+        apiProtocol: 'gemini_native' as const,
+        promptCacheKey: true,
+      },
+    };
+
+    const built = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: geminiProfile,
+      userMessage: 'Check the rooftop barometer.',
+      targetId: 'all',
+    });
+
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      capturedUrl = url;
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      capturedBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                role: 'model',
+                parts: [
+                  { thought: true, text: 'Internal reasoning step' },
+                  { text: '{"segments":[{"type":"narration","text":"Pressure is steady."}],"turn_cost":"free"}' },
+                ],
+              },
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 8564,
+            cachedContentTokenCount: 5270,
+            candidatesTokenCount: 420,
+            thoughtsTokenCount: 310,
+            totalTokenCount: 9294,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'x-request-id': 'gw_gem_1' } },
+      );
+    }));
+
+    const res = await callLlmChatCompletion({
+      profile: geminiProfile,
+      task: 'main_rp',
+      campaignId: 'camp_gem',
+      ...built,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(capturedUrl).toBe('https://api.modelgo.ai/v1beta/models/gemini-helium:generateContent');
+    expect(capturedHeaders['x-goog-api-key']).toBe('mgk_gemini_test');
+    expect(capturedHeaders.Authorization).toBeUndefined();
+    expect(capturedBody.systemInstruction).toBeTruthy();
+    expect(Array.isArray(capturedBody.contents)).toBe(true);
+    expect(capturedBody.cachedContent).toBeUndefined();
+    expect(capturedBody.store).toBeUndefined();
+    expect(capturedBody.prompt_cache_key).toBeUndefined();
+    const genCfg = capturedBody.generationConfig as Record<string, unknown>;
+    expect(genCfg.responseMimeType).toBe('application/json');
+    expect(genCfg.responseSchema).toBeTruthy();
+    expect(genCfg.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+
+    expect(res.rawText).toContain('Pressure is steady.');
+    expect(res.rawText).not.toContain('Internal reasoning step');
+    expect(res.finishReason).toBe('stop');
+    expect(res.usage.cachedReadTokens).toBe(5270);
+    expect(res.usage.freshInputTokens).toBe(3294);
+    expect(res.usage.outputTokens).toBe(730);
+    expect(res.usage.reasoningTokens).toBe(310);
+    expect(res.usage.hitRatePct).toBe(62);
+    expect(res.inspector.requestId).toBe('gw_gem_1');
+    expect(res.inspector.rawUsage?.cachedContentTokenCount).toBe(5270);
+    expect(res.inspector.headers['x-goog-api-key']).toBe('••••');
   });
 });

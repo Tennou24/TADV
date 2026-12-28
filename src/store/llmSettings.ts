@@ -50,7 +50,10 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
         customOai: {
           ...defaults.profiles[1].customOai,
           ...(p.customOai ?? {}),
-          apiProtocol: p.customOai?.apiProtocol === 'responses' ? 'responses' : 'chat_completions',
+          apiProtocol:
+            p.customOai?.apiProtocol === 'responses' || p.customOai?.apiProtocol === 'gemini_native'
+              ? p.customOai.apiProtocol
+              : 'chat_completions',
         },
       };
     }),

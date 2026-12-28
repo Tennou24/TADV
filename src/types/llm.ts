@@ -61,7 +61,7 @@ export interface OpenRouterCacheSettings {
   xOpenRouterCache: boolean;
 }
 
-export type CustomOaiProtocol = 'chat_completions' | 'responses';
+export type CustomOaiProtocol = 'chat_completions' | 'responses' | 'gemini_native';
 
 export interface CustomOaiCacheSettings {
   apiProtocol?: CustomOaiProtocol;

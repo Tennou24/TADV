@@ -150,4 +150,28 @@ So the matched, static/append-only prefix is already **`~6,400–7,028` tokens**
 5. **Minor UX/cost polish (optional):**
    - Fill in `custom_oai` price rates (`$1.50` / `$0.075` / `$7.50` per 1M for `gemini-helium`) so Inspector stops showing `$0.0000`.
    - Test `{"reasoning_effort":"low"}` in Extra Body JSON to cut Helium's high thinking token usage (`719`–`2,087` tokens/turn).
-   - Add a **Copy** button on `RequestInspectorModal` sections (`Prefix Diffs`, `Raw Usage`, `Payload`) so mobile debugging doesn't risk clipboard truncation or duplicate pastes.
+   - ~~Add a **Copy** button on `RequestInspectorModal` sections~~ → Implemented as **Export JSON** & **Share JSON** (commit `8259d5b`).
+
+---
+
+## 6. Update (2026-12-27, post-`8259d5b`) — Confirmed 62% Hit & Routing Fix
+
+Using the new **Export JSON** button, five consecutive `/v1/responses` turns (`8k–9.3k` input tokens) were captured and byte-diffed:
+
+| Turn | UTC Time | Request ID | Input | Cached | Hit Rate | Prefix Match |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 1 | `23:46:31` | `gw_bf725900-...` | `8,056` | `0` | `0%` | _(baseline)_ |
+| 2 | `23:48:21` | `gw_fbee1528-...` | `8,564` | **`5,270`** | **`62%`** | `instructions` 25,515/25,515 + `input[0]` 8,987/8,987 ✓ |
+| 3 | `23:50:01` | `gw_f4906041-...` | `8,718` | `0` | `0%` | `instructions` 25,515/25,515 + `input[0]` 10,400/10,400 ✓ |
+| 4 | `23:50:56` | `gw_a6c7243a-...` | `9,051` | `0` | `0%` | `instructions` 25,515/25,515 + `input[0]` 11,772/11,772 ✓ |
+| 5 | `23:51:42` | `gw_3da8313e-...` | `9,289` | `0` | `0%` | `instructions` 25,515/25,515 + `input[0]` 13,153/13,153 ✓ |
+
+### Key Conclusions
+1. **Maverick's payload format (`text.format: json_schema`, non-streaming, `prompt_cache_key`) is cache-compatible with `gemini-helium` on ModelGo:** Turn 2 hit `5,270` cached tokens (`62%`), right at the theoretical ceiling after Gemini 4's `2,050`-token snap-back window.
+2. **Intermittent `0%` misses are gateway/upstream routing:** Because `input[0]` previously merged `FROZEN TIMELINE` + the changing `history_recent` tail into a single mutable string, `input[0]` changed on every turn — breaking gateway sticky-routing heuristics that hash `instructions + input[0]`.
+3. **One-time 0→1 chunk seam:** When the first 600-token chunk froze, `FROZEN TIMELINE:\n` was prepended to char 0 of `input[0]`.
+
+### Implemented Fixes
+- **Immutable per-chunk history messages (`src/engine/promptBuilder.ts`):** Under implicit caching, each frozen ~600-token chunk is now emitted as its own immutable message (so `input[0]` never changes once frozen), and the bare `FROZEN TIMELINE:` / `RECENT TIMELINE:` heading is stripped to eliminate the 0→1 seam.
+- **Native Gemini protocol (`gemini_native`, `src/engine/llmClient.ts`):** Added `Google Gemini Native (:generateContent)` to `custom_oai` Endpoint Protocol, targeting `POST /v1beta/models/{model}:generateContent` with `x-goog-api-key`, `systemInstruction`, `contents`, `generationConfig` (including `responseSchema` and `thinkingConfig`), and `usageMetadata.cachedContentTokenCount` parsing.
+

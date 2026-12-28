@@ -923,11 +923,17 @@ export function LlmSettingsPanels({
                 >
                   <option value="chat_completions">Chat Completions (/chat/completions)</option>
                   <option value="responses">OpenAI Responses (/responses)</option>
+                  <option value="gemini_native">Google Gemini Native (:generateContent)</option>
                 </select>
               </label>
               {profile.customOai.apiProtocol === 'responses' && (
                 <div className="text-[9px] text-sky-200/80">
                   Sends merged <code>instructions</code> + <code>input</code> to <code>/responses</code> (matches ModelGo &amp; SillyTavern OpenAI Responses).
+                </div>
+              )}
+              {profile.customOai.apiProtocol === 'gemini_native' && (
+                <div className="text-[9px] text-emerald-200/85">
+                  Sends native <code>systemInstruction</code> + <code>contents</code> to <code>/v1beta/models/&#123;model&#125;:generateContent</code> via <code>x-goog-api-key</code> and reads <code>usageMetadata.cachedContentTokenCount</code> directly (ModelGo &amp; Google AI Studio).
                 </div>
               )}
               <div className="flex flex-wrap gap-3 text-[10px] text-slate-200">

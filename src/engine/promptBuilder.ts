@@ -492,9 +492,15 @@ export function buildCacheFirstMessages(options: {
       const emitLegacyRecent = !hasHistoryRecentVar && historyChunks.recentChunk.trim().length > 0;
       const legacyRecentText = emitLegacyRecent ? historyChunks.recentChunk.trim() : '';
 
-      // If no frozen chunk exists yet, keep the timeline heading anchored above the ongoing tail
-      // so the very first chunk rollover does not insert or shift a heading mid-stream.
-      if (historyChunks.frozenChunks.length === 0 && !legacyRecentText) {
+      // Under implicit caching (no explicit cache_control breakpoints), strip the volatile
+      // FROZEN/RECENT TIMELINE heading so the 0 -> 1 chunk freeze never shifts character 0
+      // of the first history message, and emit each frozen chunk as its own immutable message
+      // so gateway sticky-routers hashing input[0] see a constant first history message.
+      const bpRoom = useCacheControl ? MAX_EXPLICIT_CACHE_BREAKPOINTS - explicitBreakpointsUsed : 0;
+      if (bpRoom === 0) {
+        prefixText = stripEmptyLabeledSection(prefixText, /^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/i);
+        prefixText = prefixText.replace(/^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/gim, '').replace(/\n{3,}/g, '\n\n').trim();
+      } else if (historyChunks.frozenChunks.length === 0 && !legacyRecentText) {
         prefixText = stripEmptyLabeledSection(prefixText, /^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/i);
       }
 
@@ -514,7 +520,6 @@ export function buildCacheFirstMessages(options: {
       if (!frozenCombined && !legacyRecentText) continue;
 
       let blockUsedBreakpoint = false;
-      const bpRoom = useCacheControl ? MAX_EXPLICIT_CACHE_BREAKPOINTS - explicitBreakpointsUsed : 0;
 
       if (frozenCombined && bpRoom > 0) {
         const cc = buildCacheControl(profile);
@@ -538,8 +543,17 @@ export function buildCacheFirstMessages(options: {
         }
         messages.push({ role: block.role, content: parts });
       } else {
-        const merged = [frozenCombined, legacyRecentText].filter(Boolean).join('\n');
-        messages.push({ role: block.role, content: merged });
+        for (const partText of frozenParts) {
+          if (partText.trim()) {
+            messages.push({ role: block.role, content: partText });
+          }
+        }
+        if (suffixText) {
+          messages.push({ role: block.role, content: suffixText });
+        }
+        if (legacyRecentText) {
+          messages.push({ role: block.role, content: legacyRecentText });
+        }
       }
 
       if (frozenCombined) {
@@ -591,24 +605,6 @@ export function buildCacheFirstMessages(options: {
       estTokens,
       hash,
     });
-
-    // When explicit breakpoints are off (implicit caching), merge a bare ongoing history tail
-    // into the preceding user history message with '\n' so chunk rollovers never shift a message boundary.
-    const prevMsg = messages[messages.length - 1];
-    const prevBlk = blockBreakdown.length >= 2 ? blockBreakdown[blockBreakdown.length - 2] : undefined;
-    if (
-      containsHistoryRecent &&
-      !attachBp &&
-      prevMsg &&
-      prevMsg.role === block.role &&
-      typeof prevMsg.content === 'string' &&
-      prevBlk &&
-      prevBlk.tier === 'append_only' &&
-      !prevBlk.cacheable
-    ) {
-      prevMsg.content = `${prevMsg.content}\n${rendered}`;
-      continue;
-    }
 
     if (attachBp) {
       explicitBreakpointsUsed += 1;
