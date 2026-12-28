@@ -46,6 +46,12 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
           typeof p.contextBudgetTokens === 'number' && Number.isFinite(p.contextBudgetTokens) && p.contextBudgetTokens >= 1024
             ? Math.round(p.contextBudgetTokens)
             : fallback.contextBudgetTokens,
+        promptPostProcessing:
+          p.promptPostProcessing === 'merge' ||
+          p.promptPostProcessing === 'semi_strict' ||
+          p.promptPostProcessing === 'strict'
+            ? p.promptPostProcessing
+            : 'none',
         openrouter: { ...fallback.openrouter, ...(p.openrouter ?? {}) },
         customOai: {
           ...defaults.profiles[1].customOai,
@@ -54,6 +60,7 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
             p.customOai?.apiProtocol === 'responses' || p.customOai?.apiProtocol === 'gemini_native'
               ? p.customOai.apiProtocol
               : 'chat_completions',
+          stream: Boolean(p.customOai?.stream),
         },
       };
     }),

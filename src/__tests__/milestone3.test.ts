@@ -3,8 +3,12 @@ import { createDefaultLlmSettings, resolveProfileForTask } from '../data/llmDefa
 import rawRuleset from '../data/mmorpg-ruleset.json';
 import rawWorldPack from '../data/mmorpg-world-pack.json';
 import {
+  ALTERNATING_JSON_REMINDER,
+  STRICT_USER_OPENER,
+  applyPromptPostProcessing,
   buildCacheFirstMessages,
   buildCharacterStaticXml,
+  buildConversationTurns,
   buildHistoryChunks,
   buildVoiceLock,
   callLlmChatCompletion,
@@ -13,6 +17,7 @@ import {
   dispatchGameAction,
   matchRelevantCodex,
   migrateGameState,
+  parseSseResponseBody,
   repairAndValidateTurnEnvelope,
 } from '../engine';
 import { migrateLlmSettings } from '../store/llmSettings';
@@ -801,5 +806,363 @@ describe('Milestone 3: Anti-Bleed XML, Cache-First Prefix, JSON Repair, Never-Cr
     expect(res.inspector.requestId).toBe('gw_gem_1');
     expect(res.inspector.rawUsage?.cachedContentTokenCount).toBe(5270);
     expect(res.inspector.headers['x-goog-api-key']).toBe('••••');
+  });
+
+  it('replays history as immutable alternating user/assistant turns under Semi-strict & Strict post-processing', async () => {
+    const base = createInitialGameState(RULESET, PACK, { seed: 42 });
+    const player = base.partyIds.map((id) => base.entities[id]).find((e) => e?.isPlayer)!;
+    const mira = base.entities.npc_mira;
+    const settings = createDefaultLlmSettings();
+
+    // Unit-check applyPromptPostProcessing across modes
+    const sample = [
+      { role: 'system' as const, content: 'Sys A' },
+      { role: 'system' as const, content: 'Sys B' },
+      { role: 'assistant' as const, content: 'Opening narration.' },
+      { role: 'system' as const, content: 'Mid-chat note.' },
+      { role: 'user' as const, content: 'Hello.' },
+      { role: 'user' as const, content: 'Anyone there?' },
+    ];
+    expect(applyPromptPostProcessing(sample, 'none')).toBe(sample);
+    const mergedOnly = applyPromptPostProcessing(sample, 'merge');
+    expect(mergedOnly.map((m) => m.role)).toEqual(['system', 'assistant', 'system', 'user']);
+    const semiStrict = applyPromptPostProcessing(sample, 'semi_strict');
+    expect(semiStrict.map((m) => m.role)).toEqual(['system', 'assistant', 'user']);
+    expect(String(semiStrict[2].content)).toContain('Mid-chat note.');
+    const strict = applyPromptPostProcessing(sample, 'strict');
+    expect(strict.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(strict[1].content).toBe(STRICT_USER_OPENER);
+
+    // Multi-turn cache prefix stability under Strict post-processing
+    const makePlayerEntry = (id: string, text: string) => ({
+      id,
+      timestampDay: 1,
+      timestampTime: '09:00',
+      kind: 'speech' as const,
+      text,
+      speaker: {
+        id: player.id,
+        name: player.name,
+        role: player.role,
+        monogram: player.monogram,
+        accentColor: player.accentColor,
+      },
+    });
+    const makeNpcEntry = (id: string, text: string) => ({
+      id,
+      timestampDay: 1,
+      timestampTime: '09:01',
+      kind: 'speech' as const,
+      text,
+      speaker: {
+        id: mira.id,
+        name: mira.name,
+        role: mira.role,
+        monogram: mira.monogram,
+        accentColor: mira.accentColor,
+        emotion: 'warm',
+      },
+    });
+    const makeNarr = (id: string, text: string) => ({
+      id,
+      timestampDay: 1,
+      timestampTime: '09:00',
+      kind: 'narration' as const,
+      text,
+    });
+
+    const turn1Feed = [
+      makeNarr('f_1', 'Rain drums against the guildhall shutters.'),
+      makePlayerEntry('f_2', 'I step inside and greet Mira.'),
+    ];
+    const turn2Feed = [
+      ...turn1Feed,
+      makeNarr('f_3', 'Mira looks up from her ledger.'),
+      makeNpcEntry('f_4', 'Dry off by the brazier first.'),
+      makePlayerEntry('f_5', 'Any word from the northern watchtower?'),
+    ];
+    const turn3Feed = [
+      ...turn2Feed,
+      makeNpcEntry('f_6', 'Two scouts missed the bell.'),
+      makePlayerEntry('f_7', 'Then we ride at dawn.'),
+    ];
+
+    const turns = buildConversationTurns({ ...base, feed: turn2Feed });
+    expect(turns.map((t) => t.role)).toEqual(['assistant', 'user', 'assistant', 'user']);
+
+    const strictProfile = {
+      ...settings.profiles[1],
+      provider: 'custom_oai' as const,
+      baseUrl: 'https://api.modelgo.ai/v1',
+      apiKey: 'mgk_strict',
+      model: 'gemini-helium',
+      promptPostProcessing: 'strict' as const,
+      customOai: {
+        ...settings.profiles[1].customOai,
+        apiProtocol: 'responses' as const,
+        promptCacheKey: false,
+      },
+    };
+
+    const p1 = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: { ...base, feed: turn1Feed },
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: strictProfile,
+      userMessage: 'I step inside and greet Mira.',
+      targetId: 'all',
+    });
+    const p2 = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: { ...base, feed: turn2Feed },
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: strictProfile,
+      userMessage: 'Any word from the northern watchtower?',
+      targetId: 'all',
+      previousBlocks: p1.blockBreakdown,
+    });
+    const p3 = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: { ...base, feed: turn3Feed },
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: strictProfile,
+      userMessage: 'Then we ride at dawn.',
+      targetId: 'all',
+      previousBlocks: p2.blockBreakdown,
+    });
+
+    // Roles strictly alternate: system -> user(opener) -> assistant -> user -> assistant -> user
+    expect(p1.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(p2.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
+    expect(p3.messages.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+    ]);
+
+    // Closed turns stay byte-for-byte identical across turns!
+    expect(p2.messages[0]).toEqual(p1.messages[0]);
+    expect(p2.messages[1]).toEqual(p1.messages[1]);
+    expect(p2.messages[2]).toEqual(p1.messages[2]);
+    // Turn 2's closed user turn is an exact prefix of Turn 1's final user message
+    expect(String(p1.messages[3].content).startsWith(String(p2.messages[3].content))).toBe(true);
+    // Turn 3 preserves every closed message from Turn 2 (indices 0..4) identically
+    for (let i = 0; i <= 4; i++) {
+      expect(p3.messages[i]).toEqual(p2.messages[i]);
+    }
+    expect(String(p3.messages[p3.messages.length - 1].content)).toContain(ALTERNATING_JSON_REMINDER);
+    expect(p2.blockBreakdown.some((b) => b.id === 'blk_history_recent')).toBe(false);
+    expect(p2.prefixDiffs.find((d) => d.blockId === 'blk_history')?.appended).toBe(true);
+    expect(p2.prefixDiffs.find((d) => d.blockId === 'blk_history')?.changed).toBe(false);
+
+    // Verify /v1/responses preserves assistant role items in `input`
+    let capturedBody: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(
+        JSON.stringify({
+          status: 'completed',
+          output_text: '{"segments":[{"type":"narration","text":"Dawn approaches."}],"turn_cost":"free"}',
+          usage: {
+            input_tokens: 8500,
+            input_tokens_details: { cached_tokens: 6100 },
+            output_tokens: 180,
+            total_tokens: 8680,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }));
+
+    const res = await callLlmChatCompletion({
+      profile: strictProfile,
+      task: 'main_rp',
+      campaignId: 'camp_strict',
+      ...p3,
+    });
+    expect(res.ok).toBe(true);
+    const sentInput = capturedBody.input as Array<{ role: string; content: string }>;
+    expect(sentInput.map((item) => item.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(res.usage.cachedReadTokens).toBe(6100);
+    expect(res.usage.hitRatePct).toBe(72);
+
+    // Explicit cache_control breakpoints stay <= 4 when combined with Strict post-processing
+    const orStrict = {
+      ...settings.profiles[0],
+      model: 'anthropic/claude-sonnet-4',
+      promptPostProcessing: 'strict' as const,
+      openrouter: { ...settings.profiles[0].openrouter, cachingMode: 'explicit' as const },
+    };
+    const orBuilt = buildCacheFirstMessages({
+      task: 'main_rp',
+      state: { ...base, feed: turn3Feed },
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: orStrict,
+      userMessage: 'Then we ride at dawn.',
+      targetId: 'all',
+    });
+    const bpCount = orBuilt.messages.reduce(
+      (sum, m) =>
+        sum + (Array.isArray(m.content) ? m.content.filter((part) => Boolean(part.cache_control)).length : 0),
+      0,
+    );
+    expect(bpCount).toBeGreaterThan(0);
+    expect(bpCount).toBeLessThanOrEqual(4);
+  });
+
+  it('supports SSE streaming on OpenAI Responses (ModelGo data-only format), Chat Completions, and Gemini Native', async () => {
+    const state = createInitialGameState(RULESET, PACK, { seed: 55 });
+    const settings = createDefaultLlmSettings();
+
+    // 1. OpenAI Responses SSE (ModelGo style: data-only lines, no event: header, trailing [DONE])
+    const respStreamProfile = {
+      ...settings.profiles[1],
+      provider: 'custom_oai' as const,
+      baseUrl: 'https://api.modelgo.ai/v1',
+      apiKey: 'mgk_sse',
+      model: 'gemini-helium',
+      structuredOutputMode: 'prompt_only_repair' as const,
+      customOai: {
+        ...settings.profiles[1].customOai,
+        apiProtocol: 'responses' as const,
+        stream: true,
+        promptCacheKey: false,
+      },
+    };
+    const builtResp = buildCacheFirstMessages({
+      task: 'main_rp',
+      state,
+      ruleset: RULESET,
+      pack: PACK,
+      settings,
+      profile: respStreamProfile,
+      userMessage: 'Listen at the door.',
+      targetId: 'all',
+    });
+
+    const responsesSseBody = [
+      'data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}',
+      '',
+      'data: {"type":"response.output_text.delta","delta":"{\\"segments\\":[{\\"type\\":\\"narration\\","}',
+      'data: {"type":"response.output_text.delta","delta":"\\"text\\":\\"Footsteps fade.\\"}],\\"turn_cost\\":\\"free\\"}"}',
+      'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\\"segments\\":[{\\"type\\":\\"narration\\",\\"text\\":\\"Footsteps fade.\\"}],\\"turn_cost\\":\\"free\\"}"}]}],"usage":{"input_tokens":8400,"input_tokens_details":{"cached_tokens":5800},"output_tokens":140,"total_tokens":8540}}}',
+      'data: [DONE]',
+      '',
+    ].join('\n');
+
+    let sentRespPayload: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      sentRespPayload = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(responsesSseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'x-request-id': 'gw_sse_resp' },
+      });
+    }));
+
+    const respRes = await callLlmChatCompletion({
+      profile: respStreamProfile,
+      task: 'main_rp',
+      campaignId: 'camp_sse',
+      ...builtResp,
+    });
+    expect(sentRespPayload.stream).toBe(true);
+    expect(sentRespPayload.text).toBeUndefined();
+    expect(respRes.ok).toBe(true);
+    expect(respRes.rawText).toContain('Footsteps fade.');
+    expect(respRes.usage.cachedReadTokens).toBe(5800);
+    expect(respRes.usage.freshInputTokens).toBe(2600);
+    expect(respRes.usage.hitRatePct).toBe(69);
+    expect(respRes.inspector.requestId).toBe('gw_sse_resp');
+
+    // Mid-stream error surfaces as ok: false
+    const errSse = 'data: {"type":"error","error":{"message":"Upstream stream interrupted"}}\n';
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(errSse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    ));
+    const errRes = await callLlmChatCompletion({
+      profile: respStreamProfile,
+      task: 'main_rp',
+      campaignId: 'camp_sse',
+      ...builtResp,
+    });
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error).toContain('Upstream stream interrupted');
+
+    // 2. Chat Completions SSE
+    const chatSse = [
+      'data: {"choices":[{"delta":{"content":"{\\"segments\\":["},"finish_reason":null}]}',
+      'data: {"choices":[{"delta":{"content":"{\\"type\\":\\"narration\\",\\"text\\":\\"Clear sky.\\"}],\\"turn_cost\\":\\"free\\"}"},"finish_reason":"stop"}]}',
+      'data: {"choices":[],"usage":{"prompt_tokens":5000,"prompt_tokens_details":{"cached_tokens":3500},"completion_tokens":80,"total_tokens":5080}}',
+      'data: [DONE]',
+    ].join('\n');
+    const parsedChat = parseSseResponseBody(chatSse, 'chat_completions');
+    expect((parsedChat.choices as Array<{ message: { content: string }; finish_reason: string }>)[0].message.content).toContain('Clear sky.');
+    expect((parsedChat.usage as { prompt_tokens_details: { cached_tokens: number } }).prompt_tokens_details.cached_tokens).toBe(3500);
+
+    // 3. Gemini Native SSE routes to :streamGenerateContent?alt=sse and omits `stream` from body
+    const gemStreamProfile = {
+      ...respStreamProfile,
+      customOai: {
+        ...respStreamProfile.customOai,
+        apiProtocol: 'gemini_native' as const,
+        stream: true,
+      },
+    };
+    const gemSse = [
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan"}]}}]}',
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"{\\"segments\\":[{\\"type\\":\\"narration\\",\\"text\\":\\"Wind rises.\\"}],\\"turn_cost\\":\\"free\\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":6000,"cachedContentTokenCount":4200,"candidatesTokenCount":90,"thoughtsTokenCount":40,"totalTokenCount":6130}}',
+    ].join('\n');
+
+    let gemUrl = '';
+    let gemBody: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      gemUrl = url;
+      gemBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(gemSse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }));
+    const gemRes = await callLlmChatCompletion({
+      profile: gemStreamProfile,
+      task: 'main_rp',
+      campaignId: 'camp_sse',
+      ...builtResp,
+    });
+    expect(gemUrl).toBe('https://api.modelgo.ai/v1beta/models/gemini-helium:streamGenerateContent?alt=sse');
+    expect(gemBody.stream).toBeUndefined();
+    expect(gemRes.ok).toBe(true);
+    expect(gemRes.rawText).toContain('Wind rises.');
+    expect(gemRes.usage.cachedReadTokens).toBe(4200);
+
+    // 4. Settings migration sanitizes promptPostProcessing and customOai.stream
+    const migrated = migrateLlmSettings({
+      profiles: [
+        { ...settings.profiles[1], promptPostProcessing: 'strict', customOai: { ...settings.profiles[1].customOai, stream: true } },
+        { ...settings.profiles[0], promptPostProcessing: 'invalid_mode' as never },
+      ],
+    });
+    expect(migrated.profiles[0].promptPostProcessing).toBe('strict');
+    expect(migrated.profiles[0].customOai.stream).toBe(true);
+    expect(migrated.profiles[1].promptPostProcessing).toBe('none');
+    expect(migrated.profiles[1].customOai.stream).toBe(false);
   });
 });

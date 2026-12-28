@@ -4,6 +4,16 @@ export type StructuredOutputMode = 'json_schema' | 'json_object' | 'prompt_only_
 
 export type OpenRouterCacheMode = 'off' | 'auto' | 'explicit';
 
+/**
+ * SillyTavern-style Prompt Post-Processing.
+ * - `none`: emit prompt blocks as-is (frozen history chunks as consecutive `user` messages).
+ * - `merge`: merge consecutive same-role messages.
+ * - `semi_strict`: replay the feed as alternating `user` (player) / `assistant` (narrator, NPCs, engine)
+ *   turns, merge consecutive roles, keep only the leading system prompt (later system blocks fold into `user`).
+ * - `strict`: `semi_strict` + the first non-system message is always `user` (static opener when needed).
+ */
+export type PromptPostProcessing = 'none' | 'merge' | 'semi_strict' | 'strict';
+
 export type CacheTtl = '5m' | '1h';
 
 export type LlmTaskKind =
@@ -65,6 +75,7 @@ export type CustomOaiProtocol = 'chat_completions' | 'responses' | 'gemini_nativ
 
 export interface CustomOaiCacheSettings {
   apiProtocol?: CustomOaiProtocol;
+  stream?: boolean;
   promptCacheKey: boolean;
   forwardCacheControl: boolean; // OFF by default to prevent 400s on strict servers
   includeUsage: boolean;
@@ -91,6 +102,8 @@ export interface ApiProfile {
   customHeadersJson: string;
   extraBodyJson: string;
   structuredOutputMode: StructuredOutputMode;
+  /** Message-role post-processing (defaults to `none`). */
+  promptPostProcessing?: PromptPostProcessing;
   openrouter: OpenRouterCacheSettings;
   customOai: CustomOaiCacheSettings;
 }

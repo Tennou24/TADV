@@ -31,6 +31,158 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   }
 }
 
+/**
+ * Parses a buffered Server-Sent Events (SSE) response body into the equivalent
+ * non-streaming JSON response shape so downstream text/usage/error extraction stays unified.
+ * Handles standard OpenAI SSE, ModelGo's data-only Responses SSE (no `event:` lines + `[DONE]`),
+ * Chat Completions SSE, and Gemini `:streamGenerateContent?alt=sse`.
+ */
+export function parseSseResponseBody(
+  rawBodyText: string,
+  protocol: 'chat_completions' | 'responses' | 'gemini_native',
+): Record<string, unknown> {
+  const frames: Record<string, unknown>[] = [];
+  for (const rawLine of rawBodyText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const dataStr = trimmed.slice(5).trim();
+    if (!dataStr || dataStr === '[DONE]') continue;
+    const parsed = safeParseJsonObject(dataStr);
+    if (Object.keys(parsed).length > 0) frames.push(parsed);
+  }
+  if (frames.length === 0) return {};
+
+  if (protocol === 'responses') {
+    let deltaText = '';
+    let sawReasoning = false;
+    let completedResponse: Record<string, unknown> | undefined;
+    let streamError: unknown;
+
+    for (const frame of frames) {
+      const fType = typeof frame.type === 'string' ? frame.type : '';
+      if (fType === 'response.output_text.delta' && typeof frame.delta === 'string') {
+        deltaText += frame.delta;
+      } else if (fType.startsWith('response.reasoning')) {
+        sawReasoning = true;
+      } else if (
+        (fType === 'response.completed' || fType === 'response.incomplete') &&
+        frame.response &&
+        typeof frame.response === 'object' &&
+        !Array.isArray(frame.response)
+      ) {
+        completedResponse = frame.response as Record<string, unknown>;
+      } else if (fType === 'response.failed') {
+        const resp = frame.response as { error?: unknown } | undefined;
+        streamError = resp?.error ?? frame.error ?? { message: 'Streamed response failed.' };
+      } else if (fType === 'error' || frame.error !== undefined) {
+        streamError = frame.error ?? frame;
+      }
+    }
+
+    const assembled: Record<string, unknown> = completedResponse ? { ...completedResponse } : {};
+    if (deltaText && typeof assembled.output_text !== 'string') {
+      const hasOutputText =
+        Array.isArray(assembled.output) &&
+        assembled.output.some(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            (item as { type?: string }).type === 'message' &&
+            Array.isArray((item as { content?: unknown[] }).content) &&
+            ((item as { content: unknown[] }).content).some(
+              (p) =>
+                p &&
+                typeof p === 'object' &&
+                typeof (p as { text?: unknown }).text === 'string' &&
+                ((p as { text: string }).text.length > 0),
+            ),
+        );
+      if (!hasOutputText) {
+        assembled.output_text = deltaText;
+      }
+    }
+    if (!completedResponse && sawReasoning && !deltaText) {
+      assembled.output = [{ type: 'reasoning' }];
+    }
+    if (streamError !== undefined) {
+      assembled.error = streamError;
+    }
+    return assembled;
+  }
+
+  if (protocol === 'gemini_native') {
+    const textParts: string[] = [];
+    let sawReasoning = false;
+    let finishReason: string | undefined;
+    let usageMetadata: unknown;
+    let streamError: unknown;
+
+    for (const frame of frames) {
+      if (frame.error !== undefined) streamError = frame.error;
+      if (frame.usageMetadata !== undefined) usageMetadata = frame.usageMetadata;
+      const candidates = Array.isArray(frame.candidates) ? frame.candidates : [];
+      const first = (candidates[0] ?? {}) as {
+        finishReason?: string;
+        content?: { parts?: Array<{ text?: unknown; thought?: unknown }> };
+      };
+      if (typeof first.finishReason === 'string') finishReason = first.finishReason;
+      const parts = Array.isArray(first.content?.parts) ? first.content.parts : [];
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue;
+        if (part.thought === true) {
+          sawReasoning = true;
+          continue;
+        }
+        if (typeof part.text === 'string') textParts.push(part.text);
+      }
+    }
+
+    const outParts: Array<Record<string, unknown>> = [];
+    if (sawReasoning) outParts.push({ thought: true, text: '' });
+    if (textParts.length > 0) outParts.push({ text: textParts.join('') });
+    return {
+      ...(streamError !== undefined ? { error: streamError } : {}),
+      candidates: [{ finishReason, content: { parts: outParts } }],
+      ...(usageMetadata !== undefined ? { usageMetadata } : {}),
+    };
+  }
+
+  // OpenAI Chat Completions SSE
+  let contentText = '';
+  let reasoningText = '';
+  let finishReason: string | undefined;
+  let usage: unknown;
+  let streamError: unknown;
+
+  for (const frame of frames) {
+    if (frame.error !== undefined) streamError = frame.error;
+    if (frame.usage !== undefined && frame.usage !== null) usage = frame.usage;
+    const choices = Array.isArray(frame.choices) ? frame.choices : [];
+    const first = (choices[0] ?? {}) as {
+      finish_reason?: string | null;
+      delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown };
+    };
+    if (typeof first.finish_reason === 'string') finishReason = first.finish_reason;
+    if (typeof first.delta?.content === 'string') contentText += first.delta.content;
+    if (typeof first.delta?.reasoning === 'string') reasoningText += first.delta.reasoning;
+    if (typeof first.delta?.reasoning_content === 'string') reasoningText += first.delta.reasoning_content;
+  }
+
+  return {
+    ...(streamError !== undefined ? { error: streamError } : {}),
+    choices: [
+      {
+        finish_reason: finishReason,
+        message: {
+          content: contentText,
+          ...(reasoningText ? { reasoning: reasoningText } : {}),
+        },
+      },
+    ],
+    ...(usage !== undefined ? { usage } : {}),
+  };
+}
+
 export function formatUsagePill(usage: TurnUsageRecord): string {
   const totalIn = usage.freshInputTokens + usage.cachedReadTokens + usage.cacheWriteTokens;
   const inLabel = totalIn >= 1000 ? `${(totalIn / 1000).toFixed(1)}k` : `${totalIn}`;
@@ -176,14 +328,26 @@ export async function callLlmChatCompletion(options: {
     minMaxTokens,
   } = options;
 
+  const extraBody = safeParseJsonObject(profile.extraBodyJson);
+  const wantStream =
+    (profile.provider === 'custom_oai' && Boolean(profile.customOai.stream)) ||
+    extraBody.stream === true;
+
   const base = profile.baseUrl.replace(/\/+$/, '');
   const isGeminiNative =
     profile.provider === 'custom_oai' &&
-    (profile.customOai.apiProtocol === 'gemini_native' || base.endsWith(':generateContent'));
+    (profile.customOai.apiProtocol === 'gemini_native' ||
+      base.endsWith(':generateContent') ||
+      base.endsWith(':streamGenerateContent'));
   const isResponsesApi =
     !isGeminiNative &&
     profile.provider === 'custom_oai' &&
     (profile.customOai.apiProtocol === 'responses' || base.endsWith('/responses'));
+  const activeProtocol: 'chat_completions' | 'responses' | 'gemini_native' = isGeminiNative
+    ? 'gemini_native'
+    : isResponsesApi
+      ? 'responses'
+      : 'chat_completions';
   const normalizedBase = base.endsWith('/chat/completions')
     ? base.slice(0, -'/chat/completions'.length)
     : base.endsWith('/responses')
@@ -191,9 +355,13 @@ export async function callLlmChatCompletion(options: {
       : base;
   const geminiRoot = normalizedBase.replace(/\/v1beta$/, '').replace(/\/v1$/, '');
   const url = isGeminiNative
-    ? base.endsWith(':generateContent')
-      ? base
-      : `${geminiRoot}/v1beta/models/${encodeURIComponent(profile.model.trim())}:generateContent`
+    ? base.endsWith(':generateContent') || base.endsWith(':streamGenerateContent')
+      ? wantStream && base.endsWith(':generateContent')
+        ? `${base.slice(0, -':generateContent'.length)}:streamGenerateContent?alt=sse`
+        : base
+      : wantStream
+        ? `${geminiRoot}/v1beta/models/${encodeURIComponent(profile.model.trim())}:streamGenerateContent?alt=sse`
+        : `${geminiRoot}/v1beta/models/${encodeURIComponent(profile.model.trim())}:generateContent`
     : isResponsesApi
       ? `${normalizedBase}/responses`
       : `${normalizedBase}/chat/completions`;
@@ -219,7 +387,6 @@ export async function callLlmChatCompletion(options: {
     }
   }
 
-  const extraBody = safeParseJsonObject(profile.extraBodyJson);
   const effectiveMaxTokens =
     typeof minMaxTokens === 'number' && minMaxTokens > 0
       ? Math.max(profile.maxTokens || 900, minMaxTokens)
@@ -311,6 +478,7 @@ export async function callLlmChatCompletion(options: {
       'serviceTier',
       'store',
       'prompt_cache_key',
+      'stream',
     ]);
     for (const [k, v] of Object.entries(extraBody)) {
       if (!disallowedGeminiKeys.has(k)) extraTopLevel[k] = v;
@@ -326,7 +494,7 @@ export async function callLlmChatCompletion(options: {
     };
   } else if (isResponsesApi) {
     const instructionParts: string[] = [];
-    const inputItems: { role: 'user' | 'developer'; content: string }[] = [];
+    const inputItems: { role: 'user' | 'assistant' | 'developer'; content: string }[] = [];
     let passedLeadingSystem = false;
     for (const msg of messages) {
       const text = extractMsgText(msg);
@@ -335,7 +503,10 @@ export async function callLlmChatCompletion(options: {
         instructionParts.push(text);
       } else {
         passedLeadingSystem = true;
-        inputItems.push({ role: msg.role === 'system' ? 'developer' : 'user', content: text });
+        inputItems.push({
+          role: msg.role === 'system' ? 'developer' : msg.role,
+          content: text,
+        });
       }
     }
 
@@ -354,6 +525,10 @@ export async function callLlmChatCompletion(options: {
       max_output_tokens: effectiveMaxTokens,
       ...mappedExtra,
     };
+
+    if (wantStream && payload.stream === undefined) {
+      payload.stream = true;
+    }
 
     if (profile.structuredOutputMode === 'json_object') {
       payload.text = { format: { type: 'json_object' } };
@@ -429,7 +604,10 @@ export async function callLlmChatCompletion(options: {
         payload.provider = { order: orderList };
       }
     } else {
-      if (profile.customOai.promptCacheKey) {
+      if (wantStream && payload.stream === undefined) {
+        payload.stream = true;
+      }
+      if (profile.customOai.promptCacheKey && campaignId.trim()) {
         payload.prompt_cache_key = `${campaignId}:${task}`;
       }
       // OpenAI-compatible servers reject stream_options on non-streaming requests.
@@ -449,6 +627,7 @@ export async function callLlmChatCompletion(options: {
   let status = 0;
   let responseJson: Record<string, unknown> = {};
   let rawBodyText = '';
+  let contentType = '';
   let requestId: string | undefined;
 
   try {
@@ -465,10 +644,13 @@ export async function callLlmChatCompletion(options: {
           ([k]) => k.toLowerCase() === 'x-request-id' || k.toLowerCase() === 'request-id',
         );
         if (entry && entry[1]) requestId = String(entry[1]);
+        const ctEntry = Object.entries(nativeRes.headers).find(
+          ([k]) => k.toLowerCase() === 'content-type',
+        );
+        if (ctEntry && ctEntry[1]) contentType = String(ctEntry[1]);
       }
       if (typeof nativeRes.data === 'string') {
         rawBodyText = nativeRes.data;
-        responseJson = safeParseJsonObject(nativeRes.data);
       } else if (nativeRes.data && typeof nativeRes.data === 'object') {
         responseJson = nativeRes.data as Record<string, unknown>;
         rawBodyText = JSON.stringify(nativeRes.data);
@@ -481,8 +663,8 @@ export async function callLlmChatCompletion(options: {
       });
       status = res.status;
       requestId = res.headers.get('x-request-id') ?? res.headers.get('request-id') ?? undefined;
+      contentType = res.headers.get('content-type') ?? '';
       rawBodyText = await res.text();
-      responseJson = safeParseJsonObject(rawBodyText);
     }
   } catch (err) {
     const errMsg =
@@ -522,13 +704,22 @@ export async function callLlmChatCompletion(options: {
     };
   }
 
+  if (Object.keys(responseJson).length === 0 && rawBodyText) {
+    const isSseBody =
+      contentType.toLowerCase().includes('text/event-stream') ||
+      (!/^\s*[{[]/.test(rawBodyText) && /^\s*(?:event:|data:)/m.test(rawBodyText));
+    responseJson = isSseBody
+      ? parseSseResponseBody(rawBodyText, activeProtocol)
+      : safeParseJsonObject(rawBodyText);
+  }
+
   const rawUsageSource = responseJson.usage ?? responseJson.usageMetadata;
   const rawUsage =
     rawUsageSource && typeof rawUsageSource === 'object' && !Array.isArray(rawUsageSource)
       ? (rawUsageSource as Record<string, unknown>)
       : undefined;
 
-  if (status < 200 || status >= 300) {
+  if (status < 200 || status >= 300 || (responseJson.error !== undefined && responseJson.error !== null)) {
     const errObj = responseJson.error as { message?: string } | string | undefined;
     const msg =
       typeof errObj === 'string'

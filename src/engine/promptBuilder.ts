@@ -7,6 +7,7 @@ import {
   NpcSheetFieldDef,
   PrefixHashDiff,
   PromptBlock,
+  PromptPostProcessing,
 } from '../types/llm';
 import { Ruleset } from '../types/ruleset';
 import { matchRelevantCodex } from './codex';
@@ -21,7 +22,7 @@ export interface BuiltMessageContentPart {
 }
 
 export interface BuiltChatMessage {
-  role: 'system' | 'user';
+  role: 'system' | 'user' | 'assistant';
   content: string | BuiltMessageContentPart[];
 }
 
@@ -37,6 +38,10 @@ export interface BuiltPromptResult {
 
 export const HISTORY_CHUNK_TARGET_TOKENS = 600;
 export const MAX_EXPLICIT_CACHE_BREAKPOINTS = 4;
+/** Static opener inserted under Strict post-processing when the chat would otherwise start with `assistant`. */
+export const STRICT_USER_OPENER = '[Start a new chat]';
+/** Static reminder appended to the final user turn when history is replayed as plain-text assistant turns. */
+export const ALTERNATING_JSON_REMINDER = 'Reply with the STRICT JSON turn envelope only.';
 
 const RARE_ONE_SHOT_TASKS = new Set<LlmTaskKind>([
   'director_beat',
@@ -296,6 +301,99 @@ export function buildHistoryChunks(
   };
 }
 
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+function isPlayerFeedEntry(
+  state: GameStateSnapshot,
+  entry: GameStateSnapshot['feed'][number],
+): boolean {
+  if (entry.kind !== 'speech' || !entry.speaker) return false;
+  return Boolean(state.entities[entry.speaker.id]?.isPlayer);
+}
+
+/**
+ * Replays the append-only feed as SillyTavern-style alternating chat turns:
+ * player speech → `user`, everything else (narration, NPC speech, dice, combat, quests) → `assistant`.
+ * Consecutive same-role entries merge into one turn, so a turn is byte-frozen as soon as the
+ * other role speaks — every closed turn becomes a stable implicit-cache checkpoint.
+ */
+export function buildConversationTurns(state: GameStateSnapshot): ConversationTurn[] {
+  const turns: ConversationTurn[] = [];
+  for (const entry of state.feed) {
+    const role: ConversationTurn['role'] = isPlayerFeedEntry(state, entry) ? 'user' : 'assistant';
+    const line = formatFeedLine(entry);
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) {
+      last.text = `${last.text}\n${line}`;
+    } else {
+      turns.push({ role, text: line });
+    }
+  }
+  return turns;
+}
+
+function messageText(msg: BuiltChatMessage): string {
+  return typeof msg.content === 'string' ? msg.content : msg.content.map((p) => p.text).join('\n');
+}
+
+function toParts(content: BuiltChatMessage['content']): BuiltMessageContentPart[] {
+  return typeof content === 'string' ? [{ type: 'text', text: content }] : content.map((p) => ({ ...p }));
+}
+
+function mergeMessageContent(
+  a: BuiltChatMessage['content'],
+  b: BuiltChatMessage['content'],
+): BuiltChatMessage['content'] {
+  if (typeof a === 'string' && typeof b === 'string') return `${a}\n\n${b}`;
+  return [...toParts(a), ...toParts(b)];
+}
+
+/**
+ * Applies SillyTavern-style Prompt Post-Processing to built messages.
+ * `merge` only merges consecutive same-role messages; `semi_strict`/`strict` also fold any
+ * non-leading `system` message into `user`; `strict` additionally guarantees the first
+ * non-system message is `user`.
+ */
+export function applyPromptPostProcessing(
+  messages: BuiltChatMessage[],
+  mode: PromptPostProcessing,
+): BuiltChatMessage[] {
+  if (mode === 'none') return messages;
+  const strictish = mode === 'semi_strict' || mode === 'strict';
+
+  let passedLeadingSystem = false;
+  const normalized: BuiltChatMessage[] = messages
+    .filter((m) => messageText(m).trim().length > 0)
+    .map((m) => {
+      if (m.role !== 'system') passedLeadingSystem = true;
+      if (strictish && m.role === 'system' && passedLeadingSystem) {
+        return { ...m, role: 'user' };
+      }
+      return m;
+    });
+
+  const merged: BuiltChatMessage[] = [];
+  for (const m of normalized) {
+    const last = merged[merged.length - 1];
+    if (last && last.role === m.role) {
+      merged[merged.length - 1] = { role: last.role, content: mergeMessageContent(last.content, m.content) };
+    } else {
+      merged.push({ ...m });
+    }
+  }
+
+  if (mode === 'strict') {
+    const firstNonSystem = merged.findIndex((m) => m.role !== 'system');
+    if (firstNonSystem >= 0 && merged[firstNonSystem].role === 'assistant') {
+      merged.splice(firstNonSystem, 0, { role: 'user', content: STRICT_USER_OPENER });
+    }
+  }
+  return merged;
+}
+
 function shouldAttachExplicitCacheControl(
   profile: ApiProfile,
   task: LlmTaskKind,
@@ -464,6 +562,14 @@ export function buildCacheFirstMessages(options: {
   };
 
   const blocks = (settings.promptBlocksByTask[task] ?? []).filter((b) => b.enabled);
+  const postProcessing: PromptPostProcessing = profile.promptPostProcessing ?? 'none';
+  const hasHistoryLogBlock = blocks.some((b) => /\{\{\s*history_log\s*\}\}/.test(b.content));
+  // Semi-strict / Strict replay the whole feed as alternating user/assistant turns (SillyTavern parity).
+  const alternatingHistory =
+    (postProcessing === 'semi_strict' || postProcessing === 'strict') && hasHistoryLogBlock;
+  if (alternatingHistory) {
+    vars.history_recent = '';
+  }
   const hasHistoryRecentVar = blocks.some((b) => /\{\{\s*history_recent\s*\}\}/.test(b.content));
   const useAutoCache =
     profile.provider === 'openrouter' &&
@@ -474,12 +580,78 @@ export function buildCacheFirstMessages(options: {
   const blockBreakdown: BlockTelemetry[] = [];
   let explicitBreakpointsUsed = 0;
   let lastBreakpointBlockIndex = -1;
+  let emittedAssistantTurns = false;
 
   for (const block of blocks) {
     const containsHistoryLog = /\{\{\s*history_log\s*\}\}/.test(block.content);
     const containsHistoryRecent = /\{\{\s*history_recent\s*\}\}/.test(block.content);
     const containsChapterSummaries = /\{\{\s*chapter_summaries\s*\}\}/.test(block.content);
     const useCacheControl = shouldAttachExplicitCacheControl(profile, task, block);
+
+    if (containsHistoryLog && alternatingHistory) {
+      const [beforeLogRaw, afterLogRaw = ''] = block.content.split(/\{\{\s*history_log\s*\}\}/);
+      let prefixText = renderPromptTemplate(beforeLogRaw, vars).trim();
+      const suffixText = renderPromptTemplate(afterLogRaw, vars).trim();
+      if (containsChapterSummaries && !chapterSummariesText.trim()) {
+        prefixText = stripEmptyLabeledSection(prefixText, /^\s*CHAPTER SUMMARIES:\s*$/i);
+      }
+      prefixText = prefixText
+        .replace(/^\s*(?:FROZEN|RECENT)\s+TIMELINE:\s*$/gim, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+      const turns = buildConversationTurns(state);
+      const pendingUserText =
+        turns.length > 0 && turns[turns.length - 1].role === 'user' ? turns.pop()!.text : '';
+
+      const historyMessages: BuiltChatMessage[] = [];
+      if (prefixText) historyMessages.push({ role: 'user', content: prefixText });
+      for (const turn of turns) {
+        historyMessages.push({ role: turn.role, content: turn.text });
+        if (turn.role === 'assistant') emittedAssistantTurns = true;
+      }
+      if (suffixText) historyMessages.push({ role: 'user', content: suffixText });
+
+      if (historyMessages.length > 0) {
+        const bpRoom = useCacheControl ? MAX_EXPLICIT_CACHE_BREAKPOINTS - explicitBreakpointsUsed : 0;
+        let blockUsedBreakpoint = false;
+        if (bpRoom > 0) {
+          const cc = buildCacheControl(profile);
+          const markIdx = [historyMessages.length - 1];
+          // Second breakpoint on the previous turn keeps an Anthropic hit while the last turn grows.
+          if (bpRoom >= 2 && historyMessages.length >= 2) markIdx.unshift(historyMessages.length - 2);
+          for (const idx of markIdx) {
+            const parts = toParts(historyMessages[idx].content);
+            parts[parts.length - 1].cache_control = { ...cc };
+            historyMessages[idx] = { ...historyMessages[idx], content: parts };
+            explicitBreakpointsUsed += 1;
+          }
+          blockUsedBreakpoint = true;
+        }
+        messages.push(...historyMessages);
+
+        const historyTexts = historyMessages.map(messageText);
+        const combined = historyTexts.join('\n');
+        blockBreakdown.push({
+          id: block.id,
+          label: block.label,
+          tier: block.cacheTier,
+          cacheable: blockUsedBreakpoint,
+          estTokens: estimateTokens(combined),
+          hash: simpleHash(combined),
+          chunkHashes: historyTexts.map(simpleHash),
+        });
+        if (blockUsedBreakpoint) lastBreakpointBlockIndex = blockBreakdown.length - 1;
+      }
+
+      // Emit the current unanswered player turn right here (without cache_control) so
+      // applyPromptPostProcessing merges it in chronological order right ahead of blk_volatile_tail.
+      // Next turn, this exact text becomes the closed `user` turn — making it a byte-prefix of this message.
+      if (pendingUserText) {
+        messages.push({ role: 'user', content: pendingUserText });
+      }
+      continue;
+    }
 
     if (containsHistoryLog) {
       const [beforeLogRaw, afterLogRaw = ''] = block.content.split(/\{\{\s*history_log\s*\}\}/);
@@ -585,7 +757,7 @@ export function buildCacheFirstMessages(options: {
     }
 
     let rendered = renderPromptTemplate(block.content, vars).trim();
-    if (containsHistoryRecent && !historyChunks.recentChunk.trim()) {
+    if (containsHistoryRecent && !vars.history_recent.trim()) {
       rendered = stripEmptyLabeledSection(rendered, /^\s*RECENT TIMELINE:\s*$/i);
     }
     if (containsChapterSummaries && !chapterSummariesText.trim()) {
@@ -620,6 +792,12 @@ export function buildCacheFirstMessages(options: {
     }
   }
 
+  if (alternatingHistory && emittedAssistantTurns) {
+    messages.push({ role: 'user', content: ALTERNATING_JSON_REMINDER });
+  }
+
+  const finalMessages = applyPromptPostProcessing(messages, postProcessing);
+
   const totalEstTokens = blockBreakdown.reduce((sum, b) => sum + b.estTokens, 0);
   const cacheableEstTokens =
     lastBreakpointBlockIndex >= 0
@@ -630,7 +808,7 @@ export function buildCacheFirstMessages(options: {
   const prefixDiffs = computePrefixDiffs(previousBlocks, blockBreakdown);
 
   return {
-    messages,
+    messages: finalMessages,
     blockBreakdown,
     prefixDiffs,
     totalEstTokens,

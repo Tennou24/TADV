@@ -198,4 +198,33 @@ With prefix drift, token floor, TTL, and mutable `input[0]` all ruled out, only 
    - Test **Structured Output Mode → Prompt-only + Repair** (omits `text.format`) + **`prompt_cache_key` OFF** across 2–3 consecutive turns.
 3. **Optional:** Export one failed `gemini_native` Inspector JSON to confirm whether ModelGo returned `403`/`404` vs `400`, and evaluate adding `stream: true` support for `/v1/responses` if alternating roles + `prompt_only_repair` still don't stabilize cache hits.
 
+---
 
+## 8. Update (2026-12-28) — Full SillyTavern `/v1/responses` Parity Implemented
+
+All four remaining differences vs. SillyTavern's working `/v1/responses` flow are now configurable directly in **Settings → Narrator**:
+
+1. **SillyTavern-style Prompt Post-Processing (`src/engine/promptBuilder.ts`, `src/types/llm.ts`, `src/components/LlmSettingsPanels.tsx`):**
+   - Added `promptPostProcessing` (`none` / `merge` / `semi_strict` / `strict`, default `none`, migrated in `src/store/llmSettings.ts`).
+   - Under **Semi-strict** / **Strict**, `buildConversationTurns` replays `state.feed` as immutable alternating `user` (player speech) / `assistant` (narration, NPC speech, dice, combat, quests) turns and suppresses the separate `blk_history_recent` tail. Once the other role speaks, every prior turn stays byte-for-byte frozen on every subsequent turn.
+   - The current unanswered player turn is placed at the start of the final `user` message (before `LIVE STATE`, `SCENE SNAPSHOT`, `<relevant_codex>`, and `PLAYER INPUT`) followed by a static JSON envelope reminder (`Reply with the STRICT JSON turn envelope only.`), so next turn's closed `user` message is an exact byte-prefix of this turn's final `user` message.
+   - Under **Strict**, `applyPromptPostProcessing` also folds any mid-chat `system` blocks into `user`, merges consecutive same-role messages, and prepends a static `[Start a new chat]` `user` opener whenever the scene begins with narration (`system → user → assistant → … → user`).
+   - Updated `src/engine/llmClient.ts` so `/v1/responses` emits `{ role: "assistant", content }` items in `input[]` (matching ModelGo's documented multi-turn Responses format) rather than flattening them to `user`.
+2. **SSE Streaming Support (`customOai.stream` + `parseSseResponseBody` in `src/engine/llmClient.ts`):**
+   - Added a **Stream (SSE)** checkbox under Custom OAI-Compat settings (default `false`; also auto-handles `{"stream": true}` in Extra Body JSON).
+   - Parses buffered SSE responses for OpenAI Responses (including ModelGo's data-only SSE without `event:` headers + trailing `data: [DONE]`, extracting `response.output_text.delta`, `response.completed.response.usage`, and mid-stream `error` / `response.failed` frames), OpenAI Chat Completions (with automatic `stream_options: { include_usage: true }`), and Gemini Native (`:streamGenerateContent?alt=sse`).
+3. **ModelGo Docs Findings Confirmed:**
+   - ModelGo's Google Gemini docs confirm that models without the native entrypoint return `400` on `:generateContent` — confirming `/v1/responses` is the right endpoint for `gemini-helium` on ModelGo.
+   - ModelGo's Responses docs confirm standard multi-turn `input` uses alternating `{"role": "user", "content": ...}` / `{"role": "assistant", "content": ...}` objects.
+4. **Verification:**
+   - **53/53 Vitest tests pass** (including multi-turn byte-prefix assertions for `strict`/`semi_strict`, `/v1/responses` `assistant` role preservation, ModelGo data-only Responses SSE + mid-stream errors, Chat Completions SSE, Gemini Native SSE, and settings migration), `tsc -b --noEmit`, `vite build`, and `npm run cap:sync` all clean.
+   - Rebuilt and verified `artifacts/android/TADV-0.3.0-debug.apk` (v1/v2 signed, zipaligned, `4,714,701` bytes, SHA-256 `cf60881d0e247d60b0700e27f9fb026458b82fd129be7d68cfe7e941c239fd52`).
+
+### Recommended Test Recipe on ModelGo (`gemini-helium` via `/v1/responses`)
+To match SillyTavern's exact wire shape on **Settings → Narrator**:
+1. **Endpoint Protocol:** `OpenAI Responses (/responses)`
+2. **Prompt Post-Processing:** `Strict (alternating, user first)` (or `Semi-strict`)
+3. **Structured Output:** `Prompt + Repair` (omits `text.format`)
+4. **Stream (SSE):** **ON** (`stream: true`)
+5. **`prompt_cache_key`:** **OFF** (then A/B toggle **ON** once cache hits stabilize)
+6. Run **3 consecutive turns** (within ~1–2 minutes of each other, total input > 6,146 tokens) and check `input_tokens_details.cached_tokens` in the Request Inspector. Once steady hits are confirmed, re-enable **Structured Output → JSON Schema Mode** if desired to isolate whether `text.format` affects hit rate.

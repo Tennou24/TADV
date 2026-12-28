@@ -724,6 +724,28 @@ export function LlmSettingsPanels({
               <option value="json_schema">Structured Output: JSON Schema Mode</option>
               <option value="prompt_only_repair">Structured Output: Prompt + Repair</option>
             </select>
+
+            <select
+              value={profile.promptPostProcessing ?? 'none'}
+              onChange={(e) =>
+                patchProfile({
+                  promptPostProcessing: e.target.value as NonNullable<ApiProfile['promptPostProcessing']>,
+                })
+              }
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-100"
+              title="SillyTavern-style Prompt Post-Processing. Semi-strict/Strict replay history as alternating user/assistant turns, which gives Gemini implicit caching stable per-turn checkpoints."
+            >
+              <option value="none">Prompt Post-Processing: None (frozen chunks)</option>
+              <option value="merge">Prompt Post-Processing: Merge consecutive roles</option>
+              <option value="semi_strict">Prompt Post-Processing: Semi-strict (alternating turns)</option>
+              <option value="strict">Prompt Post-Processing: Strict (alternating, user first)</option>
+            </select>
+            {(profile.promptPostProcessing === 'semi_strict' || profile.promptPostProcessing === 'strict') && (
+              <div className="text-[9px] text-emerald-200/85">
+                History is sent as alternating <code>user</code> (player) / <code>assistant</code> (narrator &amp; NPCs) turns,
+                like SillyTavern. Recommended for Gemini (incl. ModelGo <code>gemini-helium</code>) implicit caching.
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-1.5 text-[10px]">
@@ -937,6 +959,22 @@ export function LlmSettingsPanels({
                 </div>
               )}
               <div className="flex flex-wrap gap-3 text-[10px] text-slate-200">
+                <label
+                  className="flex items-center gap-1.5"
+                  title="Send stream: true (SSE) and assemble the streamed response. Matches SillyTavern's default transport on /v1/responses and /v1/chat/completions."
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(profile.customOai.stream)}
+                    onChange={(e) =>
+                      patchProfile({
+                        customOai: { ...profile.customOai, stream: e.target.checked },
+                      })
+                    }
+                    className="accent-sky-500"
+                  />
+                  Stream (SSE)
+                </label>
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"

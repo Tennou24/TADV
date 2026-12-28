@@ -284,6 +284,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       customHeadersJson: '{}',
       extraBodyJson: '{}',
       structuredOutputMode: 'json_object',
+      promptPostProcessing: 'none',
       openrouter: {
         cachingMode: 'explicit',
         ttl: '5m',
@@ -293,6 +294,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       },
       customOai: {
         apiProtocol: 'chat_completions',
+        stream: false,
         promptCacheKey: false,
         forwardCacheControl: false,
         includeUsage: true,
@@ -318,6 +320,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       customHeadersJson: '{}',
       extraBodyJson: '{}',
       structuredOutputMode: 'prompt_only_repair',
+      promptPostProcessing: 'none',
       openrouter: {
         cachingMode: 'off',
         ttl: '5m',
@@ -327,6 +330,7 @@ export function createDefaultProfiles(): ApiProfile[] {
       },
       customOai: {
         apiProtocol: 'chat_completions',
+        stream: false,
         promptCacheKey: true,
         forwardCacheControl: false, // OFF by default to prevent 400 errors on strict servers
         includeUsage: true,
