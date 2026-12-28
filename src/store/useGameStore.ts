@@ -10,22 +10,29 @@ import {
   resolveWorldPackForState,
 } from '../data/sandboxWorld';
 import {
+  applyLlmSkillTreeFlavor,
+  buildArcHookPrompt,
   buildCacheFirstMessages,
   buildCampaignExportZip,
   buildCompactionPrompt,
   buildDirectorBeatPrompt,
+  buildLocalContractsPrompt,
   buildLoreOrganizerPrompt,
   buildNpcSheetGenPrompt,
   buildProtagonistAssistPrompt,
   buildRecruitedCompanionEntity,
+  buildSkillTreeGenPrompt,
   buildWorldAutocompletePrompt,
   buildWorldExpansionPrompt,
   callLlmChatCompletion,
   createInitialGameState,
+  createOfflineArcHook,
   createOfflineCompactionDraft,
   createOfflineDirectorBeat,
   createOfflineExpandedNode,
+  createOfflineLocalContracts,
   dispatchGameActionWithEvents,
+  ensureEntitySkillTree,
   findWorldNode,
   formatUsagePill,
   GameAction,
@@ -33,9 +40,11 @@ import {
   matchRelevantCodex,
   mergeWorldPatchIntoDraft,
   migrateGameState,
+  parseArcHookJson,
   parseCompactionJson,
   parseDirectorBeatJson,
   parseExpandedNodeJson,
+  parseLocalContractsJson,
   parseProtagonistAssistJson,
   parseWorldBuilderJson,
   recalculateEntityDerived,
@@ -43,7 +52,7 @@ import {
   stripPrevious,
   triggerBrowserZipDownload,
 } from '../engine';
-import { hapticAlert, hapticRoll, hapticTap } from '../platform/haptics';
+import { hapticAlert, hapticHeavy, hapticRoll, hapticTap } from '../platform/haptics';
 import {
   AutoBackupEntry,
   CombatAnimEvent,
@@ -119,13 +128,16 @@ function migrateLoadedCampaign(state: GameState | null | undefined, campaignId: 
 }
 
 function getEventDurationMs(event: CombatAnimEvent, fastForward: boolean): number {
-  if (event.type === 'victory' || event.type === 'defeat') return 0;
+  if (event.type === 'victory' || event.type === 'defeat' || event.type === 'yield') return 0;
   if (fastForward) {
-    if (event.crit) return 340;
+    if (event.crit || event.type === 'phase_shift' || event.type === 'interrupt') return 420;
+    if (event.type === 'telegraph') return 360;
     if (event.type === 'attack' || event.type === 'skill') return 260;
     if (event.type === 'encounter_start') return 240;
     return 200;
   }
+  if (event.type === 'phase_shift' || event.type === 'interrupt') return 1180;
+  if (event.type === 'telegraph') return 980;
   if (event.crit) return 1080;
   if (event.type === 'attack' || event.type === 'skill') return 900;
   if (event.type === 'heal' || event.type === 'guard' || event.type === 'buff' || event.type === 'death_save') {
@@ -403,7 +415,7 @@ export function useGameStore() {
   // Step through queued animation beats cleanly (normal speed vs Auto fast-forward)
   useEffect(() => {
     if (activeEvent) {
-      if (activeEvent.type === 'victory' || activeEvent.type === 'defeat') return;
+      if (activeEvent.type === 'victory' || activeEvent.type === 'defeat' || activeEvent.type === 'yield') return;
       const dur = getEventDurationMs(activeEvent, state.autoRoll);
       const timer = window.setTimeout(() => {
         setActiveEvent(null);
@@ -415,12 +427,16 @@ export function useGameStore() {
       const [next, ...rest] = animQueue;
       setAnimQueue(rest);
       setActiveEvent(next);
-      if (next.crit && (next.type === 'attack' || next.type === 'skill')) {
-        void hapticAlert('warning');
-      } else if (next.type === 'attack' && next.hit) {
+      if (next.type === 'phase_shift' || next.type === 'victory') {
+        void hapticHeavy();
+      } else if (next.crit && (next.type === 'attack' || next.type === 'skill')) {
         void hapticRoll();
-      } else if (next.type === 'victory') {
-        void hapticAlert('success');
+      } else if (next.type === 'telegraph' || next.type === 'interrupt') {
+        void hapticRoll();
+      } else if ((next.type === 'attack' || next.type === 'skill') && next.hit) {
+        void hapticTap();
+      } else if (next.type === 'heal') {
+        void hapticTap();
       } else if (next.type === 'defeat') {
         void hapticAlert('error');
       }
@@ -429,7 +445,7 @@ export function useGameStore() {
 
   const skipAnimations = useCallback(() => {
     const ending = [activeEvent, ...animQueue].find(
-      (ev) => ev?.type === 'victory' || ev?.type === 'defeat',
+      (ev) => ev?.type === 'victory' || ev?.type === 'defeat' || ev?.type === 'yield',
     );
     setAnimQueue([]);
     setActiveEvent(ending ?? null);
@@ -725,8 +741,17 @@ export function useGameStore() {
           finalEnvelope = { ...finalEnvelope, segments: isolatedSegments };
         }
 
-        // If the model requests a dice check, pause resolution and show interactive Tap-to-Roll Card!
-        if (finalEnvelope.roll_request && !options?.rollResultText) {
+        // Anti-Roll-Hijack: suppress roll_request whenever combat starts or is already active
+        const startsOrInCombat =
+          finalEnvelope.engine_ops.some((o) => o.op === 'start_encounter') ||
+          Boolean(stateRef.current.combat?.active);
+
+        if (startsOrInCombat && finalEnvelope.roll_request) {
+          finalEnvelope = { ...finalEnvelope, roll_request: undefined };
+        }
+
+        // If the model requests a dice check (outside combat), pause resolution and show interactive Tap-to-Roll Card!
+        if (finalEnvelope.roll_request && !options?.rollResultText && !startsOrInCombat) {
           const rr = finalEnvelope.roll_request;
           const player = stateRef.current.partyIds
             .map((id) => stateRef.current.entities[id])
@@ -1156,6 +1181,111 @@ export function useGameStore() {
     [dispatch, recordInspector, updateLlmSettings],
   );
 
+  const generateArcHook = useCallback(
+    async (mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const liveState = stateRef.current;
+      const livePack = getLivePack(liveState);
+      const node = findWorldNode(livePack, liveState, liveState.currentNodeId);
+      const profile = resolveProfileForTask(llmSettingsRef.current, 'director_beat');
+
+      if (mode === 'llm' && isProfileConfigured(profile)) {
+        setLlmBusy(true);
+        try {
+          const prompt = buildArcHookPrompt({ state: liveState, pack: livePack, node });
+          const res = await callLlmChatCompletion({
+            profile,
+            task: 'director_beat',
+            campaignId: liveState.campaignId,
+            messages: [
+              { role: 'system', content: 'Return strict JSON only for a single Story Arc hook.' },
+              { role: 'user', content: prompt },
+            ],
+            blockBreakdown: [],
+            prefixDiffs: [],
+            totalEstTokens: Math.ceil(prompt.length / 4),
+            hasExplicitCacheBreakpoints: false,
+          });
+          recordInspector(res.inspector);
+          if (!res.ok) return { ok: false, message: res.error ?? 'Arc hook generation failed.' };
+          const parsed = parseArcHookJson(res.rawText, liveState);
+          if (!parsed.ok) return { ok: false, message: parsed.error };
+          updateLlmSettings((prev) => ({
+            ...prev,
+            allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+          }));
+          dispatch({
+            type: 'CREATE_STORY_ARC',
+            title: parsed.arc.title,
+            premise: parsed.arc.premise,
+            firstObjective: parsed.arc.currentStage?.objective ?? 'Investigate the lead.',
+            arcType: parsed.arc.arcType,
+            deadlineDays: parsed.arc.deadlineDay ? Math.max(1, parsed.arc.deadlineDay - liveState.clock.day) : undefined,
+          });
+          return { ok: true, message: `Created arc: ${parsed.arc.title}` };
+        } finally {
+          setLlmBusy(false);
+        }
+      }
+
+      const offline = createOfflineArcHook(liveState, node);
+      dispatch({
+        type: 'CREATE_STORY_ARC',
+        title: offline.title,
+        premise: offline.premise,
+        firstObjective: offline.currentStage?.objective ?? 'Investigate the lead.',
+        arcType: offline.arcType,
+      });
+      return { ok: true, message: `Created arc (offline): ${offline.title}` };
+    },
+    [dispatch, getLivePack, recordInspector, updateLlmSettings],
+  );
+
+  const generateLocalContracts = useCallback(
+    async (mode: 'llm' | 'offline'): Promise<{ ok: boolean; message: string }> => {
+      const liveState = stateRef.current;
+      const livePack = getLivePack(liveState);
+      const node = findWorldNode(livePack, liveState, liveState.currentNodeId);
+      const profile = resolveProfileForTask(llmSettingsRef.current, 'director_beat');
+
+      if (mode === 'llm' && isProfileConfigured(profile)) {
+        setLlmBusy(true);
+        try {
+          const prompt = buildLocalContractsPrompt({ state: liveState, node });
+          const res = await callLlmChatCompletion({
+            profile,
+            task: 'director_beat',
+            campaignId: liveState.campaignId,
+            messages: [
+              { role: 'system', content: 'Return strict JSON only for local RPG contracts.' },
+              { role: 'user', content: prompt },
+            ],
+            blockBreakdown: [],
+            prefixDiffs: [],
+            totalEstTokens: Math.ceil(prompt.length / 4),
+            hasExplicitCacheBreakpoints: false,
+          });
+          recordInspector(res.inspector);
+          if (!res.ok) return { ok: false, message: res.error ?? 'Contract generation failed.' };
+          const parsed = parseLocalContractsJson(res.rawText, liveState);
+          if (!parsed.ok) return { ok: false, message: parsed.error };
+          updateLlmSettings((prev) => ({
+            ...prev,
+            allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+          }));
+          dispatch({ type: 'ADD_CONTRACTS', contracts: parsed.contracts });
+          return { ok: true, message: `Added ${parsed.contracts.length} local contract(s).` };
+        } finally {
+          setLlmBusy(false);
+        }
+      }
+
+      const offline = createOfflineLocalContracts(liveState, node);
+      dispatch({ type: 'ADD_CONTRACTS', contracts: offline });
+      return { ok: true, message: `Added ${offline.length} local contract(s) (offline).` };
+    },
+    [dispatch, getLivePack, recordInspector, updateLlmSettings],
+  );
+
   const recruitCompanion = useCallback(
     async (params: {
       name: string;
@@ -1223,6 +1353,50 @@ export function useGameStore() {
       return { ok: true, message: `Recruited ${entity.name} (${entity.role})!` };
     },
     [dispatch, getLivePack, getLiveRuleset, recordInspector, updateLlmSettings],
+  );
+
+  const personalizeSkillTreeAi = useCallback(
+    async (entityId: string): Promise<{ ok: boolean; message: string }> => {
+      const entity = stateRef.current.entities[entityId];
+      if (!entity) return { ok: false, message: 'Character not found.' };
+      const profile = resolveProfileForTask(llmSettingsRef.current, 'skill_tree_gen');
+      if (!isProfileConfigured(profile)) {
+        return { ok: false, message: 'Configure an AI profile in Settings → Narrator first.' };
+      }
+      const ready = ensureEntitySkillTree(entity);
+      const baseTree = ready.skillTree!;
+      setLlmBusy(true);
+      try {
+        const prompt = buildSkillTreeGenPrompt(ready, stateRef.current.worldConfig);
+        const res = await callLlmChatCompletion({
+          profile,
+          task: 'skill_tree_gen',
+          campaignId: stateRef.current.campaignId,
+          messages: [
+            { role: 'system', content: 'Return strict JSON only for naming a 3x10 RPG skill tree.' },
+            { role: 'user', content: prompt },
+          ],
+          blockBreakdown: [],
+          prefixDiffs: [],
+          totalEstTokens: Math.ceil(prompt.length / 4),
+          hasExplicitCacheBreakpoints: false,
+          minMaxTokens: 2200,
+        });
+        recordInspector(res.inspector);
+        if (!res.ok) return { ok: false, message: res.error ?? 'Skill tree generation failed.' };
+        const skinned = applyLlmSkillTreeFlavor(baseTree, res.rawText);
+        if (!skinned.ok) return { ok: false, message: skinned.error };
+        updateLlmSettings((prev) => ({
+          ...prev,
+          allTimeUsage: addUsageToTotals(prev.allTimeUsage, res.usage),
+        }));
+        dispatch({ type: 'SET_SKILL_TREE', entityId, tree: skinned.tree });
+        return { ok: true, message: `Personalized ${ready.name}'s 3×10 skill tree!` };
+      } finally {
+        setLlmBusy(false);
+      }
+    },
+    [dispatch, recordInspector, updateLlmSettings],
   );
 
   const generateCompactionDraft = useCallback(
@@ -1606,12 +1780,26 @@ export function useGameStore() {
     [dispatch],
   );
 
+  const narrateBattleAftermath = useCallback(() => {
+    const report = stateRef.current.lastBattleReport;
+    if (!report) return;
+    dispatch({ type: 'CLEAR_BATTLE_REPORT' });
+    const prompt = `[POST-BATTLE REPORT — narrate the immediate aftermath concisely, stay in character, do NOT re-run combat] Outcome: ${report.outcome.toUpperCase()} | Encounter: ${report.encounterLabel} | Location: ${report.nodeName} | Rounds: ${report.rounds} | Enemies: ${report.enemiesFaced.join(', ')} | Defeated: ${report.defeatedEnemies.join(', ') || 'none'} | XP: +${report.xpGained} | Gold: +${report.goldGained}${report.lootNames.length ? ` | Loot: ${report.lootNames.join(', ')}` : ''}${report.downedAllies.length ? ` | Downed allies: ${report.downedAllies.join(', ')}` : ''}.`;
+    void sendLlmTurn(prompt, 'all', { skipPlayerEcho: true });
+  }, [dispatch, sendLlmTurn]);
+
   const isPlayingAnim =
-    Boolean(activeEvent && activeEvent.type !== 'victory' && activeEvent.type !== 'defeat') ||
-    animQueue.length > 0;
+    Boolean(
+      activeEvent &&
+        activeEvent.type !== 'victory' &&
+        activeEvent.type !== 'defeat' &&
+        activeEvent.type !== 'yield',
+    ) || animQueue.length > 0;
 
   const hasEndBanner = Boolean(
-    activeEvent?.type === 'victory' || activeEvent?.type === 'defeat',
+    activeEvent?.type === 'victory' ||
+      activeEvent?.type === 'defeat' ||
+      activeEvent?.type === 'yield',
   );
 
   return {
@@ -1631,6 +1819,7 @@ export function useGameStore() {
     lastTurnOrder,
     skipAnimations,
     dismissEndBanner,
+    narrateBattleAftermath,
     llmSettings,
     updateLlmSettings,
     resetAllTimeUsage,
@@ -1650,7 +1839,10 @@ export function useGameStore() {
     requestOrExpandExit,
     expandUnchartedExit,
     advanceStoryArc,
+    generateArcHook,
+    generateLocalContracts,
     recruitCompanion,
+    personalizeSkillTreeAi,
     compactionDraft,
     setCompactionDraft,
     generateCompactionDraft,

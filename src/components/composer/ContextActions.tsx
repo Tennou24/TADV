@@ -13,6 +13,7 @@ import { NodeExit, WorldNode } from '../../types/game';
 
 interface ContextActionsProps {
   node: WorldNode;
+  currencyShortLabel?: string;
   readyQuestCount: number;
   chestLooted: boolean;
   onFight: () => void;
@@ -36,6 +37,7 @@ function ActionChip({ icon, label, onClick, accent = false }: { icon: React.Reac
 
 export function ContextActions({
   node,
+  currencyShortLabel = 'g',
   readyQuestCount,
   chestLooted,
   onFight,
@@ -48,13 +50,15 @@ export function ContextActions({
   onExit,
   isExitCharted,
 }: ContextActionsProps) {
+  const canRest = node.innCost !== undefined || (node.safeZone && node.nodeType === 'town');
+  const restLabel = node.innCost && node.innCost > 0 ? `Rest · ${node.innCost}${currencyShortLabel}` : 'Rest';
   return (
     <div className="fade-enter space-y-2 pb-1">
       <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
         {node.encounterTable.length > 0 && <ActionChip icon={<Swords size={13} />} label="Hunt" onClick={onFight} accent />}
         {node.gatherTableId && <ActionChip icon={<Leaf size={13} />} label="Forage" onClick={onGather} />}
         {node.chestLootTableId && !chestLooted && <ActionChip icon={<PackageOpen size={13} />} label="Open chest" onClick={onOpenChest} accent />}
-        {node.innCost !== undefined && <ActionChip icon={<BedDouble size={13} />} label={`Rest · ${node.innCost}g`} onClick={onRest} />}
+        {canRest && <ActionChip icon={<BedDouble size={13} />} label={restLabel} onClick={onRest} />}
         {node.hasBountyBoard && <ActionChip icon={<BookOpenText size={13} />} label={`Contracts${readyQuestCount ? ` · ${readyQuestCount} ready` : ''}`} onClick={onOpenQuests} />}
         {node.hasShop && <ActionChip icon={<ShoppingBag size={13} />} label="Shop & craft" onClick={onOpenShop} />}
         {node.ambientNpcs.map((npc) => <ActionChip key={npc.id} icon={<MessageCircle size={13} />} label={`Talk to ${npc.name.split(' ').at(-1)}`} onClick={() => onTalk(npc.id)} />)}

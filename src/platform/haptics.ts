@@ -23,6 +23,15 @@ export async function hapticRoll(): Promise<void> {
   }
 }
 
+export async function hapticHeavy(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await Haptics.impact({ style: ImpactStyle.Heavy });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function hapticAlert(kind: 'success' | 'warning' | 'error'): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {

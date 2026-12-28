@@ -97,6 +97,7 @@ export interface SkillDef {
   attackBonus?: number;
   canUseOutOfCombat?: boolean;
   tag?: 'attack' | 'taunt' | 'heal' | 'buff' | 'debuff' | 'utility';
+  element?: CombatVisualElement;
 }
 
 export interface ItemDef {
@@ -162,6 +163,50 @@ export interface ShopStockEntry {
   priceOverride?: number;
 }
 
+export type SkillNodeKind = 'active' | 'passive';
+
+export interface PassiveEffectDef {
+  derivedBonuses?: Record<string, number>;
+  hpPctBonus?: number;
+  mpPctBonus?: number;
+  lifestealPct?: number;
+  dotDamageBonusPct?: number;
+  healBonusPct?: number;
+  markedDamageBonusPct?: number;
+  mpRegenBonus?: number;
+  startCombatStatus?: { key: string; duration: number };
+  cooldownReduction?: number;
+}
+
+export interface SkillTreeNode {
+  id: string;
+  pathIndex: 0 | 1 | 2;
+  tier: number;
+  kind: SkillNodeKind;
+  name: string;
+  description: string;
+  spCost: number;
+  unlocked: boolean;
+  skillDef?: SkillDef;
+  passiveEffect?: PassiveEffectDef;
+}
+
+export interface SkillTreePath {
+  id: string;
+  name: string;
+  archetypeTag: string;
+  themeColor: string;
+  tagline: string;
+  nodes: SkillTreeNode[];
+}
+
+export interface CharacterSkillTree {
+  entityId: string;
+  generatedBy: 'deterministic' | 'llm';
+  characterSummary: string;
+  paths: [SkillTreePath, SkillTreePath, SkillTreePath];
+}
+
 export interface Entity {
   id: string;
   name: string;
@@ -176,6 +221,9 @@ export interface Entity {
   portraitFit?: 'cover' | 'contain';
   level: number;
   xp: number;
+  unspentStatPoints?: number;
+  unspentSkillPoints?: number;
+  buildMode?: 'manual' | 'auto';
   baseAttributes: Record<string, number>;
   pools: {
     hp: number;
@@ -184,6 +232,9 @@ export interface Entity {
   derived: Record<string, number>;
   equipment: Record<string, string | null>;
   skillIds: string[];
+  equippedSkillIds?: string[];
+  maxActiveSkillSlots?: number;
+  skillTree?: CharacterSkillTree;
   cooldowns: Record<string, number>;
   statuses: ActiveStatus[];
   gambits: GambitRule[];
@@ -195,6 +246,11 @@ export interface Entity {
     failures: number;
   };
   xpReward?: number;
+  goldReward?: number;
+  archetype?: EnemyArchetype;
+  threatTier?: EnemyThreatTier;
+  signatureMove?: string;
+  element?: CombatVisualElement;
   lootTableId?: string;
   locationNodeId?: string;
   affinity?: number;
@@ -208,6 +264,7 @@ export interface Entity {
   race?: string;
   className?: string;
   appearance?: string;
+  profile?: CharacterAppearance;
   background?: string;
   /** Single-source-of-truth custom sheet fields defined in Editable NPC Sheet Schema */
   customFields?: Record<string, string>;
@@ -215,6 +272,27 @@ export interface Entity {
   memoryNotes?: { id: string; nodeId: string; text: string; day: number }[];
   dialogueFlag?: string;
   dialogueLine?: string;
+}
+
+export interface CharacterAppearance {
+  gender?: string;
+  age?: string;
+  height?: string;
+  weight?: string;
+  hairStyle?: string;
+  hairColor?: string;
+  eyeColor?: string;
+  /** Bust-Waist-Hip measurements — populated for female characters, omitted otherwise */
+  bwh?: string;
+  build?: string;
+  notableFeatures?: string;
+  outfit?: string;
+}
+
+export interface AmbientNpcState {
+  affinity?: number;
+  mood?: string;
+  memoryNotes?: { id: string; nodeId: string; text: string; day: number }[];
 }
 
 export interface NodeExit {
@@ -239,7 +317,14 @@ export interface WorldNode {
   safeZone: boolean;
   nodeType: 'town' | 'guild' | 'shop' | 'field' | 'dungeon';
   exits: NodeExit[];
-  ambientNpcs: { id: string; name: string; blurb: string; dialogueFlag?: string; dialogueLine?: string }[];
+  ambientNpcs: {
+    id: string;
+    name: string;
+    blurb: string;
+    profile?: CharacterAppearance;
+    dialogueFlag?: string;
+    dialogueLine?: string;
+  }[];
   encounterTable: EncounterEntry[];
   gatherTableId?: string;
   chestLootTableId?: string;
@@ -253,9 +338,14 @@ export interface WorldNode {
 
 export type BountyObjectiveType =
   | 'onMobKilled'
+  | 'onEnemyKeywordKilled'
   | 'onItemLooted'
   | 'onNodeEntered'
-  | 'onDialogueFlag';
+  | 'onDialogueFlag'
+  | 'onMilestone';
+
+export type ContractDifficulty = 'minor' | 'standard' | 'major' | 'elite';
+export type ContractCategory = 'hunt' | 'investigate' | 'deliver' | 'escort' | 'duel' | 'gather';
 
 export interface BountyTemplate {
   id: string;
@@ -288,6 +378,14 @@ export interface BountyQuest {
   rewardItemId?: string;
   rewardItemQty?: number;
   createdDay: number;
+  difficulty?: ContractDifficulty;
+  category?: ContractCategory;
+  giverName?: string;
+  giverNodeId?: string;
+  turnInMode?: 'bounty_board' | 'giver_node' | 'anywhere';
+  matchKeywords?: string[];
+  expiresOnDay?: number;
+  isDynamic?: boolean;
 }
 
 export interface WorldClock {
@@ -299,12 +397,56 @@ export interface WorldClock {
   lastRefreshDay: number;
 }
 
+export type EnemyArchetype = 'bruiser' | 'skirmisher' | 'caster' | 'tank' | 'support' | 'beast';
+export type EnemyThreatTier = 'minion' | 'standard' | 'elite' | 'rare' | 'boss' | 'overwhelming';
+export type EncounterStakes = 'lethal' | 'non_lethal';
+
+export interface DynamicEnemySpec {
+  name: string;
+  count?: number;
+  blurb?: string;
+  archetype?: EnemyArchetype;
+  threat?: EnemyThreatTier;
+  levelHint?: number;
+  band?: 'Melee' | 'Close' | 'Far';
+  entityId?: string;
+  signatureMove?: string;
+  element?: CombatVisualElement;
+  accentColor?: string;
+}
+
+export interface EnemyTelegraph {
+  skillId: string;
+  skillName: string;
+  targetId: string;
+  isAoe?: boolean;
+  element: CombatVisualElement;
+  turnsRemaining: number;
+}
+
+export interface BattleOutcomeReport {
+  outcome: 'victory' | 'defeat' | 'yielded' | 'fled' | 'parley';
+  encounterLabel: string;
+  nodeName: string;
+  rounds: number;
+  enemiesFaced: string[];
+  defeatedEnemies: string[];
+  xpGained: number;
+  goldGained: number;
+  lootNames: string[];
+  downedAllies: string[];
+  fallenAllies: string[];
+  stakes: EncounterStakes;
+  summary: string;
+}
+
 export interface CombatantSlot {
   entityId: string;
   initiative: number;
   band: 'Melee' | 'Close' | 'Far';
   team: 'party' | 'enemy';
   actedThisRound: boolean;
+  movedThisTurn?: boolean;
 }
 
 export interface CombatState {
@@ -312,13 +454,20 @@ export interface CombatState {
   round: number;
   nodeId: string;
   encounterLabel: string;
+  stakes?: EncounterStakes;
   turnOrder: CombatantSlot[];
   activeIndex: number;
   enemies: Record<string, Entity>;
+  /** Battle-local skills generated for dynamic/outlier enemies */
+  battleSkills?: Record<string, SkillDef>;
+  /** Active boss/overwhelming telegraphed charges keyed by enemyId */
+  enemyTelegraphs?: Record<string, EnemyTelegraph>;
+  /** Tracks which boss/overwhelming enemies already entered Phase 2 */
+  enemyPhaseShifted?: Record<string, boolean>;
   /** threat[enemyId][allyId] = numeric threat */
   threat: Record<string, Record<string, number>>;
   lootAwarded?: boolean;
-  lastOutcome?: 'ongoing' | 'victory' | 'defeat' | 'fled';
+  lastOutcome?: 'ongoing' | 'victory' | 'defeat' | 'fled' | 'yielded' | 'parley';
 }
 
 export interface DiceTermResult {
@@ -431,7 +580,20 @@ export interface FeedEntry {
   inspectorId?: string;
 }
 
-export type CombatVisualElement = 'physical' | 'radiant' | 'acid' | 'heal' | 'shield' | 'buff' | 'debuff';
+export type CombatVisualElement =
+  | 'physical'
+  | 'fire'
+  | 'ice'
+  | 'lightning'
+  | 'cyber'
+  | 'void'
+  | 'bleed'
+  | 'acid'
+  | 'radiant'
+  | 'heal'
+  | 'shield'
+  | 'buff'
+  | 'debuff';
 
 export interface CombatStageSnapshot {
   round: number;
@@ -464,6 +626,10 @@ export interface CombatAnimEvent {
     | 'flee'
     | 'death_save'
     | 'skip'
+    | 'telegraph'
+    | 'phase_shift'
+    | 'interrupt'
+    | 'yield'
     | 'victory'
     | 'defeat';
   actorId: string;
@@ -478,6 +644,7 @@ export interface CombatAnimEvent {
   statusKey?: string;
   statusLabel?: string;
   isRanged?: boolean;
+  isAoe?: boolean;
   element: CombatVisualElement;
   summary: string;
   lootPills?: string[];
@@ -496,10 +663,47 @@ export interface StoryArc {
   title: string;
   premise: string;
   status: 'active' | 'completed';
+  arcType?: 'main' | 'companion' | 'faction' | 'mystery';
   involvedIds: string[];
   completedStageSummaries: string[];
+  clues?: string[];
+  deadlineDay?: number;
   consequenceFlags: Record<string, string>;
   currentStage: StoryArcStage | null;
+}
+
+export type StoryPacingMode = 'slow_burn' | 'balanced' | 'fast_paced';
+export type ProseLengthPref = 'short' | 'medium' | 'detailed';
+export type DangerLevel = 'story' | 'standard' | 'hardcore';
+export type TensionPhase = 'calm' | 'rising' | 'climax' | 'aftermath';
+export type DirectorNudge =
+  | 'introduce_hook'
+  | 'escalate'
+  | 'breathing_room'
+  | 'plot_twist'
+  | 'advance_arc';
+
+export interface StoryClock {
+  id: string;
+  label: string;
+  kind: 'threat' | 'mystery' | 'opportunity';
+  filled: number;
+  segments: 4 | 6 | 8;
+  onCompleteHint: string;
+  completed?: boolean;
+}
+
+export interface StoryDirectorState {
+  pacing: StoryPacingMode;
+  proseLength: ProseLengthPref;
+  dangerLevel: DangerLevel;
+  tensionPhase: TensionPhase;
+  turnsSinceArcBeat: number;
+  turnsSinceEncounter: number;
+  /** Player-editable Scene Direction / Author's Note (injected in blk_volatile_tail — never breaks cache!) */
+  authorNote: string;
+  /** One-shot pacing nudge cleared automatically after the next LLM turn */
+  pendingNudge?: DirectorNudge | null;
 }
 
 export interface AutoBackupEntry {
@@ -538,6 +742,7 @@ export interface GameStateSnapshot {
   nodeGatherReadyDay: Record<string, number>;
   nodeChestLooted: Record<string, boolean>;
   combat: CombatState | null;
+  lastBattleReport?: BattleOutcomeReport | null;
   pendingRoll: PendingRollRequest | null;
   feed: FeedEntry[];
   codex: CodexEntry[];
@@ -548,12 +753,20 @@ export interface GameStateSnapshot {
   uiPrefs: UiPrefs;
   chapterSummaries: string[];
   campaignUsage: UsageTotals;
+  /** Dynamically generated items created during play (merged into sandbox/live WorldPack) */
+  dynamicItems?: ItemDef[];
+  /** Tracked affinity, mood, and location-scoped memories for ambient room NPCs */
+  ambientNpcState?: Record<string, AmbientNpcState>;
   /** Permanently committed Fog-of-War expanded nodes generated during play */
   dynamicNodes: WorldNode[];
   /** Exit overrides when an uncharted exit gets expanded into a charted node */
   resolvedExitTargets: string[];
   /** Multi-part dynamic story arcs ("Director Beat") */
   storyArcs: StoryArc[];
+  /** Story Director pacing, tone, author's note & one-shot steering nudges */
+  storyDirector?: StoryDirectorState;
+  /** Progress clocks tracking escalating threats, mysteries, or opportunities */
+  storyClocks?: StoryClock[];
   nextIdCounter: number;
 }
 
@@ -597,6 +810,7 @@ export const WorldPackSchema = z.object({
           id: z.string(),
           name: z.string(),
           blurb: z.string(),
+          profile: z.any().optional(),
           dialogueFlag: z.string().optional(),
           dialogueLine: z.string().optional(),
         }),
@@ -646,7 +860,14 @@ export const WorldPackSchema = z.object({
       id: z.string(),
       title: z.string(),
       description: z.string(),
-      objectiveType: z.enum(['onMobKilled', 'onItemLooted', 'onNodeEntered', 'onDialogueFlag']),
+      objectiveType: z.enum([
+        'onMobKilled',
+        'onEnemyKeywordKilled',
+        'onItemLooted',
+        'onNodeEntered',
+        'onDialogueFlag',
+        'onMilestone',
+      ]),
       targetId: z.string(),
       targetLabel: z.string(),
       requiredCount: z.number().int().positive(),

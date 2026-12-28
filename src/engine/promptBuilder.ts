@@ -46,6 +46,7 @@ export const ALTERNATING_JSON_REMINDER = 'Reply with the STRICT JSON turn envelo
 const RARE_ONE_SHOT_TASKS = new Set<LlmTaskKind>([
   'director_beat',
   'npc_sheet_gen',
+  'skill_tree_gen',
   'world_expansion',
   'world_builder',
 ]);
@@ -94,6 +95,34 @@ function getEntityFieldValue(entity: Entity, key: string, defaultVal: string): s
   return entity.customFields?.[key] ?? defaultVal;
 }
 
+function formatHairValue(profile?: import('../types/game').CharacterAppearance): string {
+  if (!profile) return '';
+  return [profile.hairStyle, profile.hairColor].filter(Boolean).join(', ').trim();
+}
+
+function buildAppearanceAttrs(profile?: import('../types/game').CharacterAppearance): string {
+  if (!profile) return '';
+  const hair = formatHairValue(profile);
+  const showBwh = Boolean(profile.bwh?.trim() && (!profile.gender || /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(profile.gender)));
+  return [
+    profile.height ? `height="${escapeXml(profile.height)}"` : null,
+    profile.weight ? `weight="${escapeXml(profile.weight)}"` : null,
+    hair ? `hair="${escapeXml(hair)}"` : null,
+    profile.eyeColor ? `eyes="${escapeXml(profile.eyeColor)}"` : null,
+    profile.build ? `build="${escapeXml(profile.build)}"` : null,
+    showBwh ? `bwh="${escapeXml(profile.bwh!)}"` : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function isDuplicateSummaryOfBackground(blurb: string, background?: string): boolean {
+  if (!blurb.trim() || !background?.trim()) return false;
+  const normB = blurb.trim().toLowerCase().replace(/[.…]+$/, '');
+  const normBg = background.trim().toLowerCase();
+  return normB.length >= 10 && normBg.includes(normB);
+}
+
 /**
  * Builds strictly isolated static `<character>` XML envelopes sorted deterministically by `entity_id`.
  * Only includes characters in `entities` (active scene cast — or 1 NPC under Strict Voice Isolation).
@@ -107,16 +136,45 @@ export function buildCharacterStaticXml(
 
   return sorted
     .map((ent) => {
+      const p = ent.profile;
       const lines: string[] = [
         `<character id="${escapeXml(ent.id)}" name="${escapeXml(ent.name)}" role="${escapeXml(ent.role)}">`,
-        `  <blurb>${escapeXml(ent.blurb)}</blurb>`,
       ];
-      if (ent.race) lines.push(`  <race>${escapeXml(ent.race)}</race>`);
-      if (ent.className) lines.push(`  <class>${escapeXml(ent.className)}</class>`);
-      if (ent.age) lines.push(`  <age>${escapeXml(ent.age)}</age>`);
-      if (ent.pronouns) lines.push(`  <pronouns>${escapeXml(ent.pronouns)}</pronouns>`);
-      if (ent.appearance) lines.push(`  <appearance>${escapeXml(ent.appearance)}</appearance>`);
-      if (ent.background) lines.push(`  <background>${escapeXml(ent.background)}</background>`);
+
+      const ageVal = p?.age || ent.age;
+      const identityAttrs = [
+        p?.gender ? `gender="${escapeXml(p.gender)}"` : null,
+        ent.pronouns ? `pronouns="${escapeXml(ent.pronouns)}"` : null,
+        ageVal ? `age="${escapeXml(ageVal)}"` : null,
+        ent.race ? `race="${escapeXml(ent.race)}"` : null,
+        ent.className ? `class="${escapeXml(ent.className)}"` : null,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (identityAttrs) lines.push(`  <identity ${identityAttrs} />`);
+
+      const appAttrs = buildAppearanceAttrs(p);
+      const hasFeatures = Boolean(p?.notableFeatures?.trim());
+      const hasOutfit = Boolean(p?.outfit?.trim());
+      if (appAttrs || hasFeatures || hasOutfit) {
+        if (hasFeatures || hasOutfit) {
+          lines.push(`  <appearance${appAttrs ? ` ${appAttrs}` : ''}>`);
+          if (hasFeatures) lines.push(`    <features>${escapeXml(p!.notableFeatures!.trim())}</features>`);
+          if (hasOutfit) lines.push(`    <outfit>${escapeXml(p!.outfit!.trim())}</outfit>`);
+          lines.push('  </appearance>');
+        } else {
+          lines.push(`  <appearance ${appAttrs} />`);
+        }
+      } else if (ent.appearance?.trim()) {
+        lines.push(`  <appearance>${escapeXml(ent.appearance.trim())}</appearance>`);
+      }
+
+      if (ent.blurb?.trim() && !isDuplicateSummaryOfBackground(ent.blurb, ent.background)) {
+        lines.push(`  <summary>${escapeXml(ent.blurb.trim())}</summary>`);
+      }
+      if (ent.background?.trim()) {
+        lines.push(`  <background>${escapeXml(ent.background.trim())}</background>`);
+      }
       for (const field of staticFields) {
         const val = getEntityFieldValue(ent, field.key, field.defaultValue).trim();
         if (!val) continue;
@@ -210,29 +268,133 @@ function buildWorldBibleText(state: GameStateSnapshot, pack: WorldPack): string 
   return parts.filter(Boolean).join('\n');
 }
 
+const DIRECTOR_NUDGE_INSTRUCTIONS: Record<string, string> = {
+  introduce_hook: 'Player nudge: Introduce an intriguing new plot hook, lead, or rumor organically in this scene.',
+  escalate: 'Player nudge: Escalate tension, stakes, or conflict in this scene.',
+  breathing_room: 'Player nudge: Slow down and provide a quiet character/recovery moment; avoid forcing combat.',
+  plot_twist: 'Player nudge: Introduce a surprising complication, reveal, or reversal grounded in existing facts.',
+  advance_arc: 'Player nudge: Move the primary active story arc forward with a meaningful discovery or turning point.',
+};
+
+export function buildDirectorCue(state: GameStateSnapshot): string {
+  const dir = state.storyDirector;
+  const pacing = dir?.pacing ?? 'balanced';
+  const proseLength = dir?.proseLength ?? 'medium';
+  const dangerLevel = dir?.dangerLevel ?? 'standard';
+  const tensionPhase = dir?.tensionPhase ?? 'calm';
+  const turnsSinceArcBeat = dir?.turnsSinceArcBeat ?? 0;
+
+  const lengthHint =
+    proseLength === 'short'
+      ? 'keep prose crisp and brief (1–2 short paragraphs)'
+      : proseLength === 'detailed'
+        ? 'write rich, atmospheric scenes (3–4 paragraphs)'
+        : 'keep prose concise and vivid (2–3 paragraphs)';
+  const dangerHint =
+    dangerLevel === 'story'
+      ? 'favor non-lethal stakes and forgiving setbacks'
+      : dangerLevel === 'hardcore'
+        ? 'treat threats as dangerous and consequential'
+        : 'standard stakes';
+
+  const lines: string[] = [
+    `Director: pacing=${pacing} | length=${proseLength} (${lengthHint}) | danger=${dangerLevel} (${dangerHint}) | tension=${tensionPhase}`,
+  ];
+
+  const threshold = pacing === 'slow_burn' ? 10 : pacing === 'fast_paced' ? 3 : 6;
+  const primaryActiveArc = (state.storyArcs ?? []).find((a) => a.status === 'active' && a.currentStage);
+  if (primaryActiveArc && turnsSinceArcBeat >= threshold) {
+    lines.push(
+      `Pacing cue: weave a subtle clue, rumor, or complication for active arc [${primaryActiveArc.id}] (${primaryActiveArc.title}) if natural.`,
+    );
+  }
+
+  for (const clock of state.storyClocks ?? []) {
+    if (clock.filled >= clock.segments && clock.completed) {
+      lines.push(
+        `CLOCK TRIGGERED [${clock.label}]: Resolve this event in the scene now (${clock.onCompleteHint})!`,
+      );
+    }
+  }
+
+  if (dir?.pendingNudge && DIRECTOR_NUDGE_INSTRUCTIONS[dir.pendingNudge]) {
+    lines.push(DIRECTOR_NUDGE_INSTRUCTIONS[dir.pendingNudge]);
+  }
+
+  if (dir?.authorNote?.trim()) {
+    lines.push(`Scene direction: ${dir.authorNote.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
 function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?: Ruleset): string {
   const node = findWorldNode(pack, state, state.currentNodeId);
   const exits = node?.exits.map((e) => `${e.label} (id: ${e.toNodeId}, ${e.travelMinutes}m${e.uncharted ? ', uncharted' : ''})`).join('; ') ?? 'none';
-  const npcs = node?.ambientNpcs.map((n) => `${n.name} (id: ${n.id})`).join('; ') ?? 'none';
+  const ambientNpcs = node?.ambientNpcs ?? [];
+  const roomNpcsBlock =
+    ambientNpcs.length > 0
+      ? [
+          '<room_npcs>',
+          ...ambientNpcs.map((n) => {
+            const p = n.profile;
+            const appAttrs = buildAppearanceAttrs(p);
+            const tracked = state.ambientNpcState?.[n.id];
+            const localMemories = (tracked?.memoryNotes ?? [])
+              .filter((m) => m.nodeId === state.currentNodeId)
+              .slice(-3)
+              .map((m) => m.text);
+            const attrs = [
+              `id="${escapeXml(n.id)}"`,
+              `name="${escapeXml(n.name)}"`,
+              p?.gender ? `gender="${escapeXml(p.gender)}"` : null,
+              p?.age ? `age="${escapeXml(p.age)}"` : null,
+              tracked?.mood ? `mood="${escapeXml(tracked.mood)}"` : null,
+              tracked?.affinity !== undefined ? `affinity="${tracked.affinity}"` : null,
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const inner = [
+              appAttrs ? `appearance(${appAttrs})` : null,
+              p?.outfit ? `outfit: ${escapeXml(p.outfit)}` : null,
+              n.blurb ? escapeXml(n.blurb) : null,
+              localMemories.length > 0 ? `memories: ${escapeXml(localMemories.join('; '))}` : null,
+            ]
+              .filter(Boolean)
+              .join(' | ');
+            return `  <npc ${attrs}>${inner}</npc>`;
+          }),
+          '</room_npcs>',
+        ].join('\n')
+      : 'NPCs in room: none';
   const inv = state.inventory
     .map((i) => `${getItemDef(pack, i.itemId)?.name ?? i.itemId} x${i.qty} (id: ${i.itemId})`)
     .join(', ') || 'empty';
   const quests = state.bounties
     .filter((q) => q.status === 'active' || q.status === 'completed' || q.status === 'available')
-    .slice(0, 6)
+    .slice(0, 8)
     .map((q) => `[${q.status}] ${q.title} (${q.id}) ${q.progress}/${q.requiredCount}`)
     .join('; ') || 'none';
   const arcs = (state.storyArcs ?? [])
     .filter((a) => a.status === 'active' && a.currentStage)
-    .map((a) => `[ARC: ${a.title}] Stage: ${a.currentStage!.title} — Objective: ${a.currentStage!.objective}`)
+    .map((a) => {
+      const flags = Object.entries(a.consequenceFlags ?? {})
+        .slice(-4)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ');
+      return `[ARC ${a.id}: ${a.title}] Stage: ${a.currentStage!.title} — Objective: ${a.currentStage!.objective}${flags ? ` | Flags: ${flags}` : ''}${a.deadlineDay ? ` | Deadline D${a.deadlineDay}` : ''}`;
+    })
     .join('; ') || 'none';
+  const clocksLine = (state.storyClocks ?? [])
+    .map((c) => `[${c.kind}${c.completed ? ' TRIGGERED' : ''}] ${c.label} (${c.id}) ${c.filled}/${c.segments}`)
+    .join('; ') || '';
   const player = state.partyIds.map((id) => state.entities[id]).find((e) => e?.isPlayer);
-  const skills = player?.skillIds
+  const skills = (player?.equippedSkillIds?.length ? player.equippedSkillIds : player?.skillIds ?? [])
     .map((sid) => {
-      const s = getSkillDef(pack, sid);
+      const s = getSkillDef(pack, sid, state.combat, player);
       return s ? `${s.name} (id: ${s.id}, ${s.mpCost}MP)` : sid;
     })
-    .join(', ') ?? '';
+    .join(', ');
 
   const combatLine = state.combat?.active
     ? `COMBAT ACTIVE R${state.combat.round}: ${state.combat.encounterLabel} | Enemies: ${Object.values(
@@ -245,19 +407,24 @@ function buildSceneSnapshot(state: GameStateSnapshot, pack: WorldPack, ruleset?:
 
   const knownPlaces = getAllWorldNodes(pack, state)
     .slice(0, 12)
-    .map((n) => n.name)
+    .map((n) => `${n.name} (${n.id})`)
     .join(', ');
   const currShort = ruleset?.currencies[0]?.shortLabel ?? 'g';
+  const flagsLine = state.dialogueFlags.length > 0 ? state.dialogueFlags.slice(-12).join(', ') : '';
   return [
+    state.gameMode ? `Mode: ${state.gameMode}` : '',
     `Clock: Day ${state.clock.day} ${String(state.clock.hour).padStart(2, '0')}:${String(state.clock.minute).padStart(2, '0')} | Funds: ${state.currencies.gold ?? 0}${currShort}`,
     `Location: ${node?.name ?? state.currentNodeId} (id: ${state.currentNodeId}) — ${node?.description ?? ''}`,
     `Exits: ${exits}`,
     knownPlaces ? `Known map locations: ${knownPlaces}` : '',
-    `NPCs in room: ${npcs}`,
+    roomNpcsBlock,
     `Inventory: ${inv}`,
     `Player skills: ${skills}`,
     `Bounties: ${quests}`,
     `Story Arcs: ${arcs}`,
+    clocksLine ? `Story Clocks: ${clocksLine}` : '',
+    flagsLine ? `Dialogue flags: ${flagsLine}` : '',
+    `<director_cue>\n${buildDirectorCue(state)}\n</director_cue>`,
     combatLine,
   ]
     .filter(Boolean)

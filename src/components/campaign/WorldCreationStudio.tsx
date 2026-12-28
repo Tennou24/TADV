@@ -42,6 +42,7 @@ import { ACTIVE_RULESET } from '../../store/useGameStore';
 import { CodexCategory, Role } from '../../types/game';
 import { NovelAiSettings } from '../../types/llm';
 import { BackgroundPickerModal } from '../BackgroundPickerModal';
+import { PhysicalProfileFields } from '../panels/PanelShared';
 import { ActionButton, Badge, BottomSheet, IconButton } from '../ui/AppUI';
 
 const DRAFT_STORAGE_KEY = 'maverick_world_studio_draft_v1';
@@ -314,6 +315,9 @@ export function WorldCreationStudio({
         age: res.patch.age?.trim() || prev.protagonist.age,
         pronouns: res.patch.pronouns?.trim() || prev.protagonist.pronouns,
         appearance: res.patch.appearance?.trim() || prev.protagonist.appearance,
+        profile: res.patch.profile
+          ? { ...(prev.protagonist.profile ?? {}), ...res.patch.profile }
+          : prev.protagonist.profile,
         background: res.patch.background?.trim() || prev.protagonist.background,
         voice: res.patch.voice?.trim() || prev.protagonist.voice,
         never: res.patch.never?.trim() || prev.protagonist.never,
@@ -1506,6 +1510,7 @@ export function WorldCreationStudio({
                             role: draft.protagonist.role,
                             age: draft.protagonist.age,
                             appearance: draft.protagonist.appearance,
+                            profile: draft.protagonist.profile,
                             genre: draft.genre,
                           }),
                         );
@@ -1663,18 +1668,34 @@ export function WorldCreationStudio({
               </div>
             </section>
 
-            {/* Appearance & Background */}
+            {/* Physical Profile, Appearance & Background */}
             <section className="surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold text-white">
-                <UserRound size={14} className="text-amber-200" />Appearance, Background &amp; Voice
+                <UserRound size={14} className="text-amber-200" />Physical Profile, Background &amp; Voice
               </div>
+              <PhysicalProfileFields
+                profile={{
+                  ...draft.protagonist.profile,
+                  age: draft.protagonist.profile?.age ?? draft.protagonist.age,
+                }}
+                onChange={(patch) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    protagonist: {
+                      ...prev.protagonist,
+                      age: patch.age !== undefined ? patch.age : prev.protagonist.age,
+                      profile: { ...(prev.protagonist.profile ?? {}), ...patch },
+                    },
+                  }))
+                }
+              />
               <label className="block">
-                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Appearance (also powers NovelAI portrait prompts)</span>
+                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Appearance Summary (Optional)</span>
                 <textarea
                   rows={2}
                   value={draft.protagonist.appearance}
                   onChange={(e) => setDraft((prev) => ({ ...prev, protagonist: { ...prev.protagonist, appearance: e.target.value } }))}
-                  placeholder="Hair, eyes, build, outfit, distinguishing scars or cyberware…"
+                  placeholder="Optional concise visual summary"
                   className="w-full rounded-xl border border-white/10 bg-black/30 p-3 text-xs leading-5 text-slate-100 placeholder:text-slate-600"
                 />
               </label>

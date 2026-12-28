@@ -56,6 +56,7 @@ export const StatusEffectDefSchema = z.object({
   damageTakenMult: z.number().positive().optional(),
   attackRollBonus: z.number().optional(),
   skipsTurn: z.boolean().optional(),
+  blocksSkills: z.boolean().optional(),
   forcesTargetSource: z.boolean().optional(),
 });
 

@@ -209,8 +209,10 @@ export function buyShopItem(
     return { stock, inventory, gold, ok: false, message: `${item.name} is out of stock until 06:00 restock.` };
   }
   const price = getItemPrice(item, ruleset, entry.priceOverride);
+  const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
+  const currName = ruleset.currencies[0]?.label?.toLowerCase() ?? 'gold';
   if (gold < price) {
-    return { stock, inventory, gold, ok: false, message: `Not enough gold (need ${price}g, have ${gold}g).` };
+    return { stock, inventory, gold, ok: false, message: `Not enough ${currName} (need ${price}${currShort}, have ${gold}${currShort}).` };
   }
 
   const nextStock = stock.map((s) => (s.itemId === itemId ? { ...s, currentQty: s.currentQty - 1 } : s));
@@ -220,7 +222,7 @@ export function buyShopItem(
     inventory: nextInv,
     gold: gold - price,
     ok: true,
-    message: `Bought ${item.name} for ${price}g.`,
+    message: `Bought ${item.name} for ${price}${currShort}.`,
   };
 }
 
@@ -240,11 +242,12 @@ export function sellInventoryItem(
     return { inventory, gold, ok: false, message: `No ${item.name} to sell.` };
   }
   const value = getSellPrice(item, ruleset);
+  const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
   return {
     inventory: removed.inventory,
     gold: gold + value,
     ok: true,
-    message: `Sold ${item.name} for +${value}g.`,
+    message: `Sold ${item.name} for +${value}${currShort}.`,
   };
 }
 

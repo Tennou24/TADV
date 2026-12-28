@@ -28,7 +28,10 @@ import {
   EquipmentGrid,
   PanelCard,
   PanelSectionTitle,
+  PhysicalProfileGrid,
+  StatAllocator,
 } from './PanelShared';
+import { SkillTreePanel } from './SkillTreePanel';
 import { DrawerProps } from './types';
 
 type OperationResult = { ok: boolean; message: string };
@@ -138,8 +141,29 @@ function PartyMemberCard({
       {expanded && (
         <div id={detailsId} className="mt-4 space-y-5 border-t border-white/[0.07] pt-4">
           <div>
-            <PanelSectionTitle title="Attributes" detail="Base attributes before equipment and effects." />
+            <PanelSectionTitle
+              title="Attributes"
+              detail="Base attributes before equipment and effects."
+              action={
+                !entity.isPlayer ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.dispatch({
+                        type: 'SET_ENTITY_BUILD_MODE',
+                        entityId: entity.id,
+                        mode: (entity.buildMode ?? 'auto') === 'auto' ? 'manual' : 'auto',
+                      })
+                    }
+                    className="rounded-lg border border-white/15 bg-black/30 px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-slate-200 hover:border-amber-300/40"
+                  >
+                    Build: {(entity.buildMode ?? 'auto') === 'auto' ? 'Auto' : 'Manual'}
+                  </button>
+                ) : undefined
+              }
+            />
             <AttributeGrid props={props} entity={entity} />
+            <StatAllocator props={props} entity={entity} />
           </div>
 
           <div>
@@ -153,6 +177,18 @@ function PartyMemberCard({
           <div>
             <PanelSectionTitle title="Equipment" detail="Unequip an item to return it to the inventory." />
             <EquipmentGrid props={props} entity={entity} />
+          </div>
+
+          <div>
+            <PanelSectionTitle
+              title="Skills & Tree"
+              detail={
+                (entity.buildMode ?? 'auto') === 'auto'
+                  ? 'Auto-build enabled (spends SP on level-up). Switch Build above to Manual to customize.'
+                  : 'Manual build — unlock nodes & arrange active loadout.'
+              }
+            />
+            <SkillTreePanel props={props} entity={entity} />
           </div>
 
           <div>
@@ -278,13 +314,22 @@ function PartyMemberCard({
           </div>
 
           {!entity.isPlayer && (
-            <div>
-              <PanelSectionTitle
-                title="Companion sheet"
-                detail="Editable roleplay fields and memories from this location."
-              />
-              <DynamicEntityFields props={props} entity={entity} />
-            </div>
+            <>
+              <div>
+                <PanelSectionTitle
+                  title="Physical profile"
+                  detail="Neutral reference facts injected cleanly into prompts and portrait tags."
+                />
+                <PhysicalProfileGrid props={props} entity={entity} />
+              </div>
+              <div>
+                <PanelSectionTitle
+                  title="Companion sheet"
+                  detail="Editable roleplay fields and memories from this location."
+                />
+                <DynamicEntityFields props={props} entity={entity} />
+              </div>
+            </>
           )}
         </div>
       )}

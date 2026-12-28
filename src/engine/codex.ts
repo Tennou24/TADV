@@ -32,9 +32,32 @@ export function createCodexEntry(
   input: CodexDraftInput,
   idCounter: number,
 ): { entries: CodexEntry[]; created: CodexEntry; nextIdCounter: number } {
+  const title = input.title.trim() || 'Untitled Fact';
+  const normTitle = title.toLowerCase();
+  const existingIdx = entries.findIndex((e) => e.title.trim().toLowerCase() === normTitle);
+  if (existingIdx !== -1) {
+    const existing = entries[existingIdx];
+    const updated: CodexEntry = {
+      ...existing,
+      category: input.category || existing.category,
+      summary: input.summary.trim() || existing.summary,
+      keywords: normalizeKeywords([...existing.keywords, ...input.keywords]),
+      linkedEntityIds: Array.from(new Set([...existing.linkedEntityIds, ...input.linkedEntityIds.filter(Boolean)])),
+      visibility: input.visibility ?? existing.visibility,
+      pinned: existing.pinned || input.pinned,
+      sourceTurn: input.sourceTurn ?? existing.sourceTurn,
+      updatedAt: Date.now(),
+    };
+    const next = entries.map((e, i) => (i === existingIdx ? updated : e));
+    return {
+      entries: next,
+      created: updated,
+      nextIdCounter: idCounter,
+    };
+  }
   const created: CodexEntry = {
     id: `codex_${idCounter}`,
-    title: input.title.trim() || 'Untitled Fact',
+    title,
     category: input.category,
     summary: input.summary.trim(),
     keywords: normalizeKeywords(input.keywords),

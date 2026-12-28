@@ -9,7 +9,10 @@ export interface DiscoverLocationInput {
   nodeType?: WorldNode['nodeType'];
   travelMinutes?: number;
   rumorHook?: string;
-  ambientNpcs?: { name: string; blurb: string; dialogueLine?: string }[];
+  hasShop?: boolean;
+  hasBountyBoard?: boolean;
+  innCost?: number;
+  ambientNpcs?: { name: string; blurb: string; profile?: import('../types/game').CharacterAppearance; dialogueLine?: string }[];
   fromNodeId?: string;
 }
 
@@ -289,9 +292,13 @@ export function applyDiscoverLocation(
         id: `amb_${targetNodeId}_${idx + 1}`,
         name: npc.name.trim(),
         blurb: npc.blurb.trim() || 'Local figure',
+        profile: npc.profile ? { ...npc.profile } : undefined,
         dialogueFlag: `met_${targetNodeId}_${idx + 1}`,
         dialogueLine: npc.dialogueLine?.trim() || undefined,
       })),
+    hasShop: input.hasShop,
+    hasBountyBoard: input.hasBountyBoard,
+    innCost: input.innCost,
     encounterTable: [],
   };
 

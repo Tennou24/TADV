@@ -1,4 +1,5 @@
 import { CombatState, Entity, GambitRule, RangeBandOrder, SkillDef, WorldPack } from '../types/game';
+import { getTreeSkillDef } from './skillTree';
 
 export type GambitDecision =
   | { kind: 'skill'; skill: SkillDef; targetId: string; ruleLabel: string }
@@ -6,8 +7,8 @@ export type GambitDecision =
   | { kind: 'guard'; ruleLabel: string }
   | { kind: 'advance'; ruleLabel: string };
 
-function getSkill(pack: WorldPack, skillId: string): SkillDef | undefined {
-  return pack.skills.find((s) => s.id === skillId);
+function getSkill(pack: WorldPack, actor: Entity, skillId: string): SkillDef | undefined {
+  return getTreeSkillDef(actor, skillId) ?? pack.skills.find((s) => s.id === skillId);
 }
 
 function hpPct(entity: Entity): number {
@@ -111,7 +112,17 @@ export function evaluateCompanionGambit(
   const sortedAllies = allies
     .filter((a) => !a.dead && !a.downed)
     .sort((a, b) => hpPct(a) - hpPct(b));
+  const downedAlly = allies.find((a) => a.downed && !a.dead);
+  const isSilenced = actor.statuses.some((s) => s.key === 'silenced');
 
+  const equippedIds = actor.equippedSkillIds?.length ? actor.equippedSkillIds : actor.skillIds;
+  const readyEquipped = isSilenced
+    ? []
+    : equippedIds
+        .map((id) => getSkill(pack, actor, id))
+        .filter((s): s is SkillDef => Boolean(s && (actor.cooldowns[s.id] ?? 0) <= 0 && actor.pools.mp >= s.mpCost));
+
+  // Explicit gambit rules take priority
   for (const rule of actor.gambits) {
     if (!rule.enabled) continue;
     if (!matchesCondition(rule, actor, allies, combat)) continue;
@@ -134,8 +145,9 @@ export function evaluateCompanionGambit(
     }
 
     if (rule.action.type === 'skill') {
-      const skill = getSkill(pack, rule.action.skillId);
+      const skill = getSkill(pack, actor, rule.action.skillId);
       if (!skill) continue;
+      if (skill.mpCost > 0 && isSilenced) continue;
       if ((actor.cooldowns[skill.id] ?? 0) > 0) continue;
       if (actor.pools.mp < skill.mpCost) continue;
 
@@ -144,11 +156,9 @@ export function evaluateCompanionGambit(
         case 'self':
           targetId = actor.id;
           break;
-        case 'downed_ally': {
-          const downed = allies.find((a) => a.downed && !a.dead);
-          targetId = downed?.id;
+        case 'downed_ally':
+          targetId = downedAlly?.id;
           break;
-        }
         case 'lowest_ally':
           targetId = sortedAllies[0]?.id;
           break;
@@ -168,7 +178,6 @@ export function evaluateCompanionGambit(
 
       if (!targetId) continue;
 
-      // Range check for offensive single-target skills; advance if out of reach
       if (skill.targetType === 'single_enemy') {
         const targetSlot = combat.turnOrder.find((s) => s.entityId === targetId);
         const targetBand = targetSlot?.band ?? 'Melee';
@@ -178,6 +187,42 @@ export function evaluateCompanionGambit(
       }
 
       return { kind: 'skill', skill, targetId, ruleLabel: rule.label };
+    }
+  }
+
+  // Dynamic equipped skill tree fallback evaluation (revives -> heal -> taunt -> buff -> debuff -> AoE -> best attack)
+  if (readyEquipped.length > 0) {
+    if (downedAlly) {
+      const rev = readyEquipped.find((s) => s.revivesDowned && (s.targetType === 'single_ally' || s.targetType === 'all_allies'));
+      if (rev) return { kind: 'skill', skill: rev, targetId: downedAlly.id, ruleLabel: `Auto: ${rev.name}` };
+    }
+    const lowest = sortedAllies[0];
+    if (lowest && hpPct(lowest) < 60) {
+      const heal = readyEquipped.find((s) => s.tag === 'heal' && (s.targetType === 'single_ally' || s.targetType === 'all_allies'));
+      if (heal) return { kind: 'skill', skill: heal, targetId: lowest.id, ruleLabel: `Auto: ${heal.name}` };
+    }
+    if (actor.role === 'Tank') {
+      const unfocused = pickUnfocusedEnemy(combat, actor.id);
+      if (unfocused) {
+        const taunt = readyEquipped.find((s) => s.tag === 'taunt' || s.applyStatus?.key === 'taunted');
+        if (taunt) return { kind: 'skill', skill: taunt, targetId: unfocused.id, ruleLabel: `Auto: ${taunt.name}` };
+      }
+      if (hpPct(actor) < 50 && !actor.statuses.some((s) => s.key === 'shielded' || s.key === 'guarding')) {
+        const defBuff = readyEquipped.find((s) => s.targetType === 'self' && s.tag === 'buff');
+        if (defBuff) return { kind: 'skill', skill: defBuff, targetId: actor.id, ruleLabel: `Auto: ${defBuff.name}` };
+      }
+    }
+    const primary = pickHighestThreatEnemy(combat, actor.id) ?? livingEnemies[0];
+    if (livingEnemies.length >= 2) {
+      const aoe = readyEquipped.find((s) => s.targetType === 'all_enemies');
+      if (aoe) return { kind: 'skill', skill: aoe, targetId: primary.id, ruleLabel: `Auto: ${aoe.name}` };
+    }
+    const primarySlot = combat.turnOrder.find((s) => s.entityId === primary.id);
+    const reachableAttacks = readyEquipped
+      .filter((s) => s.targetType === 'single_enemy' && (s.tag === 'attack' || s.tag === 'debuff') && canRangeReach(s.range, actorBand, primarySlot?.band ?? 'Melee'))
+      .sort((a, b) => (b.damageMult ?? 1) - (a.damageMult ?? 1));
+    if (reachableAttacks[0]) {
+      return { kind: 'skill', skill: reachableAttacks[0], targetId: primary.id, ruleLabel: `Auto: ${reachableAttacks[0].name}` };
     }
   }
 

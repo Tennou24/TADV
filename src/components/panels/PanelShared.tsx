@@ -1,9 +1,9 @@
-import { ReactNode } from 'react';
-import { Camera, Heart, Shield, Sparkles } from 'lucide-react';
-import { getItemDef, getSkillDef, getXpToNextLevel } from '../../engine';
+import { ReactNode, useMemo, useState } from 'react';
+import { Camera, Heart, Minus, Plus, Shield, Sparkles } from 'lucide-react';
+import { allocateStatPoints, getItemDef, getSkillDef, getXpToNextLevel } from '../../engine';
 import { cn, percent } from '../../lib/utils';
 import { Entity } from '../../types/game';
-import { Badge, ResourceBar } from '../ui/AppUI';
+import { ActionButton, Badge, ResourceBar } from '../ui/AppUI';
 import { PortraitFrame } from '../PortraitFrame';
 import { DrawerProps } from './types';
 
@@ -27,6 +27,10 @@ export function PanelSectionTitle({ title, detail, action }: { title: string; de
 export function EntityHero({ props, entity, rightSlot, showBlurb = true }: { props: DrawerProps; entity: Entity; rightSlot?: ReactNode; showBlurb?: boolean }) {
   const { state, ruleset, onOpenPortrait } = props;
   const xpNext = getXpToNextLevel(entity.level, ruleset);
+  const hpLabel = ruleset.resourcePools.find((p) => p.key === 'hp')?.label ?? 'HP';
+  const mpLabel = ruleset.resourcePools.find((p) => p.key === 'mp')?.label ?? 'MP';
+  const unspentStats = entity.unspentStatPoints ?? 0;
+  const unspentSp = entity.unspentSkillPoints ?? 0;
   return (
     <div>
       <div className="flex items-start gap-3">
@@ -36,10 +40,10 @@ export function EntityHero({ props, entity, rightSlot, showBlurb = true }: { pro
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0"><h3 className="truncate font-serif text-xl font-semibold text-white">{entity.name}</h3><div className="mt-1 flex flex-wrap items-center gap-1.5"><RoleBadge entity={entity} /><span className="text-[10px] font-bold text-slate-500">Level {entity.level}</span></div></div>
+            <div className="min-w-0"><h3 className="truncate font-serif text-xl font-semibold text-white">{entity.name}</h3><div className="mt-1 flex flex-wrap items-center gap-1.5"><RoleBadge entity={entity} /><span className="text-[10px] font-bold text-slate-500">Level {entity.level}</span>{unspentStats > 0 && <Badge tone="gold">+{unspentStats} Stat</Badge>}{unspentSp > 0 && <Badge tone="blue">+{unspentSp} SP</Badge>}</div></div>
             {rightSlot}
           </div>
-          <div className="mt-3 flex gap-3"><ResourceBar compact label="HP" value={entity.pools.hp} max={entity.derived.max_hp ?? 1} tone="hp" /><ResourceBar compact label="MP" value={entity.pools.mp} max={entity.derived.max_mp ?? 1} tone="mp" /></div>
+          <div className="mt-3 flex gap-3"><ResourceBar compact label={hpLabel} value={entity.pools.hp} max={entity.derived.max_hp ?? 1} tone="hp" /><ResourceBar compact label={mpLabel} value={entity.pools.mp} max={entity.derived.max_mp ?? 1} tone="mp" /></div>
           <div className="mt-2 flex items-center gap-2"><div className="h-1 flex-1 overflow-hidden rounded-full bg-black/40"><div className="h-full rounded-full bg-amber-300/70" style={{ width: `${percent(entity.xp, xpNext)}%` }} /></div><span className="font-mono text-[9px] text-slate-600">{entity.xp}/{xpNext} XP</span></div>
           {entity.affinity !== undefined && <div className="mt-1.5 text-[10px] font-semibold text-rose-300/70">Bond {entity.affinity}</div>}
         </div>
@@ -51,6 +55,122 @@ export function EntityHero({ props, entity, rightSlot, showBlurb = true }: { pro
 
 export function AttributeGrid({ props, entity }: { props: DrawerProps; entity: Entity }) {
   return <div className="grid grid-cols-5 gap-1.5">{props.ruleset.attributes.map((attribute) => <div key={attribute.key} className="rounded-xl border border-white/[0.06] bg-black/20 py-2 text-center"><div className="text-[9px] font-bold uppercase tracking-wider text-slate-600">{attribute.shortLabel}</div><div className="mt-0.5 text-sm font-extrabold text-slate-200">{entity.baseAttributes[attribute.key]}</div></div>)}</div>;
+}
+
+export function StatAllocator({ props, entity }: { props: DrawerProps; entity: Entity }) {
+  const available = Math.max(0, Math.floor(entity.unspentStatPoints ?? 0));
+  const [draft, setDraft] = useState<Record<string, number>>({});
+  const spent = Object.values(draft).reduce((a, b) => a + b, 0);
+  const remaining = available - spent;
+
+  const preview = useMemo(() => {
+    if (spent === 0) return null;
+    const res = allocateStatPoints(entity, draft, props.ruleset, props.pack);
+    if (!res.ok) return null;
+    const diffs: { label: string; delta: number }[] = [];
+    for (const st of props.ruleset.derivedStats) {
+      const before = entity.derived[st.key] ?? 0;
+      const after = res.entity.derived[st.key] ?? 0;
+      if (after !== before) diffs.push({ label: st.label, delta: after - before });
+    }
+    return diffs;
+  }, [draft, entity, props.pack, props.ruleset, spent]);
+
+  if (available <= 0) return null;
+
+  const adjust = (key: string, dir: 1 | -1) => {
+    setDraft((prev) => {
+      const cur = prev[key] ?? 0;
+      if (dir === 1 && remaining <= 0) return prev;
+      if (dir === -1 && cur <= 0) return prev;
+      const nextVal = cur + dir;
+      const next = { ...prev };
+      if (nextVal <= 0) delete next[key];
+      else next[key] = nextVal;
+      return next;
+    });
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/[0.06] p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200">
+          Allocate stat points ({remaining} left)
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setDraft({});
+            props.dispatch({ type: 'AUTO_ALLOCATE_STATS', entityId: entity.id });
+          }}
+          className="rounded-lg border border-amber-300/30 bg-black/25 px-2 py-1 text-[9px] font-bold text-amber-100 hover:bg-amber-300/15"
+        >
+          Auto-Assign
+        </button>
+      </div>
+      <div className="grid grid-cols-5 gap-1.5">
+        {props.ruleset.attributes.map((attr) => {
+          const add = draft[attr.key] ?? 0;
+          return (
+            <div key={attr.key} className="flex flex-col items-center rounded-lg border border-white/10 bg-black/30 p-1.5">
+              <span className="text-[8px] font-bold uppercase text-slate-400">{attr.shortLabel}</span>
+              <span className="text-xs font-extrabold text-white">
+                {(entity.baseAttributes[attr.key] ?? 10) + add}
+                {add > 0 && <span className="text-[9px] text-emerald-300">+{add}</span>}
+              </span>
+              <div className="mt-1 flex gap-1">
+                <button
+                  type="button"
+                  disabled={add <= 0}
+                  onClick={() => adjust(attr.key, -1)}
+                  aria-label={`Remove ${attr.label}`}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-white/10 bg-white/[0.06] text-slate-300 disabled:opacity-25"
+                >
+                  <Minus size={10} />
+                </button>
+                <button
+                  type="button"
+                  disabled={remaining <= 0}
+                  onClick={() => adjust(attr.key, 1)}
+                  aria-label={`Add ${attr.label}`}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-amber-300/35 bg-amber-300/15 text-amber-100 disabled:opacity-25"
+                >
+                  <Plus size={10} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {preview && preview.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {preview.map((p) => (
+            <span key={p.label} className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[9px] text-emerald-200">
+              {p.delta > 0 ? '+' : ''}{p.delta} {p.label}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="mt-2.5 flex gap-2">
+        <ActionButton
+          variant="primary"
+          className="flex-1"
+          disabled={spent <= 0}
+          onClick={() => {
+            props.dispatch({ type: 'ALLOCATE_STAT_POINTS', entityId: entity.id, deltas: draft });
+            setDraft({});
+          }}
+        >
+          Confirm (+{spent})
+        </ActionButton>
+        {spent > 0 && (
+          <ActionButton variant="ghost" onClick={() => setDraft({})}>
+            Clear
+          </ActionButton>
+        )}
+      </div>
+    </div>
+  );
 }
 
 const statLabels: Record<string, string> = { atk: 'Attack', mag: 'Magic', def: 'Defense', mdef: 'Magic defense', evasion: 'Evasion', hit_bonus: 'Hit bonus' };
@@ -92,4 +212,87 @@ export function DynamicEntityFields({ props, entity }: { props: DrawerProps; ent
 
 export function PanelTabs<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (value: T) => void }) {
   return <div className="mb-4 flex rounded-xl border border-white/[0.07] bg-black/20 p-1">{options.map((option) => <button type="button" key={option.id} onClick={() => onChange(option.id)} aria-pressed={value === option.id} className={cn('pressable min-h-11 flex-1 rounded-lg px-2 text-[10px] font-bold', value === option.id ? 'bg-white/[0.09] text-amber-100 shadow-sm' : 'text-slate-500')}>{option.label}</button>)}</div>;
+}
+
+export function PhysicalProfileFields({
+  profile,
+  onChange,
+  compact = false,
+}: {
+  profile?: import('../../types/game').CharacterAppearance;
+  onChange: (patch: Partial<import('../../types/game').CharacterAppearance>) => void;
+  compact?: boolean;
+}) {
+  const p = profile ?? {};
+  const showBwh = Boolean(
+    p.bwh?.trim() || (p.gender && /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(p.gender)),
+  );
+  const inputCls =
+    'mt-0.5 min-h-8 w-full rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] font-medium text-slate-100 placeholder:text-slate-600 focus:border-amber-300/40 focus:outline-none';
+  const labelCls = 'block text-[9px] font-bold uppercase tracking-wider text-slate-500';
+
+  return (
+    <div className="space-y-2">
+      <div className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-2 min-[380px]:grid-cols-3')}>
+        <label className={labelCls}>
+          Gender
+          <input value={p.gender ?? ''} onChange={(e) => onChange({ gender: e.target.value })} placeholder="Female / Male / NB" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Age
+          <input value={p.age ?? ''} onChange={(e) => onChange({ age: e.target.value })} placeholder="23" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Build
+          <input value={p.build ?? ''} onChange={(e) => onChange({ build: e.target.value })} placeholder="Athletic" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Height
+          <input value={p.height ?? ''} onChange={(e) => onChange({ height: e.target.value })} placeholder="165 cm" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Weight
+          <input value={p.weight ?? ''} onChange={(e) => onChange({ weight: e.target.value })} placeholder="54 kg" className={inputCls} />
+        </label>
+        {showBwh && (
+          <label className={labelCls}>
+            BWH
+            <input value={p.bwh ?? ''} onChange={(e) => onChange({ bwh: e.target.value })} placeholder="86-58-86 cm" className={inputCls} />
+          </label>
+        )}
+        <label className={labelCls}>
+          Hair Color
+          <input value={p.hairColor ?? ''} onChange={(e) => onChange({ hairColor: e.target.value })} placeholder="Black" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Hair Style
+          <input value={p.hairStyle ?? ''} onChange={(e) => onChange({ hairStyle: e.target.value })} placeholder="Long straight" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Eye Color
+          <input value={p.eyeColor ?? ''} onChange={(e) => onChange({ eyeColor: e.target.value })} placeholder="Hazel" className={inputCls} />
+        </label>
+      </div>
+      <label className={labelCls}>
+        Notable Features
+        <input value={p.notableFeatures ?? ''} onChange={(e) => onChange({ notableFeatures: e.target.value })} placeholder="scar on right hand, small mole under left eye" className={inputCls} />
+      </label>
+      <label className={labelCls}>
+        Outfit
+        <input value={p.outfit ?? ''} onChange={(e) => onChange({ outfit: e.target.value })} placeholder="cropped dark jacket, pleated skirt, leather boots" className={inputCls} />
+      </label>
+    </div>
+  );
+}
+
+export function PhysicalProfileGrid({ props, entity }: { props: DrawerProps; entity: Entity }) {
+  return (
+    <PhysicalProfileFields
+      profile={{
+        ...entity.profile,
+        age: entity.profile?.age ?? entity.age,
+      }}
+      onChange={(patch) => props.dispatch({ type: 'SET_ENTITY_PROFILE', entityId: entity.id, patch })}
+    />
+  );
 }

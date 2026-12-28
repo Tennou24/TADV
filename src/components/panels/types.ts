@@ -30,7 +30,10 @@ export interface DrawerProps {
   onInspectRecord: (record: RequestInspectorRecord) => void;
   onTestProfile: (profile: ApiProfile) => Promise<{ ok: boolean; message: string }>;
   onAdvanceStoryArc: (arc: StoryArc, resolutionText: string, mode: 'llm' | 'offline') => Promise<{ ok: boolean; message: string }>;
+  onGenerateArcHook?: (mode: 'llm' | 'offline') => Promise<{ ok: boolean; message: string }>;
+  onGenerateLocalContracts?: (mode: 'llm' | 'offline') => Promise<{ ok: boolean; message: string }>;
   onRecruitCompanion: (params: { name: string; role: Role; concept: string; addToParty: boolean; mode: 'llm' | 'offline' }) => Promise<{ ok: boolean; message: string }>;
+  onPersonalizeSkillTree?: (entityId: string) => Promise<{ ok: boolean; message: string }>;
   onRequestCompact: (keepRecent: number, mode: 'llm' | 'offline') => Promise<{ ok: boolean; message: string }>;
   rollingBackups: AutoBackupEntry[];
   savedCopies: SavedCampaignRecord[];

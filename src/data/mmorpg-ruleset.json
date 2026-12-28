@@ -233,6 +233,82 @@
       "description": "Incapacitated at 0 HP; rolls death saves each turn until healed or lost.",
       "statModifiers": {},
       "skipsTurn": true
+    },
+    {
+      "key": "burning",
+      "label": "Burning",
+      "kind": "dot",
+      "defaultDuration": 3,
+      "tickType": "round",
+      "color": "#fb923c",
+      "description": "Takes fire damage each turn and suffers -2 DEF.",
+      "statModifiers": { "def": -2 },
+      "damagePerTickFormula": "5 + floor(level * 1.0)"
+    },
+    {
+      "key": "bleeding",
+      "label": "Bleeding",
+      "kind": "dot",
+      "defaultDuration": 3,
+      "tickType": "round",
+      "color": "#e11d48",
+      "description": "Loses HP proportional to max health at the start of each turn.",
+      "statModifiers": {},
+      "damagePerTickFormula": "max(3, floor(max_hp * 0.06))"
+    },
+    {
+      "key": "marked",
+      "label": "Marked",
+      "kind": "debuff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#c084fc",
+      "description": "Exposed target: takes 25% more damage.",
+      "statModifiers": {},
+      "damageTakenMult": 1.25
+    },
+    {
+      "key": "shielded",
+      "label": "Shielded",
+      "kind": "buff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#38bdf8",
+      "description": "Protected by a barrier: +3 DEF, +3 MDEF, and 25% less damage taken.",
+      "statModifiers": { "def": 3, "mdef": 3 },
+      "damageTakenMult": 0.75
+    },
+    {
+      "key": "empowered",
+      "label": "Empowered",
+      "kind": "buff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#f59e0b",
+      "description": "+4 ATK, +4 MAG, and +2 on attack rolls.",
+      "statModifiers": { "atk": 4, "mag": 4 },
+      "attackRollBonus": 2
+    },
+    {
+      "key": "silenced",
+      "label": "Silenced",
+      "kind": "control",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#818cf8",
+      "description": "Cannot cast MP skills for 1–2 turns.",
+      "statModifiers": {},
+      "blocksSkills": true
+    },
+    {
+      "key": "charging",
+      "label": "Charging",
+      "kind": "buff",
+      "defaultDuration": 2,
+      "tickType": "round",
+      "color": "#f43f5e",
+      "description": "Preparing a heavy telegraphed attack — stun to interrupt!",
+      "statModifiers": {}
     }
   ],
   "rangeBands": ["Melee", "Close", "Far"],

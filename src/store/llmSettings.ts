@@ -1,4 +1,4 @@
-import { createDefaultLlmSettings } from '../data/llmDefaults';
+import { createDefaultLlmSettings, CURRENT_PROMPT_CONTRACT_VERSION } from '../data/llmDefaults';
 import { AutoBackupEntry } from '../types/game';
 import {
   EMPTY_USAGE_TOTALS,
@@ -34,9 +34,16 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
   if (!raw || !Array.isArray(raw.profiles) || raw.profiles.length === 0) {
     return defaults;
   }
+  const mergedBlocks = { ...defaults.promptBlocksByTask, ...(raw.promptBlocksByTask ?? {}) };
+  const needsContractUpgrade = (raw.promptContractVersion ?? 1) < CURRENT_PROMPT_CONTRACT_VERSION;
+  if (needsContractUpgrade) {
+    mergedBlocks.main_rp = defaults.promptBlocksByTask.main_rp;
+    mergedBlocks.intent_parser = defaults.promptBlocksByTask.intent_parser;
+  }
   return {
     ...defaults,
     ...raw,
+    promptContractVersion: CURRENT_PROMPT_CONTRACT_VERSION,
     profiles: raw.profiles.map((p) => {
       const fallback = defaults.profiles[0];
       return {
@@ -65,7 +72,7 @@ export function migrateLlmSettings(raw: Partial<LlmGlobalSettings> | null): LlmG
       };
     }),
     taskRoutes: { ...defaults.taskRoutes, ...(raw.taskRoutes ?? {}) },
-    promptBlocksByTask: { ...defaults.promptBlocksByTask, ...(raw.promptBlocksByTask ?? {}) },
+    promptBlocksByTask: mergedBlocks,
     npcSheetSchema:
       Array.isArray(raw.npcSheetSchema) && raw.npcSheetSchema.length > 0
         ? raw.npcSheetSchema

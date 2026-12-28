@@ -2,7 +2,7 @@ import { Entity, GameStateSnapshot, WorldClock, WorldPack } from '../types/game'
 import { Ruleset } from '../types/ruleset';
 import { evaluateExpression } from './expression';
 import { getStatusDef, recalculateEntityDerived } from './stats';
-import { refreshBountyBoard } from './quests';
+import { expireOverdueContracts, refreshBountyBoard } from './quests';
 
 export function formatClockTime(clock: WorldClock): string {
   const hh = String(clock.hour).padStart(2, '0');
@@ -97,10 +97,14 @@ export function advanceClockMinutes(
   if (newRefreshDay > prevRefreshDay) {
     nextClock = { ...nextClock, lastRefreshDay: newDay };
     nextShopStock = restockShops(pack);
-    const refreshed = refreshBountyBoard(state.bounties, pack, newDay, nextIdCounter);
+    const expiredRes = expireOverdueContracts(state.bounties, newDay);
+    for (const title of expiredRes.expired) {
+      messages.push(`Contract expired: ${title}.`);
+    }
+    const refreshed = refreshBountyBoard(expiredRes.bounties, pack, newDay, nextIdCounter);
     nextBounties = refreshed.bounties;
     nextIdCounter = refreshed.nextIdCounter;
-    messages.push('Dawn reset (06:00): Guild Bounty Board and Ironworks shop stock refreshed.');
+    messages.push('Dawn reset (06:00): Bounty board and shop stock refreshed.');
   }
 
   return {
@@ -181,11 +185,30 @@ export function tickCombatantStartOfTurn(
     }
   }
 
+  let mp = entity.pools.mp;
+  if (!entity.dead && !entity.downed) {
+    const maxMp = Math.max(0, entity.derived.max_mp ?? 0);
+    if (maxMp > 0) {
+      let mpRegenBonus = 0;
+      if (entity.skillTree) {
+        for (const path of entity.skillTree.paths) {
+          for (const node of path.nodes) {
+            if (node.unlocked && node.kind === 'passive' && node.passiveEffect?.mpRegenBonus) {
+              mpRegenBonus += node.passiveEffect.mpRegenBonus;
+            }
+          }
+        }
+      }
+      const baseRegen = Math.max(2, Math.floor(maxMp * 0.05)) + mpRegenBonus;
+      mp = Math.min(maxMp, mp + baseRegen);
+    }
+  }
+
   let updated: Entity = {
     ...entity,
     cooldowns: nextCooldowns,
     statuses: nextStatuses,
-    pools: { ...entity.pools, hp },
+    pools: { ...entity.pools, hp, mp },
   };
 
   if (hp <= 0 && !entity.dead && !entity.downed) {

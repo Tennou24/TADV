@@ -5,7 +5,7 @@ import {
   DraftPersonEntry,
   WORLD_MECHANIC_PRESETS,
 } from '../data/sandboxWorld';
-import { CodexEntry, Role, WorldClassDef, WorldRaceDef } from '../types/game';
+import { CharacterAppearance, CodexEntry, Role, WorldClassDef, WorldRaceDef } from '../types/game';
 
 function tryParseObject(text: string): Record<string, unknown> | null {
   const cleaned = text.trim();
@@ -105,7 +105,13 @@ const VALID_CATEGORIES = new Set<CodexEntry['category']>([
   'rumor',
   'event',
 ]);
-const VALID_STAT_KEYS = new Set(['str', 'dex', 'con', 'int', 'wis', 'cha']);
+const VALID_STAT_KEYS = new Set(['str', 'dex', 'int', 'vit', 'wis']);
+
+function normalizeStatKey(rawKey: string): string | null {
+  const k = rawKey.trim().toLowerCase();
+  if (k === 'con') return 'vit';
+  return VALID_STAT_KEYS.has(k) ? k : null;
+}
 
 function safeRole(raw: unknown, fallback: Role = 'Support'): Role {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
@@ -170,14 +176,51 @@ function parseStatBonuses(raw: unknown): Record<string, number> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    const key = k.trim().toLowerCase();
-    if (!VALID_STAT_KEYS.has(key)) continue;
+    const key = normalizeStatKey(k);
+    if (!key) continue;
     const num = asOptionalNumber(v);
     if (num !== undefined) {
       out[key] = Math.max(-3, Math.min(4, Math.round(num)));
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function isFemaleGenderLabel(gender?: string): boolean {
+  if (!gender) return false;
+  return /\b(female|woman|girl|she\/her|lady|feminine)\b/i.test(gender);
+}
+
+export function parseAppearanceProfile(raw: unknown, fallbackAge?: string): CharacterAppearance | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const gender = asOptionalString(r.gender, r.sex);
+  const age = asOptionalString(r.age, fallbackAge);
+  const height = asOptionalString(r.height);
+  const weight = asOptionalString(r.weight);
+  const hairStyle = asOptionalString(r.hairStyle, r.hair_style);
+  const hairColor = asOptionalString(r.hairColor, r.hair_color);
+  const eyeColor = asOptionalString(r.eyeColor, r.eye_color, r.eyes);
+  const rawBwh = asOptionalString(r.bwh, r.BWH, r.measurements);
+  const bwh = rawBwh && (!gender || isFemaleGenderLabel(gender)) ? rawBwh : undefined;
+  const build = asOptionalString(r.build, r.physique);
+  const notableFeatures = asOptionalString(r.notableFeatures, r.notable_features, r.features);
+  const outfit = asOptionalString(r.outfit, r.clothing);
+
+  const profile: CharacterAppearance = {
+    ...(gender ? { gender } : {}),
+    ...(age ? { age } : {}),
+    ...(height ? { height } : {}),
+    ...(weight ? { weight } : {}),
+    ...(hairStyle ? { hairStyle } : {}),
+    ...(hairColor ? { hairColor } : {}),
+    ...(eyeColor ? { eyeColor } : {}),
+    ...(bwh ? { bwh } : {}),
+    ...(build ? { build } : {}),
+    ...(notableFeatures ? { notableFeatures } : {}),
+    ...(outfit ? { outfit } : {}),
+  };
+  return Object.keys(profile).length > 0 ? profile : undefined;
 }
 
 function asStringList(raw: unknown): string[] | undefined {
@@ -229,6 +272,7 @@ export interface WorldBuilderPatch {
     kind?: 'companion' | 'npc';
     role?: string;
     blurb: string;
+    profile?: CharacterAppearance;
     voice?: string;
     never?: string;
     samples?: string[];
@@ -379,6 +423,7 @@ function coerceWorldBuilderPatch(obj: Record<string, unknown>): WorldBuilderPatc
         kind,
         role: asOptionalString(rec.role),
         blurb: asOptionalString(rec.blurb, rec.description, rec.summary, rec.bio) ?? '',
+        profile: parseAppearanceProfile(rec.profile ?? rec.appearance, asOptionalString(rec.age)),
         voice: asOptionalString(rec.voice, rec.speech),
         never: asOptionalString(rec.never, rec.antiPatterns),
         samples: asStringList(rec.samples ?? rec.quotes ?? rec.sampleQuotes),
@@ -423,8 +468,8 @@ function coerceWorldBuilderPatch(obj: Record<string, unknown>): WorldBuilderPatc
     if (rawAttrs && typeof rawAttrs === 'object' && !Array.isArray(rawAttrs)) {
       const attrs: Record<string, { label: string; shortLabel: string; description?: string }> = {};
       for (const [k, v] of Object.entries(rawAttrs as Record<string, unknown>)) {
-        const key = k.trim().toLowerCase();
-        if (!VALID_STAT_KEYS.has(key)) continue;
+        const key = normalizeStatKey(k);
+        if (!key) continue;
         if (typeof v === 'string' && v.trim()) {
           attrs[key] = { label: v.trim(), shortLabel: key.toUpperCase() };
         } else if (v && typeof v === 'object') {
@@ -449,27 +494,51 @@ function coerceWorldBuilderPatch(obj: Record<string, unknown>): WorldBuilderPatc
   return patch;
 }
 
+const ANTI_PROSE_RULE =
+  'STYLE RULE: Write all character fields in neutral, objective, direct fact-sheet style — no purple prose, metaphors, poetic clichés, or dramatic narration. Use plain, concrete descriptors. Include `bwh` ONLY for female characters (omit for male/non-binary/unspecified).';
+
 const WORLD_JSON_CONTRACT = `{
-  "worldName": "Evocative world title",
+  "worldName": "Concise world title",
   "genre": "e.g. Cyberpunk Noir, Xianxia, Dark Fantasy, Space Opera",
   "tone": "2-4 mood keywords",
   "worldBible": "Concise 2-4 sentence core premise & rules of the setting",
   "startingLocationName": "Name of starting scene",
   "startingRegion": "City, district, or realm",
-  "startingLocationDesc": "2-3 atmospheric sentences describing the starting scene",
+  "startingLocationDesc": "2-3 clear sentences describing the starting scene",
   "startingSafeZone": true,
-  "openingNarration": "Short evocative opening paragraph placing the protagonist in the scene",
+  "openingNarration": "Short opening paragraph placing the protagonist in the scene",
   "loreEntries": [
     { "title": "Fact or Faction", "category": "lore|faction|location|rumor|item|event", "summary": "Concise summary", "keywords": ["tag1", "tag2"], "pinned": true }
   ],
   "races": [
-    { "name": "Origin / Race name", "description": "1 sentence flavor", "statBonuses": { "int": 1 } }
+    { "name": "Origin / Race name", "description": "1 concise sentence", "statBonuses": { "int": 1 } }
   ],
   "classes": [
-    { "name": "Class / Archetype name", "role": "DPS|Tank|Healer|Support", "description": "1 sentence flavor", "statBonuses": { "dex": 2 } }
+    { "name": "Class / Archetype name", "role": "DPS|Tank|Healer|Support", "description": "1 concise sentence", "statBonuses": { "dex": 2 } }
   ],
   "people": [
-    { "name": "NPC or Companion name", "kind": "npc|companion", "role": "NPC|Tank|Healer|DPS|Support", "blurb": "1 sentence intro", "voice": "Speech cadence", "never": "Anti-bleed guardrail", "samples": ["Short quote 1"] }
+    {
+      "name": "NPC or Companion name",
+      "kind": "npc|companion",
+      "role": "NPC|Tank|Healer|DPS|Support",
+      "blurb": "1 plain factual summary line",
+      "profile": {
+        "gender": "Female|Male|Non-binary",
+        "age": "24",
+        "height": "165 cm",
+        "weight": "54 kg",
+        "hairStyle": "Long straight, side bangs",
+        "hairColor": "Black",
+        "eyeColor": "Emerald green",
+        "bwh": "86-58-86 cm (female only, omit otherwise)",
+        "build": "Slender|Athletic|Average|Stocky",
+        "notableFeatures": "Plain concrete traits",
+        "outfit": "Concrete clothing summary"
+      },
+      "voice": "Plain speech pattern",
+      "never": "Direct behavioral rule",
+      "samples": ["Short natural quote 1", "Short natural quote 2"]
+    }
   ],
   "exits": [
     { "label": "Uncharted path or district", "travelMinutes": 20, "rumorHook": "Why it's intriguing" }
@@ -484,10 +553,9 @@ const WORLD_JSON_CONTRACT = `{
     "attributeLabels": {
       "str": { "label": "...", "shortLabel": "STR" },
       "dex": { "label": "...", "shortLabel": "DEX" },
-      "con": { "label": "...", "shortLabel": "CON" },
       "int": { "label": "...", "shortLabel": "INT" },
-      "wis": { "label": "...", "shortLabel": "WIS" },
-      "cha": { "label": "...", "shortLabel": "CHA" }
+      "vit": { "label": "...", "shortLabel": "VIT" },
+      "wis": { "label": "...", "shortLabel": "WIS" }
     }
   }
 }`;
@@ -497,7 +565,8 @@ export function buildLoreOrganizerPrompt(messyDump: string, currentDraft: Custom
     'Organize the user’s raw, unstructured worldbuilding notes into clean structured JSON for a genre-agnostic RPG frontend.',
     'Preserve every specific name, faction, house, place, race, class, character, and rule the user mentioned. Do NOT invent Oakhaven or unrelated fantasy clichés if the user wrote another genre.',
     'Give each distinct named House or Faction its own `faction` loreEntry (include its surname/alias in `keywords`), and each distinct named important Location/City/Keep its own `location` loreEntry (include its name in `keywords`). Also include notable nearby destinations in `exits` so they start as tappable uncharted paths.',
-    'Keep each field concise and omit unused fields instead of using null. Use stat keys strictly from: str, dex, con, int, wis, cha (small bonuses -1 to +2).',
+    ANTI_PROSE_RULE,
+    'Keep each field concise and omit unused fields instead of using null. Use stat keys strictly from: str, dex, int, vit, wis (small bonuses -1 to +2).',
     currentDraft.worldName ? `Existing world name: ${currentDraft.worldName}` : '',
     '',
     'USER RAW LORE DUMP:',
@@ -541,7 +610,8 @@ export function buildWorldAutocompletePrompt(
     'You are an imaginative genre-agnostic tabletop RPG World Builder.',
     'Expand the user’s concept into cohesive, original structured JSON. Keep everything consistent with the user’s genre and existing fields.',
     focusInstruction,
-    'Keep descriptions crisp (1-2 sentences each) and omit unused fields instead of using null. Use stat keys strictly from: str, dex, con, int, wis, cha (bonuses -1 to +2).',
+    ANTI_PROSE_RULE,
+    'Keep descriptions crisp (1-2 sentences each) and omit unused fields instead of using null. Use stat keys strictly from: str, dex, int, vit, wis (bonuses -1 to +2).',
     '',
     'EXISTING DRAFT CONTEXT:',
     existingSummary,
@@ -680,6 +750,7 @@ export function mergeWorldPatchIntoDraft(
         kind: p.kind ?? 'npc',
         role: safeRole(p.role, p.kind === 'companion' ? 'Support' : 'NPC'),
         blurb: p.blurb.trim(),
+        profile: p.profile ? { ...p.profile } : undefined,
         voice: p.voice?.trim() ?? '',
         never: p.never?.trim() ?? '',
         samples: Array.isArray(p.samples) ? p.samples.join('\n') : '',
@@ -745,6 +816,7 @@ export interface ProtagonistAssistPatch {
   age?: string;
   pronouns?: string;
   appearance?: string;
+  profile?: CharacterAppearance;
   background?: string;
   voice?: string;
   never?: string;
@@ -752,13 +824,15 @@ export interface ProtagonistAssistPatch {
 
 export function buildProtagonistAssistPrompt(draft: CustomWorldDraft, hint: string): string {
   return [
-    'Generate or polish a protagonist profile matching this RPG world.',
+    'Generate or polish a protagonist fact-sheet matching this RPG world.',
+    ANTI_PROSE_RULE,
     `World: ${draft.worldName || 'Untitled'} (${draft.genre || 'Custom'}) — ${draft.worldBible || 'No bible yet'}`,
     `Chosen Race/Origin: ${draft.protagonist.race || 'Any'} | Class/Archetype: ${draft.protagonist.className || draft.protagonist.role}`,
     draft.protagonist.name ? `Name: ${draft.protagonist.name}` : '',
+    draft.protagonist.profile?.gender ? `Gender: ${draft.protagonist.profile.gender}` : '',
     hint.trim() ? `User direction: ${hint.trim()}` : '',
     'Return ONLY a single raw JSON object (no markdown fences, no commentary):',
-    '{ "name": "...", "age": "...", "pronouns": "...", "appearance": "2 crisp visual sentences (great for portrait prompts)", "background": "2-3 sentence grounded backstory", "voice": "Short speech style", "never": "Anti-bleed guardrail" }',
+    '{ "name": "...", "age": "23", "pronouns": "...", "profile": { "gender": "Female|Male|Non-binary", "age": "23", "height": "172 cm", "weight": "66 kg", "hairStyle": "...", "hairColor": "...", "eyeColor": "...", "bwh": "88-58-86 cm (female only, omit otherwise)", "build": "Athletic|Slender|Average|Stocky", "notableFeatures": "plain visual traits", "outfit": "plain clothing list" }, "appearance": "1 plain visual summary line", "background": "2 plain factual sentences", "voice": "Plain speech pattern", "never": "Direct behavioral rule" }',
   ]
     .filter(Boolean)
     .join('\n');
@@ -778,11 +852,13 @@ export function parseProtagonistAssistJson(
         : 'AI returned an empty protagonist response. Try increasing Max Tokens in Settings → Narrator.',
     };
   }
+  const age = asOptionalString(obj.age);
   const data: ProtagonistAssistPatch = {
     name: asOptionalString(obj.name),
-    age: asOptionalString(obj.age),
+    age,
     pronouns: asOptionalString(obj.pronouns),
     appearance: asOptionalString(obj.appearance, obj.visuals, obj.description),
+    profile: parseAppearanceProfile(obj.profile, age),
     background: asOptionalString(obj.background, obj.backstory, obj.bio),
     voice: asOptionalString(obj.voice, obj.speech),
     never: asOptionalString(obj.never, obj.antiPatterns),

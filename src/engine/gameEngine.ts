@@ -1,6 +1,11 @@
 import {
   AdvantageMode,
+  BountyQuest,
+  CharacterSkillTree,
   CombatAnimEvent,
+  DirectorNudge,
+  DynamicEnemySpec,
+  EncounterStakes,
   Entity,
   GameState,
   GameStateSnapshot,
@@ -9,6 +14,8 @@ import {
   PortraitRef,
   StoryArc,
   StoryArcStage,
+  StoryClock,
+  StoryDirectorState,
   UiPrefs,
   WorldNode,
   WorldPack,
@@ -27,15 +34,27 @@ import { applyValidatedEnvelopeExtras } from './llmValidator';
 import { applyDiscoverLocation, findWorldNode } from './worldNodes';
 import type { DiscoverLocationInput } from './worldNodes';
 import {
+  autoInvestSkillPoints,
+  ensureEntitySkillTree,
+  equipSkillOnEntity,
+  reorderEquippedSkillOnEntity,
+  respecSkillTree,
+  unequipSkillOnEntity,
+  unlockSkillNode,
+} from './skillTree';
+import {
+  addEnemiesToEncounter,
   appendFeed,
   applyGuardAction,
   beginAnimEventCapture,
   canReachBand,
   endAnimEventCapture,
+  endCombatEarly,
   executePendingRollPurpose,
   getCombatant,
   getSkillDef,
   getWeaponRange,
+  isEntitySilenced,
   isPlayerTurn,
   moveCombatantBand,
   processCurrentAndSubsequentTurns,
@@ -53,8 +72,14 @@ import {
   sellInventoryItem,
   unequipSlotOnEntity,
 } from './inventory';
-import { acceptBounty, applyQuestEventHook, refreshBountyBoard } from './quests';
-import { getItemDef, grantXp, recalculateEntityDerived } from './stats';
+import { acceptBounty, applyQuestEventHook, DEFAULT_STORY_DIRECTOR, refreshBountyBoard } from './quests';
+import {
+  allocateStatPoints,
+  computeRoleAutoStatDeltas,
+  getItemDef,
+  grantXp,
+  recalculateEntityDerived,
+} from './stats';
 
 export type GameAction =
   | { type: 'TRAVEL'; toNodeId: string; allowFastTravel?: boolean }
@@ -62,7 +87,31 @@ export type GameAction =
   | { type: 'TALK_AMBIENT'; npcId: string }
   | { type: 'REST_INN' }
   | { type: 'WAIT_MINUTES'; minutes: number }
-  | { type: 'START_ENCOUNTER'; mobIds?: string[] }
+  | {
+      type: 'START_ENCOUNTER';
+      mobIds?: string[];
+      encounterLabel?: string;
+      stakes?: EncounterStakes;
+      enemies?: DynamicEnemySpec[];
+    }
+  | { type: 'ADD_ENEMIES'; enemies: DynamicEnemySpec[]; reason?: string }
+  | { type: 'END_COMBAT'; outcome: 'fled' | 'yielded' | 'parley'; summary: string }
+  | { type: 'CLEAR_BATTLE_REPORT' }
+  | { type: 'ALLOCATE_STAT_POINTS'; entityId: string; deltas: Record<string, number> }
+  | { type: 'AUTO_ALLOCATE_STATS'; entityId: string }
+  | { type: 'SET_ENTITY_BUILD_MODE'; entityId: string; mode: 'manual' | 'auto' }
+  | { type: 'SET_SKILL_TREE'; entityId: string; tree: CharacterSkillTree }
+  | { type: 'UNLOCK_SKILL_NODE'; entityId: string; nodeId: string }
+  | { type: 'EQUIP_SKILL'; entityId: string; skillId: string }
+  | { type: 'UNEQUIP_SKILL'; entityId: string; skillId: string }
+  | { type: 'REORDER_EQUIPPED_SKILL'; entityId: string; skillId: string; direction: 'left' | 'right' }
+  | { type: 'RESPEC_SKILL_TREE'; entityId: string }
+  | { type: 'UPDATE_STORY_DIRECTOR'; patch: Partial<StoryDirectorState> }
+  | { type: 'SET_DIRECTOR_NUDGE'; nudge: DirectorNudge | null }
+  | { type: 'ADD_STORY_CLOCK'; label: string; kind: StoryClock['kind']; segments: 4 | 6 | 8; onCompleteHint: string }
+  | { type: 'TICK_STORY_CLOCK'; clockId: string; delta: number }
+  | { type: 'DELETE_STORY_CLOCK'; clockId: string }
+  | { type: 'ADD_CONTRACTS'; contracts: BountyQuest[] }
   | { type: 'GATHER' }
   | { type: 'OPEN_CHEST' }
   | { type: 'COMBAT_ATTACK'; targetId: string }
@@ -100,6 +149,7 @@ export type GameAction =
   | { type: 'DELETE_CODEX_ENTRY'; id: string }
   | { type: 'SEND_FREEFORM_MESSAGE'; text: string; targetId: string }
   | { type: 'SET_ENTITY_FIELD'; entityId: string; key: string; value: string }
+  | { type: 'SET_ENTITY_PROFILE'; entityId: string; patch: Partial<import('../types/game').CharacterAppearance> }
   | { type: 'SET_PENDING_LLM_ROLL'; request: PendingRollRequest }
   | {
       type: 'APPLY_LLM_TURN';
@@ -118,7 +168,7 @@ export type GameAction =
       arcCompleted: boolean;
       nextStage: StoryArcStage | null;
     }
-  | { type: 'CREATE_STORY_ARC'; title: string; premise: string; firstObjective: string }
+  | { type: 'CREATE_STORY_ARC'; title: string; premise: string; firstObjective: string; arcType?: StoryArc['arcType']; deadlineDays?: number }
   | { type: 'RECRUIT_COMPANION'; entity: Entity; addToParty: boolean }
   | { type: 'APPLY_COMPACTION'; draft: CompactionDraft }
   | { type: 'IMPORT_CAMPAIGN_STATE'; imported: GameState }
@@ -156,6 +206,20 @@ export function migrateGameState(raw: Partial<GameState> & Pick<GameState, 'camp
     dynamicNodes: Array.isArray(snap.dynamicNodes) ? snap.dynamicNodes : [],
     resolvedExitTargets: Array.isArray(snap.resolvedExitTargets) ? snap.resolvedExitTargets : [],
     storyArcs: Array.isArray(snap.storyArcs) ? snap.storyArcs : [],
+    storyDirector: {
+      ...DEFAULT_STORY_DIRECTOR,
+      ...(snap.storyDirector ?? {}),
+    },
+    storyClocks: Array.isArray(snap.storyClocks) ? snap.storyClocks : [],
+    dynamicItems: Array.isArray(snap.dynamicItems) ? snap.dynamicItems : [],
+    ambientNpcState: snap.ambientNpcState && typeof snap.ambientNpcState === 'object' ? snap.ambientNpcState : {},
+    lastBattleReport: snap.lastBattleReport ?? null,
+    entities: Object.fromEntries(
+      Object.entries(snap.entities ?? {}).map(([id, ent]) => [
+        id,
+        ent && !ent.isEnemy && !ent.skillTree ? ensureEntitySkillTree(ent) : ent,
+      ]),
+    ),
   });
   const base = migrateSnapshot(full);
   return {
@@ -178,6 +242,9 @@ export function createInitialGameState(
   for (const raw of pack.entities) {
     const entity: Entity = {
       ...raw,
+      unspentStatPoints: raw.unspentStatPoints ?? 0,
+      unspentSkillPoints: raw.unspentSkillPoints ?? 1,
+      buildMode: raw.buildMode ?? (raw.isPlayer ? 'manual' : 'auto'),
       baseAttributes: { ...raw.baseAttributes },
       equipment: { ...raw.equipment },
       skillIds: [...raw.skillIds],
@@ -190,7 +257,8 @@ export function createInitialGameState(
       dead: false,
       deathSaves: { successes: 0, failures: 0 },
     };
-    entities[entity.id] = recalculateEntityDerived(entity, ruleset, pack, { fillPools: true });
+    const withTree = entity.isEnemy ? entity : ensureEntitySkillTree(entity);
+    entities[entity.id] = recalculateEntityDerived(withTree, ruleset, pack, { fillPools: true });
   }
 
   const clock = createInitialClock(pack.startClock);
@@ -247,8 +315,10 @@ export function createInitialGameState(
         title: 'Whispers Beyond the Arch',
         premise: 'Cold incense leaks through the collapsed archway deep inside Mossy Cavern.',
         status: 'active',
+        arcType: 'mystery',
         involvedIds: ['pc_rowan', 'npc_garrick', 'npc_mira'],
         completedStageSummaries: [],
+        clues: [],
         consequenceFlags: {},
         currentStage: {
           title: 'Rumor at the Frontier',
@@ -258,6 +328,8 @@ export function createInitialGameState(
         },
       },
     ],
+    storyDirector: { ...DEFAULT_STORY_DIRECTOR },
+    storyClocks: [],
     nextIdCounter: initialBoard.nextIdCounter,
   };
 
@@ -461,6 +533,146 @@ export function dispatchGameAction(
     };
   }
 
+  if (action.type === 'SET_ENTITY_PROFILE') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const mergedProfile = { ...(ent.profile ?? {}), ...action.patch };
+    const updated: Entity = {
+      ...ent,
+      profile: mergedProfile,
+      age: action.patch.age !== undefined ? action.patch.age || undefined : ent.age,
+    };
+    return {
+      ...state,
+      entities: { ...state.entities, [ent.id]: updated },
+    };
+  }
+
+  if (action.type === 'ALLOCATE_STAT_POINTS') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const res = allocateStatPoints(ent, action.deltas, ruleset, pack);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(stripPrevious(state), 'warning', res.error), false);
+    }
+    const base = stripPrevious(state);
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [ent.id]: res.entity },
+    };
+    next = appendFeed(next, 'system', `${ent.name} allocated ${res.spent} stat point${res.spent === 1 ? '' : 's'}.`, {
+      pills: [`+${res.spent} Stats`],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'AUTO_ALLOCATE_STATS') {
+    const ent = state.entities[action.entityId];
+    const pts = Math.max(0, Math.floor(ent?.unspentStatPoints ?? 0));
+    if (!ent || pts === 0) return state;
+    const deltas = computeRoleAutoStatDeltas(ent.role, pts, ruleset);
+    const res = allocateStatPoints(ent, deltas, ruleset, pack);
+    if (!res.ok) return state;
+    const base = stripPrevious(state);
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [ent.id]: res.entity },
+    };
+    next = appendFeed(next, 'system', `${ent.name} auto-assigned ${res.spent} stat point${res.spent === 1 ? '' : 's'} (${ent.role}).`, {
+      pills: ['Auto-Assign'],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'SET_ENTITY_BUILD_MODE') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    return {
+      ...state,
+      entities: {
+        ...state.entities,
+        [ent.id]: { ...ent, buildMode: action.mode },
+      },
+    };
+  }
+
+  if (action.type === 'SET_SKILL_TREE') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const updated = recalculateEntityDerived({ ...ent, skillTree: action.tree }, ruleset, pack);
+    return {
+      ...state,
+      entities: { ...state.entities, [ent.id]: updated },
+    };
+  }
+
+  if (action.type === 'UNLOCK_SKILL_NODE') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const res = unlockSkillNode(ent, action.nodeId, ruleset, pack);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(stripPrevious(state), 'warning', res.error), false);
+    }
+    const base = stripPrevious(state);
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [ent.id]: res.entity },
+    };
+    next = appendFeed(next, 'system', `${ent.name} unlocked ${res.node.name} (Tier ${res.node.tier} ${res.node.kind}).`, {
+      pills: ['Skill Unlocked'],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'EQUIP_SKILL') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const res = equipSkillOnEntity(ent, action.skillId);
+    if (!res.ok) {
+      return withSnapshot(state, appendFeed(stripPrevious(state), 'warning', res.error), false);
+    }
+    return {
+      ...state,
+      entities: { ...state.entities, [ent.id]: res.entity },
+    };
+  }
+
+  if (action.type === 'UNEQUIP_SKILL') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    return {
+      ...state,
+      entities: { ...state.entities, [ent.id]: unequipSkillOnEntity(ent, action.skillId) },
+    };
+  }
+
+  if (action.type === 'REORDER_EQUIPPED_SKILL') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    return {
+      ...state,
+      entities: {
+        ...state.entities,
+        [ent.id]: reorderEquippedSkillOnEntity(ent, action.skillId, action.direction),
+      },
+    };
+  }
+
+  if (action.type === 'RESPEC_SKILL_TREE') {
+    const ent = state.entities[action.entityId];
+    if (!ent) return state;
+    const base = stripPrevious(state);
+    const updated = respecSkillTree(ent, ruleset, pack);
+    let next: GameStateSnapshot = {
+      ...base,
+      entities: { ...base.entities, [ent.id]: updated },
+    };
+    next = appendFeed(next, 'system', `${ent.name} reset their skill tree (${updated.unspentSkillPoints ?? 0} SP available).`, {
+      pills: ['Respec'],
+    });
+    return withSnapshot(state, next, false);
+  }
+
   if (action.type === 'IMPORT_CAMPAIGN_STATE') {
     return migrateGameState(action.imported);
   }
@@ -556,8 +768,11 @@ export function dispatchGameAction(
       title: action.title.trim() || 'New Story Arc',
       premise: action.premise.trim() || 'An unfolding mystery in this world.',
       status: 'active',
+      arcType: action.arcType ?? 'main',
       involvedIds: [...base.partyIds],
       completedStageSummaries: [],
+      clues: [],
+      deadlineDay: action.deadlineDays ? base.clock.day + action.deadlineDays : undefined,
       consequenceFlags: {},
       currentStage: {
         title: 'Opening Beat',
@@ -587,7 +802,12 @@ export function dispatchGameAction(
       };
     });
     const updatedArc = arcs.find((a) => a.id === action.arcId);
-    let next: GameStateSnapshot = { ...base, storyArcs: arcs };
+    const curDir = base.storyDirector ?? DEFAULT_STORY_DIRECTOR;
+    let next: GameStateSnapshot = {
+      ...base,
+      storyArcs: arcs,
+      storyDirector: { ...curDir, turnsSinceArcBeat: 0 },
+    };
     next = appendFeed(
       next,
       'quest',
@@ -597,6 +817,110 @@ export function dispatchGameAction(
       { pills: [action.arcCompleted ? 'Arc Complete' : 'Director Beat'] },
     );
     return withSnapshot(state, next, true);
+  }
+
+  if (action.type === 'UPDATE_STORY_DIRECTOR') {
+    const base = stripPrevious(state);
+    const curDir = base.storyDirector ?? DEFAULT_STORY_DIRECTOR;
+    return withSnapshot(
+      state,
+      {
+        ...base,
+        storyDirector: { ...curDir, ...action.patch },
+      },
+      false,
+    );
+  }
+
+  if (action.type === 'SET_DIRECTOR_NUDGE') {
+    const base = stripPrevious(state);
+    const curDir = base.storyDirector ?? DEFAULT_STORY_DIRECTOR;
+    return withSnapshot(
+      state,
+      {
+        ...base,
+        storyDirector: { ...curDir, pendingNudge: action.nudge },
+      },
+      false,
+    );
+  }
+
+  if (action.type === 'ADD_STORY_CLOCK') {
+    const base = stripPrevious(state);
+    const label = action.label.trim();
+    if (!label) return state;
+    const clock: StoryClock = {
+      id: `clk_${base.nextIdCounter}`,
+      label,
+      kind: action.kind,
+      filled: 0,
+      segments: action.segments,
+      onCompleteHint: action.onCompleteHint.trim() || `${label} reaches a turning point.`,
+      completed: false,
+    };
+    let next: GameStateSnapshot = {
+      ...base,
+      storyClocks: [...(base.storyClocks ?? []), clock],
+      nextIdCounter: base.nextIdCounter + 1,
+    };
+    next = appendFeed(next, 'system', `Clock started: ${clock.label} (0/${clock.segments}).`, {
+      pills: ['Story Clock'],
+    });
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'TICK_STORY_CLOCK') {
+    const base = stripPrevious(state);
+    const clocks = [...(base.storyClocks ?? [])];
+    const idx = clocks.findIndex((c) => c.id === action.clockId);
+    if (idx === -1) return state;
+    const target = clocks[idx];
+    const filled = Math.max(0, Math.min(target.segments, target.filled + Math.round(action.delta)));
+    const completed = filled >= target.segments;
+    clocks[idx] = { ...target, filled, completed };
+    let next: GameStateSnapshot = { ...base, storyClocks: clocks };
+    if (completed && !target.completed) {
+      next = appendFeed(
+        next,
+        'warning',
+        `Clock filled: ${target.label} (${filled}/${target.segments}) — ${target.onCompleteHint}`,
+        { pills: ['Clock Triggered'] },
+      );
+    }
+    return withSnapshot(state, next, false);
+  }
+
+  if (action.type === 'DELETE_STORY_CLOCK') {
+    const base = stripPrevious(state);
+    return withSnapshot(
+      state,
+      {
+        ...base,
+        storyClocks: (base.storyClocks ?? []).filter((c) => c.id !== action.clockId),
+      },
+      false,
+    );
+  }
+
+  if (action.type === 'ADD_CONTRACTS') {
+    const base = stripPrevious(state);
+    const existingTitles = new Set((base.bounties ?? []).map((q) => q.title.trim().toLowerCase()));
+    const fresh = action.contracts.filter((c) => !existingTitles.has(c.title.trim().toLowerCase()));
+    if (fresh.length === 0) return state;
+    let counter = base.nextIdCounter;
+    const normalized = fresh.map((c) => {
+      const id = `q_${counter++}`;
+      return { ...c, id, templateId: c.templateId || `dyn_${id}` };
+    });
+    let next: GameStateSnapshot = {
+      ...base,
+      bounties: [...normalized, ...(base.bounties ?? [])],
+      nextIdCounter: counter,
+    };
+    next = appendFeed(next, 'quest', `Added ${normalized.length} local contract${normalized.length === 1 ? '' : 's'}.`, {
+      pills: ['Contracts'],
+    });
+    return withSnapshot(state, next, false);
   }
 
   if (action.type === 'RECRUIT_COMPANION') {
@@ -725,6 +1049,13 @@ export function dispatchGameAction(
     return withSnapshot(state, next, false);
   }
 
+  if (action.type === 'CLEAR_BATTLE_REPORT') {
+    return {
+      ...state,
+      lastBattleReport: null,
+    };
+  }
+
   if (action.type === 'SET_PENDING_LLM_ROLL') {
     return {
       ...state,
@@ -737,14 +1068,40 @@ export function dispatchGameAction(
     const warnings: string[] = [];
 
     // Execute standard deterministic engine ops via the same action pipeline
+    let hadStartEncounter = false;
+    let hadAdvanceArc = false;
     for (const op of action.envelope.engine_ops) {
+      if (op.op === 'start_encounter') hadStartEncounter = true;
+      if (op.op === 'advance_story_arc') hadAdvanceArc = true;
       if (
         op.op === 'discover_location' ||
         op.op === 'ad_hoc_action' ||
         op.op === 'grant_affinity' ||
         op.op === 'add_npc_memory' ||
         op.op === 'adjust_hp' ||
-        op.op === 'adjust_mp'
+        op.op === 'adjust_mp' ||
+        op.op === 'start_story_arc' ||
+        op.op === 'advance_story_arc' ||
+        op.op === 'create_contract' ||
+        op.op === 'progress_contract' ||
+        op.op === 'complete_contract' ||
+        op.op === 'start_clock' ||
+        op.op === 'tick_clock' ||
+        op.op === 'grant_item' ||
+        op.op === 'remove_item' ||
+        op.op === 'adjust_currency' ||
+        op.op === 'equip_item' ||
+        op.op === 'register_shop' ||
+        op.op === 'spawn_npc' ||
+        op.op === 'recruit_companion' ||
+        op.op === 'leave_party' ||
+        op.op === 'set_mood' ||
+        op.op === 'apply_status' ||
+        op.op === 'clear_status' ||
+        op.op === 'set_flag' ||
+        op.op === 'advance_time' ||
+        op.op === 'rest' ||
+        op.op === 'grant_xp'
       ) {
         continue; // handled inside applyValidatedEnvelopeExtras below
       }
@@ -753,7 +1110,17 @@ export function dispatchGameAction(
           case 'travel':
             return { type: 'TRAVEL', toNodeId: op.toNodeId };
           case 'start_encounter':
-            return { type: 'START_ENCOUNTER', mobIds: op.mobIds };
+            return {
+              type: 'START_ENCOUNTER',
+              mobIds: op.mobIds,
+              encounterLabel: op.encounterLabel,
+              stakes: op.stakes,
+              enemies: op.enemies,
+            };
+          case 'add_enemies':
+            return { type: 'ADD_ENEMIES', enemies: op.enemies, reason: op.reason };
+          case 'end_combat':
+            return { type: 'END_COMBAT', outcome: op.outcome, summary: op.summary };
           case 'attack':
             return { type: 'COMBAT_ATTACK', targetId: op.targetId };
           case 'skill':
@@ -807,6 +1174,30 @@ export function dispatchGameAction(
       },
     );
     next = extraRes.state;
+
+    // Update Story Director pacing counters & consume one-shot pendingNudge
+    const curDir = next.storyDirector ?? DEFAULT_STORY_DIRECTOR;
+    const isActionTurn = action.envelope.turn_cost === 'action';
+    next = {
+      ...next,
+      storyDirector: {
+        ...curDir,
+        turnsSinceArcBeat: hadAdvanceArc
+          ? 0
+          : isActionTurn
+            ? curDir.turnsSinceArcBeat + 1
+            : curDir.turnsSinceArcBeat,
+        turnsSinceEncounter: hadStartEncounter
+          ? 0
+          : isActionTurn
+            ? curDir.turnsSinceEncounter + 1
+            : curDir.turnsSinceEncounter,
+        tensionPhase: hadStartEncounter
+          ? 'climax'
+          : curDir.tensionPhase,
+        pendingNudge: null,
+      },
+    };
 
     if (action.usage) {
       const prevU = next.campaignUsage ?? EMPTY_USAGE_TOTALS;
@@ -897,10 +1288,16 @@ export function dispatchGameAction(
       if (base.combat?.active) {
         return withSnapshot(state, appendFeed(base, 'warning', 'Cannot travel during combat! Flee or defeat enemies first.'), false);
       }
-      if (action.toNodeId === base.currentNodeId) return state;
       const currentNode = findWorldNode(pack, base, base.currentNodeId);
-      const exit = currentNode?.exits.find((e) => e.toNodeId === action.toNodeId);
-      const isFastTravel = !exit && Boolean(action.allowFastTravel && base.visitedNodeIds.includes(action.toNodeId));
+      const normTarget = action.toNodeId.trim().toLowerCase();
+      const exit = currentNode?.exits.find(
+        (e) =>
+          e.toNodeId === action.toNodeId ||
+          e.label.replace(/\s*\(Uncharted\)\s*$/i, '').trim().toLowerCase() === normTarget,
+      );
+      const resolvedNodeId = exit?.toNodeId ?? action.toNodeId;
+      if (resolvedNodeId === base.currentNodeId) return state;
+      const isFastTravel = !exit && Boolean(action.allowFastTravel && base.visitedNodeIds.includes(resolvedNodeId));
       if (!exit && !isFastTravel) return state;
       if (exit?.uncharted) {
         return withSnapshot(
@@ -914,7 +1311,7 @@ export function dispatchGameAction(
           false,
         );
       }
-      const targetNode = findWorldNode(pack, base, action.toNodeId);
+      const targetNode = findWorldNode(pack, base, resolvedNodeId);
       if (!targetNode) return state;
 
       const travelMinutes = exit?.travelMinutes ?? 15;
@@ -973,12 +1370,14 @@ export function dispatchGameAction(
       if (base.combat?.active) return state;
       const node = findWorldNode(pack, base, base.currentNodeId);
       const cost = node?.innCost ?? 0;
-      if (!node?.safeZone || node.innCost === undefined) {
+      const canRestHere = Boolean(node?.safeZone && (node.innCost !== undefined || node.nodeType === 'town'));
+      if (!canRestHere) {
         return withSnapshot(state, appendFeed(base, 'warning', 'No resting place here — return to a safe haven to recover.'), false);
       }
+      const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
       const gold = base.currencies.gold ?? 0;
       if (gold < cost) {
-        return withSnapshot(state, appendFeed(base, 'warning', `Need ${cost}g to stay at the inn (have ${gold}g).`), false);
+        return withSnapshot(state, appendFeed(base, 'warning', `Need ${cost}${currShort} to rest here (have ${gold}${currShort}).`), false);
       }
       const entities = { ...base.entities };
       for (const id of base.partyIds) {
@@ -1005,8 +1404,9 @@ export function dispatchGameAction(
       };
       const clockRes = advanceClockMinutes(next, 480, ruleset, pack);
       next = clockRes.state;
-      next = appendFeed(next, 'system', `Rested 8 hours at Wayfarer Inn (-${cost}g). Party fully restored!`, {
-        pills: [`-${cost}g`, 'Full HP/MP'],
+      const costNote = cost > 0 ? ` (-${cost}${currShort})` : '';
+      next = appendFeed(next, 'system', `Rested 8 hours at ${node?.name ?? 'safe haven'}${costNote}. Party fully restored!`, {
+        pills: [...(cost > 0 ? [`-${cost}${currShort}`] : []), 'Full HP/MP'],
       });
       for (const m of clockRes.messages) next = appendFeed(next, 'system', m, { pills: ['Clock Reset'] });
       return withSnapshot(state, next, true);
@@ -1024,7 +1424,23 @@ export function dispatchGameAction(
 
     case 'START_ENCOUNTER': {
       if (base.combat?.active) return state;
-      const next = startEncounter(base, ruleset, pack, action.mobIds);
+      const next = startEncounter(base, ruleset, pack, action.mobIds, {
+        encounterLabel: action.encounterLabel,
+        stakes: action.stakes,
+        enemies: action.enemies,
+      });
+      return withSnapshot(state, next, true);
+    }
+
+    case 'ADD_ENEMIES': {
+      if (!base.combat?.active) return state;
+      const next = addEnemiesToEncounter(base, action.enemies, ruleset, pack, action.reason);
+      return withSnapshot(state, next, false);
+    }
+
+    case 'END_COMBAT': {
+      if (!base.combat?.active) return state;
+      const next = endCombatEarly(base, action.outcome, action.summary, pack);
       return withSnapshot(state, next, true);
     }
 
@@ -1075,7 +1491,8 @@ export function dispatchGameAction(
       let nextBounties = base.bounties;
       const pills: string[] = [];
       const qMsgs: string[] = [];
-      if (loot.gold > 0) pills.push(`+${loot.gold}g`);
+      const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
+      if (loot.gold > 0) pills.push(`+${loot.gold}${currShort}`);
       for (const entry of loot.items) {
         nextInv = addItemToInventory(nextInv, entry.itemId, entry.qty, pack);
         pills.push(`+${entry.qty} ${getItemDef(pack, entry.itemId)?.name ?? entry.itemId}`);
@@ -1134,13 +1551,23 @@ export function dispatchGameAction(
     case 'COMBAT_SKILL': {
       if (!base.combat?.active || !isPlayerTurn(base)) return state;
       const actor = base.partyIds.map((id) => base.entities[id]).find((e) => e?.isPlayer);
-      const skill = getSkillDef(pack, action.skillId);
+      const skill = getSkillDef(pack, action.skillId, base.combat, actor);
       if (!actor || !skill) return state;
+      if (skill.mpCost > 0 && isEntitySilenced(actor, ruleset)) {
+        return withSnapshot(state, appendFeed(base, 'warning', `${actor.name} is Silenced and cannot cast ${skill.name}!`), false);
+      }
       if ((actor.cooldowns[skill.id] ?? 0) > 0) {
         return withSnapshot(state, appendFeed(base, 'warning', `${skill.name} is on cooldown (${actor.cooldowns[skill.id]}t).`), false);
       }
       if (actor.pools.mp < skill.mpCost) {
         return withSnapshot(state, appendFeed(base, 'warning', `Need ${skill.mpCost} MP for ${skill.name}.`), false);
+      }
+
+      if (skill.targetType === 'single_ally') {
+        const allyTarget = getCombatant(base, action.targetId);
+        if (!allyTarget || allyTarget.dead || Boolean(allyTarget.isEnemy) !== Boolean(actor.isEnemy)) {
+          return withSnapshot(state, appendFeed(base, 'warning', `${skill.name} can only target an ally!`), false);
+        }
       }
 
       if (skill.targetType === 'single_enemy') {
@@ -1196,9 +1623,17 @@ export function dispatchGameAction(
       if (!base.combat?.active || !isPlayerTurn(base)) return state;
       const actor = base.partyIds.map((id) => base.entities[id]).find((e) => e?.isPlayer);
       if (!actor) return state;
-      let next = moveCombatantBand(base, actor.id, action.direction);
-      next = processCurrentAndSubsequentTurns(next, ruleset, pack);
-      return withSnapshot(state, next, true);
+      const slot = base.combat.turnOrder.find((s) => s.entityId === actor.id);
+      if (slot?.movedThisTurn) {
+        return withSnapshot(
+          state,
+          appendFeed(base, 'warning', 'Already moved this turn — choose an action!'),
+          false,
+        );
+      }
+      const next = moveCombatantBand(base, actor.id, action.direction);
+      // Free 1-per-turn step: does NOT end the player's turn!
+      return withSnapshot(state, next, false);
     }
 
     case 'COMBAT_FLEE': {
@@ -1340,17 +1775,26 @@ export function dispatchGameAction(
 
     case 'TURN_IN_BOUNTY': {
       const node = findWorldNode(pack, base, base.currentNodeId);
-      if (!node?.hasBountyBoard) {
-        return withSnapshot(state, appendFeed(base, 'warning', 'Return to the Guild Hall to turn in contracts.'), false);
-      }
       const quest = base.bounties.find((q) => q.id === action.questId);
       if (!quest || quest.status !== 'completed') return state;
+      const canTurnInHere =
+        quest.turnInMode === 'anywhere' ||
+        (quest.turnInMode === 'giver_node' && quest.giverNodeId === base.currentNodeId) ||
+        Boolean(node?.hasBountyBoard);
+      if (!canTurnInHere) {
+        const msg =
+          quest.turnInMode === 'giver_node' && quest.giverName
+            ? `Return to ${quest.giverName} to turn in "${quest.title}".`
+            : 'Return to a bounty board to turn in contracts.';
+        return withSnapshot(state, appendFeed(base, 'warning', msg), false);
+      }
 
       const nextBounties = base.bounties.map((q) =>
         q.id === quest.id ? { ...q, status: 'turned_in' as const } : q,
       );
       let nextInv = base.inventory;
-      const pills = [`+${quest.rewardGold}g`, `+${quest.rewardXp} XP`];
+      const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
+      const pills = [`+${quest.rewardGold}${currShort}`, `+${quest.rewardXp} XP`];
       if (quest.rewardItemId) {
         const qty = quest.rewardItemQty ?? 1;
         nextInv = addItemToInventory(nextInv, quest.rewardItemId, qty, pack);
@@ -1363,8 +1807,12 @@ export function dispatchGameAction(
         const ent = nextEntities[id];
         if (!ent) continue;
         const g = grantXp(ent, quest.rewardXp, ruleset, pack);
-        nextEntities[id] = g.entity;
-        if (g.leveledUp) lvlMsgs.push(`${g.entity.name} reached Lv ${g.entity.level}!`);
+        const progressed =
+          g.leveledUp && !g.entity.isPlayer && (g.entity.buildMode ?? 'auto') === 'auto'
+            ? autoInvestSkillPoints(g.entity, ruleset, pack)
+            : g.entity;
+        nextEntities[id] = progressed;
+        if (g.leveledUp) lvlMsgs.push(`${progressed.name} reached Lv ${progressed.level}!`);
       }
 
       let next: GameStateSnapshot = {

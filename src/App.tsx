@@ -77,6 +77,7 @@ export function App() {
     lastTurnOrder,
     skipAnimations,
     dismissEndBanner,
+    narrateBattleAftermath,
     llmSettings,
     updateLlmSettings,
     resetAllTimeUsage,
@@ -96,7 +97,10 @@ export function App() {
     requestOrExpandExit,
     expandUnchartedExit,
     advanceStoryArc,
+    generateArcHook,
+    generateLocalContracts,
     recruitCompanion,
+    personalizeSkillTreeAi,
     compactionDraft,
     setCompactionDraft,
     generateCompactionDraft,
@@ -121,6 +125,7 @@ export function App() {
   const [inspectedRecord, setInspectedRecord] = useState<RequestInspectorRecord | null>(null);
   const [expansionMsg, setExpansionMsg] = useState<string | null>(null);
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
+  const [selectedAllyId, setSelectedAllyId] = useState<string | null>(null);
   const [chatTargetId, setChatTargetId] = useState('all');
   const [portraitTarget, setPortraitTarget] = useState<PortraitTargetInfo | null>(null);
   const [bgTarget, setBgTarget] = useState<BackgroundTargetInfo | null>(null);
@@ -277,6 +282,7 @@ export function App() {
           race: ent?.race,
           className: ent?.className,
           age: ent?.age,
+          profile: ent?.profile,
         });
       }}
       codexPrefill={codexPrefill}
@@ -290,7 +296,10 @@ export function App() {
       onInspectRecord={setInspectedRecord}
       onTestProfile={testLlmProfile}
       onAdvanceStoryArc={advanceStoryArc}
+      onGenerateArcHook={generateArcHook}
+      onGenerateLocalContracts={generateLocalContracts}
       onRecruitCompanion={recruitCompanion}
+      onPersonalizeSkillTree={personalizeSkillTreeAi}
       onRequestCompact={generateCompactionDraft}
       rollingBackups={rollingBackups}
       savedCopies={savedCopies}
@@ -372,6 +381,7 @@ export function App() {
         node.gatherTableId ||
         (node.chestLootTableId && !state.nodeChestLooted[node.id]) ||
         node.innCost !== undefined ||
+        (node.safeZone && node.nodeType === 'town') ||
         node.hasBountyBoard ||
         node.hasShop ||
         node.ambientNpcs.length > 0 ||
@@ -468,7 +478,7 @@ export function App() {
             }}
           />
         )}
-        {!showBattleStage && state.pendingRoll && <RollCard request={state.pendingRoll} onRoll={(advantage, ids) => resolvePendingRoll(advantage, ids)} onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })} />}
+        {!showBattleStage && state.pendingRoll && <RollCard key={state.pendingRoll.id} request={state.pendingRoll} onRoll={(advantage, ids) => resolvePendingRoll(advantage, ids)} onCancel={() => dispatch({ type: 'CANCEL_PENDING_ROLL' })} />}
         {!showBattleStage && combatDefeat && <DefeatBanner onRecover={() => dispatch({ type: 'RESET_DEFEAT_TO_TOWN' })} />}
 
         <footer className="pb-safe shrink-0 bg-[#0d1118]">
@@ -486,6 +496,7 @@ export function App() {
             {contextAvailable && node && !state.combat?.active && (
               <ContextActions
                 node={node}
+                currencyShortLabel={currencyLabel}
                 readyQuestCount={readyQuestCount}
                 chestLooted={Boolean(state.nodeChestLooted[node.id])}
                 onFight={() => dispatch({ type: 'START_ENCOUNTER' })}
@@ -500,10 +511,39 @@ export function App() {
               />
             )}
             {contextAvailable && state.combat?.active && playerCanAct && player && activeTargetId && (
-              <CombatActionBar state={state} pack={pack} player={player} targetId={activeTargetId} targetName={state.combat.enemies[activeTargetId]?.name} playerBand={playerSlot?.band ?? player.defaultBand} targetBand={targetSlot?.band ?? 'Melee'} dispatch={dispatch} />
+              <CombatActionBar
+                state={state}
+                pack={pack}
+                player={player}
+                targetId={activeTargetId}
+                targetName={state.combat.enemies[activeTargetId]?.name}
+                selectedAllyId={selectedAllyId}
+                onSelectAlly={setSelectedAllyId}
+                playerBand={playerSlot?.band ?? player.defaultBand}
+                targetBand={targetSlot?.band ?? 'Melee'}
+                movedThisTurn={Boolean(playerSlot?.movedThisTurn)}
+                onYield={() =>
+                  dispatch({
+                    type: 'END_COMBAT',
+                    outcome: 'yielded',
+                    summary: `${player.name} yields from ${state.combat?.encounterLabel ?? 'combat'}.`,
+                  })
+                }
+                dispatch={dispatch}
+              />
             )}
           </RpComposer>
-          <BottomNav active={drawer === 'character' || drawer === 'party' || drawer === 'bag' || drawer === 'shop' || drawer === 'quests' || drawer === 'map' || drawer === 'codex' ? (drawer === 'shop' ? 'bag' : drawer === 'codex' ? 'map' : drawer) : null} readyQuestCount={readyQuestCount} activeQuestCount={activeQuestCount} onSelect={(panel) => setDrawer((current) => (current === panel ? null : panel))} />
+          <BottomNav
+            active={drawer === 'character' || drawer === 'party' || drawer === 'bag' || drawer === 'shop' || drawer === 'quests' || drawer === 'map' || drawer === 'codex' ? (drawer === 'shop' ? 'bag' : drawer === 'codex' ? 'map' : drawer) : null}
+            readyQuestCount={readyQuestCount}
+            activeQuestCount={activeQuestCount}
+            heroPointBadge={(player?.unspentStatPoints ?? 0) + (player?.unspentSkillPoints ?? 0)}
+            partyPointBadge={state.partyIds
+              .map((id) => state.entities[id])
+              .filter((e): e is Entity => Boolean(e && !e.isPlayer))
+              .reduce((sum, e) => sum + (e.unspentStatPoints ?? 0) + (e.unspentSkillPoints ?? 0), 0)}
+            onSelect={(panel) => setDrawer((current) => (current === panel ? null : panel))}
+          />
         </footer>
       </div>
 
@@ -517,6 +557,11 @@ export function App() {
           isFastForward={state.autoRoll}
           selectedTargetId={activeTargetId}
           onSelectTarget={setSelectedTargetId}
+          selectedAllyId={selectedAllyId}
+          onSelectAlly={setSelectedAllyId}
+          llmReady={llmReady}
+          onNarrateAftermath={narrateBattleAftermath}
+          onSendParley={llmReady ? (text) => void sendLlmTurn(text, 'all') : undefined}
           onSkipAnim={skipAnimations}
           onCloseToFeed={() => dispatch({ type: 'SET_UI_PREFS', patch: { battleViewMode: 'feed' } })}
           onDismissEndBanner={dismissEndBanner}

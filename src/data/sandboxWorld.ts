@@ -1,10 +1,12 @@
 import { createInitialClock } from '../engine/clock';
 import { appendFeed } from '../engine/combat';
 import { DEFAULT_UI_PREFS } from '../engine/gameEngine';
+import { ensureEntitySkillTree } from '../engine/skillTree';
 import { recalculateEntityDerived } from '../engine/stats';
 import {
   CodexCategory,
   Entity,
+  GambitRule,
   GameMode,
   GameState,
   GameStateSnapshot,
@@ -46,10 +48,9 @@ export const WORLD_MECHANIC_PRESETS: MechanicPreset[] = [
     attributeLabels: {
       str: { label: 'Strength', shortLabel: 'STR', description: 'Might, melee force, and athletics.' },
       dex: { label: 'Dexterity', shortLabel: 'DEX', description: 'Agility, stealth, and precision.' },
-      con: { label: 'Constitution', shortLabel: 'CON', description: 'Endurance, grit, and vitality.' },
       int: { label: 'Intelligence', shortLabel: 'INT', description: 'Arcane study, lore, and reason.' },
+      vit: { label: 'Vitality', shortLabel: 'VIT', description: 'Endurance, grit, and constitution.' },
       wis: { label: 'Wisdom', shortLabel: 'WIS', description: 'Perception, intuition, and resolve.' },
-      cha: { label: 'Charisma', shortLabel: 'CHA', description: 'Presence, persuasion, and leadership.' },
     },
   },
   {
@@ -63,10 +64,9 @@ export const WORLD_MECHANIC_PRESETS: MechanicPreset[] = [
     attributeLabels: {
       str: { label: 'Brawn', shortLabel: 'BRW', description: 'Physical force, heavy gear, and close combat.' },
       dex: { label: 'Reflex', shortLabel: 'RFX', description: 'Reaction speed, piloting, and marksmanship.' },
-      con: { label: 'Chassis', shortLabel: 'CHS', description: 'Toughness, cyberware tolerance, and stamina.' },
       int: { label: 'Tech', shortLabel: 'TCH', description: 'Hacking, engineering, and systems analysis.' },
+      vit: { label: 'Chassis', shortLabel: 'CHS', description: 'Toughness, cyberware tolerance, and stamina.' },
       wis: { label: 'Focus', shortLabel: 'FCS', description: 'Situational awareness, tactics, and composure.' },
-      cha: { label: 'Cool', shortLabel: 'COL', description: 'Street cred, negotiation, and nerve.' },
     },
   },
   {
@@ -80,10 +80,9 @@ export const WORLD_MECHANIC_PRESETS: MechanicPreset[] = [
     attributeLabels: {
       str: { label: 'Vigor', shortLabel: 'VIG', description: 'Raw physical strength and brawling.' },
       dex: { label: 'Agility', shortLabel: 'AGI', description: 'Speed, sleight of hand, and aim.' },
-      con: { label: 'Grit', shortLabel: 'GRT', description: 'Pain threshold, stamina, and resistance.' },
       int: { label: 'Occult / Logic', shortLabel: 'LOG', description: 'Investigation, research, and esoteric craft.' },
+      vit: { label: 'Grit', shortLabel: 'GRT', description: 'Pain threshold, stamina, and resistance.' },
       wis: { label: 'Insight', shortLabel: 'INS', description: 'Reading people, instincts, and willpower.' },
-      cha: { label: 'Charm', shortLabel: 'CHM', description: 'Social leverage, poise, and deception.' },
     },
   },
   {
@@ -97,10 +96,9 @@ export const WORLD_MECHANIC_PRESETS: MechanicPreset[] = [
     attributeLabels: {
       str: { label: 'Strength', shortLabel: 'STR', description: 'Physical power.' },
       dex: { label: 'Agility', shortLabel: 'AGI', description: 'Speed and finesse.' },
-      con: { label: 'Endurance', shortLabel: 'END', description: 'Stamina and toughness.' },
       int: { label: 'Mind', shortLabel: 'MND', description: 'Knowledge and technique.' },
+      vit: { label: 'Endurance', shortLabel: 'END', description: 'Stamina and toughness.' },
       wis: { label: 'Spirit', shortLabel: 'SPR', description: 'Awareness and resolve.' },
-      cha: { label: 'Presence', shortLabel: 'PRS', description: 'Influence and charm.' },
     },
   },
 ];
@@ -120,6 +118,7 @@ export interface DraftPersonEntry {
   kind: 'companion' | 'npc';
   role: Role;
   blurb: string;
+  profile?: import('../types/game').CharacterAppearance;
   voice: string;
   never: string;
   samples: string;
@@ -169,6 +168,7 @@ export interface CustomWorldDraft {
     className: string;
     role: Role;
     appearance: string;
+    profile?: import('../types/game').CharacterAppearance;
     background: string;
     voice: string;
     never: string;
@@ -216,6 +216,7 @@ export function createEmptyWorldDraft(): CustomWorldDraft {
       className: '',
       role: 'DPS',
       appearance: '',
+      profile: {},
       background: '',
       voice: '',
       never: '',
@@ -225,10 +226,9 @@ export function createEmptyWorldDraft(): CustomWorldDraft {
       baseAttributes: {
         str: 10,
         dex: 10,
-        con: 10,
         int: 10,
+        vit: 10,
         wis: 10,
-        cha: 10,
       },
     },
   };
@@ -293,7 +293,7 @@ const GENERIC_SANDBOX_SKILLS: SkillDef[] = [
   },
 ];
 
-export function createSandboxWorldPack(state?: Pick<GameStateSnapshot, 'campaignName' | 'worldConfig' | 'startNodeId' | 'currentNodeId'>): WorldPack {
+export function createSandboxWorldPack(state?: Pick<GameStateSnapshot, 'campaignName' | 'worldConfig' | 'startNodeId' | 'currentNodeId' | 'dynamicItems'>): WorldPack {
   const startNodeId = state?.startNodeId ?? state?.currentNodeId ?? 'node_origin';
   return {
     id: SANDBOX_WORLD_PACK_ID,
@@ -308,7 +308,7 @@ export function createSandboxWorldPack(state?: Pick<GameStateSnapshot, 'campaign
     entities: [],
     mobs: [],
     skills: GENERIC_SANDBOX_SKILLS,
-    items: [],
+    items: state?.dynamicItems ? [...state.dynamicItems] : [],
     lootTables: [],
     shops: {},
     craftingRecipes: [],
@@ -321,11 +321,18 @@ export function isSandboxState(state: Pick<GameStateSnapshot, 'worldPackId' | 'w
 }
 
 export function resolveWorldPackForState(
-  state: Pick<GameStateSnapshot, 'campaignName' | 'worldPackId' | 'worldConfig' | 'startNodeId' | 'currentNodeId'>,
+  state: Pick<GameStateSnapshot, 'campaignName' | 'worldPackId' | 'worldConfig' | 'startNodeId' | 'currentNodeId' | 'dynamicItems'>,
   legacyPack: WorldPack,
 ): WorldPack {
   if (isSandboxState(state)) {
     return createSandboxWorldPack(state);
+  }
+  if (state.dynamicItems && state.dynamicItems.length > 0) {
+    const existingIds = new Set(legacyPack.items.map((i) => i.id));
+    const extra = state.dynamicItems.filter((i) => !existingIds.has(i.id));
+    if (extra.length > 0) {
+      return { ...legacyPack, items: [...legacyPack.items, ...extra] };
+    }
   }
   return legacyPack;
 }
@@ -376,6 +383,102 @@ function defaultSkillsForRole(role: Role): string[] {
   if (role === 'Tank') return ['skill_rally_guard', 'skill_power_strike'];
   if (role === 'Healer' || role === 'Support') return ['skill_mend', 'skill_ranged_burst'];
   return ['skill_power_strike', 'skill_ranged_burst'];
+}
+
+export function defaultGambitsForRole(role: Role, pack: WorldPack, idPrefix = 'g'): GambitRule[] {
+  const hasSkill = (id: string) => pack.skills.some((s) => s.id === id);
+  const pickSkill = (preferred: string[], tagFallback?: string) =>
+    preferred.find(hasSkill) ?? pack.skills.find((s) => !tagFallback || s.tag === tagFallback)?.id;
+
+  const gambits: GambitRule[] = [];
+  if (role === 'Tank') {
+    const taunt = pickSkill(['skill_rally_guard', 'skill_shield_taunt'], 'taunt');
+    const wall = pickSkill(['skill_shield_wall'], 'buff');
+    gambits.push(
+      wall
+        ? {
+            id: `${idPrefix}_guard`,
+            label: 'Guard when HP < 45%',
+            enabled: true,
+            condition: { type: 'self_hp_below_pct', pct: 45, unlessStatus: 'guarding' },
+            action: { type: 'skill', skillId: wall, target: 'self' },
+          }
+        : {
+            id: `${idPrefix}_guard`,
+            label: 'Guard when HP < 45%',
+            enabled: true,
+            condition: { type: 'self_hp_below_pct', pct: 45, unlessStatus: 'guarding' },
+            action: { type: 'guard' },
+          },
+    );
+    if (taunt) {
+      gambits.push({
+        id: `${idPrefix}_taunt`,
+        label: 'Taunt unfocused enemy',
+        enabled: true,
+        condition: { type: 'enemy_not_targeting_self' },
+        action: { type: 'skill', skillId: taunt, target: 'unfocused_enemy' },
+      });
+    }
+    gambits.push({
+      id: `${idPrefix}_atk`,
+      label: 'Attack highest threat enemy',
+      enabled: true,
+      condition: { type: 'always' },
+      action: { type: 'basic_attack', target: 'highest_threat_enemy' },
+    });
+    return gambits;
+  }
+
+  if (role === 'Healer' || role === 'Support') {
+    const mend = pickSkill(['skill_mend'], 'heal');
+    const ranged = pickSkill(['skill_ranged_burst', 'skill_radiant_bolt'], 'attack');
+    if (mend) {
+      gambits.push({
+        id: `${idPrefix}_mend`,
+        label: 'Mend ally < 65% HP',
+        enabled: true,
+        condition: { type: 'ally_hp_below_pct', pct: 65 },
+        action: { type: 'skill', skillId: mend, target: 'lowest_ally' },
+      });
+    }
+    if (ranged) {
+      gambits.push({
+        id: `${idPrefix}_ranged`,
+        label: 'Ranged attack fallback',
+        enabled: true,
+        condition: { type: 'always' },
+        action: { type: 'skill', skillId: ranged, target: 'highest_threat_enemy' },
+      });
+    }
+    gambits.push({
+      id: `${idPrefix}_atk`,
+      label: 'Attack highest threat enemy',
+      enabled: true,
+      condition: { type: 'always' },
+      action: { type: 'basic_attack', target: 'highest_threat_enemy' },
+    });
+    return gambits;
+  }
+
+  const strike = pickSkill(['skill_power_strike'], 'attack');
+  if (strike) {
+    gambits.push({
+      id: `${idPrefix}_strike`,
+      label: 'Focused strike on target',
+      enabled: true,
+      condition: { type: 'always' },
+      action: { type: 'skill', skillId: strike, target: 'highest_threat_enemy' },
+    });
+  }
+  gambits.push({
+    id: `${idPrefix}_atk`,
+    label: 'Focus lowest HP enemy',
+    enabled: true,
+    condition: { type: 'always' },
+    action: { type: 'basic_attack', target: 'lowest_hp_enemy' },
+  });
+  return gambits;
 }
 
 export function createCustomWorldState(
@@ -455,6 +558,9 @@ export function createCustomWorldState(
     portraitFit: draft.protagonist.portraitFit ?? 'cover',
     level: 1,
     xp: 0,
+    unspentStatPoints: 0,
+    unspentSkillPoints: 1,
+    buildMode: 'manual',
     baseAttributes: effectiveAttrs,
     pools: { hp: 1, mp: 0 },
     derived: {},
@@ -467,19 +573,24 @@ export function createCustomWorldState(
     downed: false,
     dead: false,
     deathSaves: { successes: 0, failures: 0 },
-    age: draft.protagonist.age.trim() || undefined,
+    age: draft.protagonist.profile?.age?.trim() || draft.protagonist.age.trim() || undefined,
     pronouns: draft.protagonist.pronouns.trim() || undefined,
     race: draft.protagonist.race.trim() || undefined,
     className: draft.protagonist.className.trim() || undefined,
     appearance: draft.protagonist.appearance.trim() || undefined,
+    profile:
+      draft.protagonist.profile && Object.values(draft.protagonist.profile).some((v) => v?.trim())
+        ? { ...draft.protagonist.profile }
+        : undefined,
     background: draft.protagonist.background.trim() || undefined,
     voice: draft.protagonist.voice.trim() || undefined,
     never: draft.protagonist.never.trim() || undefined,
     mood: 'Ready',
   };
 
+  const protagonistReady = ensureEntitySkillTree(protagonistBase);
   const entities: Record<string, Entity> = {
-    pc_protagonist: recalculateEntityDerived(protagonistBase, resolvedRuleset, sandboxPack, { fillPools: true }),
+    pc_protagonist: recalculateEntityDerived(protagonistReady, resolvedRuleset, sandboxPack, { fillPools: true }),
   };
   const partyIds: string[] = ['pc_protagonist'];
   const ambientNpcs: WorldNode['ambientNpcs'] = [];
@@ -495,6 +606,10 @@ export function createCustomWorldState(
   draft.people.forEach((person, idx) => {
     const cleanName = person.name.trim();
     if (!cleanName) return;
+    const personProfile =
+      person.profile && Object.values(person.profile).some((v) => v?.trim())
+        ? { ...person.profile }
+        : undefined;
     if (person.kind === 'companion') {
       const id = `npc_start_${idx + 1}`;
       const compBase: Entity = {
@@ -503,12 +618,17 @@ export function createCustomWorldState(
         tier: 2,
         role: person.role || 'Support',
         blurb: person.blurb.trim() || `${person.role} companion`,
+        age: personProfile?.age?.trim() || undefined,
+        profile: personProfile,
         monogram: cleanName.slice(0, 1).toUpperCase(),
         accentColor: ACCENT_PALETTE[(idx + 1) % ACCENT_PALETTE.length],
         portraitId: person.portraitId,
         portraitFit: 'cover',
         level: 1,
         xp: 0,
+        unspentStatPoints: 0,
+        unspentSkillPoints: 1,
+        buildMode: 'auto',
         baseAttributes: Object.fromEntries(baseRuleset.attributes.map((a) => [a.key, a.defaultValue])),
         pools: { hp: 1, mp: 0 },
         derived: {},
@@ -516,7 +636,7 @@ export function createCustomWorldState(
         skillIds: defaultSkillsForRole(person.role || 'Support'),
         cooldowns: {},
         statuses: [],
-        gambits: [],
+        gambits: defaultGambitsForRole(person.role || 'Support', sandboxPack, id),
         defaultBand: person.role === 'Tank' ? 'Melee' : 'Close',
         downed: false,
         dead: false,
@@ -531,7 +651,8 @@ export function createCustomWorldState(
           .filter(Boolean),
         mood: 'Steady',
       };
-      entities[id] = recalculateEntityDerived(compBase, resolvedRuleset, sandboxPack, { fillPools: true });
+      const compReady = ensureEntitySkillTree(compBase);
+      entities[id] = recalculateEntityDerived(compReady, resolvedRuleset, sandboxPack, { fillPools: true });
       partyIds.push(id);
       if (person.portraitId) {
         portraitOverrides[id] = { portraitId: person.portraitId, fit: 'cover' };
@@ -542,6 +663,7 @@ export function createCustomWorldState(
         id,
         name: cleanName,
         blurb: person.blurb.trim() || 'Local figure',
+        profile: personProfile,
         dialogueFlag: `met_${id}`,
         dialogueLine: person.samples.split('\n').map((s) => s.trim()).filter(Boolean)[0] || undefined,
       });
@@ -633,9 +755,22 @@ export function createCustomWorldState(
     uiPrefs: { ...DEFAULT_UI_PREFS },
     chapterSummaries: [],
     campaignUsage: { ...EMPTY_USAGE_TOTALS },
+    dynamicItems: [],
+    ambientNpcState: {},
     dynamicNodes: [startNode],
     resolvedExitTargets: [],
     storyArcs: [],
+    storyDirector: {
+      pacing: 'balanced',
+      proseLength: 'medium',
+      dangerLevel: 'standard',
+      tensionPhase: 'calm',
+      turnsSinceArcBeat: 0,
+      turnsSinceEncounter: 0,
+      authorNote: '',
+      pendingNudge: null,
+    },
+    storyClocks: [],
     nextIdCounter: 100,
   };
 

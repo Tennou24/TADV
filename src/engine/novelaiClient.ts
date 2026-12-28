@@ -144,15 +144,26 @@ export function buildPortraitPromptFromCharacter(params: {
   role?: string;
   age?: string;
   appearance?: string;
+  profile?: import('../types/game').CharacterAppearance;
   genre?: string;
 }): string {
+  const p = params.profile;
+  const hair = [p?.hairColor, p?.hairStyle ? `${p.hairStyle} hair` : ''].filter(Boolean).join(' ').trim();
+  const eyes = p?.eyeColor ? `${p.eyeColor} eyes` : '';
+  const ageVal = p?.age || params.age;
   return [
     'portrait, upper body, detailed face, expressive eyes, centered composition',
     params.genre ? `${params.genre} style` : '',
+    p?.gender,
     params.race,
     params.className || params.role,
-    params.age ? `age ${params.age}` : '',
-    params.appearance || params.name,
+    ageVal ? `age ${ageVal}` : '',
+    p?.build,
+    hair,
+    eyes,
+    p?.notableFeatures,
+    p?.outfit,
+    !p?.hairColor && !p?.eyeColor && !p?.outfit ? params.appearance || params.name : '',
   ]
     .map((part) => part?.trim())
     .filter(Boolean)

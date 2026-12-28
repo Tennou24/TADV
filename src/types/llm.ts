@@ -21,6 +21,7 @@ export type LlmTaskKind =
   | 'intent_parser'
   | 'director_beat'
   | 'npc_sheet_gen'
+  | 'skill_tree_gen'
   | 'world_expansion'
   | 'world_builder'
   | 'compaction';
@@ -30,6 +31,7 @@ export const LLM_TASK_LABELS: Record<LlmTaskKind, string> = {
   intent_parser: 'Intent Parser',
   director_beat: 'Director Beat',
   npc_sheet_gen: 'NPC Sheet Gen',
+  skill_tree_gen: 'Skill Tree Skinning',
   world_expansion: 'World Expansion',
   world_builder: 'World Builder & Lore Organizer',
   compaction: 'Compaction / Summary',
@@ -217,6 +219,7 @@ export interface PendingLlmFailure {
 
 export interface LlmGlobalSettings {
   version: number;
+  promptContractVersion?: number;
   profiles: ApiProfile[];
   mainProfileId: string;
   useMainProfileForAll: boolean;
@@ -308,9 +311,28 @@ export type LlmEngineOp =
       nodeType?: 'town' | 'guild' | 'shop' | 'field' | 'dungeon';
       travelMinutes?: number;
       rumorHook?: string;
-      ambientNpcs?: { name: string; blurb: string; dialogueLine?: string }[];
+      hasShop?: boolean;
+      hasBountyBoard?: boolean;
+      innCost?: number;
+      ambientNpcs?: { name: string; blurb: string; profile?: import('./game').CharacterAppearance; dialogueLine?: string }[];
     }
-  | { op: 'start_encounter'; mobIds?: string[] }
+  | {
+      op: 'start_encounter';
+      encounterLabel?: string;
+      stakes?: 'lethal' | 'non_lethal';
+      mobIds?: string[];
+      enemies?: import('./game').DynamicEnemySpec[];
+    }
+  | {
+      op: 'add_enemies';
+      enemies: import('./game').DynamicEnemySpec[];
+      reason?: string;
+    }
+  | {
+      op: 'end_combat';
+      outcome: 'fled' | 'yielded' | 'parley';
+      summary: string;
+    }
   | { op: 'attack'; targetId: string }
   | { op: 'skill'; skillId: string; targetId: string }
   | { op: 'guard' }
@@ -331,7 +353,124 @@ export type LlmEngineOp =
   | { op: 'grant_affinity'; entityId: string; delta: number }
   | { op: 'add_npc_memory'; entityId: string; note: string }
   | { op: 'adjust_hp'; entityId: string; delta: number }
-  | { op: 'adjust_mp'; entityId: string; delta: number };
+  | { op: 'adjust_mp'; entityId: string; delta: number }
+  | {
+      op: 'start_story_arc';
+      title: string;
+      premise: string;
+      arcType?: 'main' | 'companion' | 'faction' | 'mystery';
+      stageTitle?: string;
+      objective: string;
+      resolutionHint?: string;
+      deadlineDays?: number;
+    }
+  | {
+      op: 'advance_story_arc';
+      arcId?: string;
+      arcTitle?: string;
+      completedSummary: string;
+      addClue?: string;
+      consequenceFlags?: Record<string, string>;
+      arcCompleted?: boolean;
+      nextStageTitle?: string;
+      nextStageSummary?: string;
+      nextStageObjective?: string;
+    }
+  | {
+      op: 'create_contract';
+      title: string;
+      description: string;
+      category?: 'hunt' | 'investigate' | 'deliver' | 'escort' | 'duel' | 'gather';
+      objectiveType?:
+        | 'onMobKilled'
+        | 'onEnemyKeywordKilled'
+        | 'onItemLooted'
+        | 'onNodeEntered'
+        | 'onDialogueFlag'
+        | 'onMilestone';
+      targetLabel: string;
+      matchKeywords?: string[];
+      requiredCount?: number;
+      difficulty?: 'minor' | 'standard' | 'major' | 'elite';
+      giverName?: string;
+      expiresInDays?: number;
+      autoAccept?: boolean;
+    }
+  | { op: 'progress_contract'; questId?: string; title?: string; delta?: number; complete?: boolean }
+  | { op: 'complete_contract'; questId?: string; title?: string }
+  | {
+      op: 'start_clock';
+      label: string;
+      kind: 'threat' | 'mystery' | 'opportunity';
+      segments: 4 | 6 | 8;
+      onCompleteHint: string;
+    }
+  | { op: 'tick_clock'; clockId?: string; label?: string; delta?: number }
+  | {
+      op: 'grant_item';
+      itemId?: string;
+      name: string;
+      type?: 'weapon' | 'armor' | 'offhand' | 'trinket' | 'consumable' | 'material';
+      rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+      slot?: string;
+      qty?: number;
+      description?: string;
+      baseValue?: number;
+      statModifiers?: Record<string, number>;
+      consumableEffect?: {
+        hpRestore?: number;
+        mpRestore?: number;
+        cleanse?: boolean;
+        usableInCombat?: boolean;
+        usableOutOfCombat?: boolean;
+      };
+    }
+  | { op: 'remove_item'; itemId?: string; name?: string; qty?: number }
+  | { op: 'adjust_currency'; delta: number; reason?: string }
+  | { op: 'equip_item'; entityId?: string; itemId?: string; name?: string }
+  | {
+      op: 'register_shop';
+      items: {
+        itemId?: string;
+        name: string;
+        type?: 'weapon' | 'armor' | 'offhand' | 'trinket' | 'consumable' | 'material';
+        rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+        slot?: string;
+        qty?: number;
+        description?: string;
+        baseValue?: number;
+        priceOverride?: number;
+        statModifiers?: Record<string, number>;
+      }[];
+    }
+  | {
+      op: 'spawn_npc';
+      name: string;
+      blurb: string;
+      profile?: import('./game').CharacterAppearance;
+      dialogueLine?: string;
+      role?: string;
+    }
+  | {
+      op: 'recruit_companion';
+      name: string;
+      entityId?: string;
+      role?: 'Tank' | 'Healer' | 'DPS' | 'Support';
+      blurb?: string;
+      profile?: import('./game').CharacterAppearance;
+      voice?: string;
+      never?: string;
+      samples?: string[];
+      addToParty?: boolean;
+    }
+  | { op: 'leave_party'; entityId?: string; name?: string }
+  | { op: 'set_mood'; entityId: string; mood: string }
+  | { op: 'apply_status'; entityId: string; statusKey: string; duration?: number }
+  | { op: 'clear_status'; entityId: string; statusKey: string }
+  | { op: 'set_flag'; flag: string }
+  | { op: 'advance_time'; minutes: number }
+  | { op: 'rest'; kind: 'short' | 'long' }
+  | { op: 'grant_xp'; tier: 'minor' | 'moderate' | 'major'; reason?: string };
 
 export interface ParsedTurnEnvelope {
   segments: LlmSegment[];

@@ -1,11 +1,14 @@
 import {
   ActiveStatus,
   AdvantageMode,
+  BattleOutcomeReport,
   CombatAnimEvent,
   CombatStageSnapshot,
   CombatState,
   CombatVisualElement,
   CombatantSlot,
+  DynamicEnemySpec,
+  EncounterStakes,
   Entity,
   FeedEntry,
   GameStateSnapshot,
@@ -19,12 +22,14 @@ import {
 import { Ruleset } from '../types/ruleset';
 import { formatClockTime, tickCombatantStartOfTurn } from './clock';
 import { formatD20Formula, rollDice } from './dice';
+import { buildDynamicEnemies, synthesizeUnknownMobSpec } from './dynamicEnemies';
+import { evaluateEnemyTurn, shouldTriggerPhaseShift } from './enemyAi';
 import { evaluateCompanionGambit } from './gambits';
 import { addItemToInventory, removeItemFromInventory, rollLootTable } from './inventory';
+import { autoInvestSkillPoints, collectEntityPassives, getTreeSkillDef } from './skillTree';
 import { applyQuestEventHook } from './quests';
 import { nextRandom, weightedPick } from './rng';
 import {
-  getAttackRollBonusFromStatuses,
   getDamageTakenMultiplier,
   getItemDef,
   getStatusDef,
@@ -116,13 +121,25 @@ function emitCombatEvent(
 }
 
 function inferSkillElement(skill: SkillDef): CombatVisualElement {
-  if (skill.id.includes('radiant') || skill.id.includes('bless')) return 'radiant';
-  if (skill.id.includes('acid') || skill.applyStatus?.key === 'poisoned') return 'acid';
-  if (skill.tag === 'taunt' || skill.id.includes('shield')) return 'shield';
+  if (skill.element) return skill.element;
+  const lower = `${skill.id} ${skill.name}`.toLowerCase();
+  if (lower.includes('fire') || lower.includes('ember') || lower.includes('cinder') || lower.includes('flame') || skill.applyStatus?.key === 'burning') return 'fire';
+  if (lower.includes('ice') || lower.includes('frost') || lower.includes('chill') || lower.includes('cryo')) return 'ice';
+  if (lower.includes('lightning') || lower.includes('thunder') || lower.includes('shock') || lower.includes('arc')) return 'lightning';
+  if (lower.includes('cyber') || lower.includes('emp') || lower.includes('neural') || lower.includes('plasma')) return 'cyber';
+  if (lower.includes('void') || lower.includes('shadow') || lower.includes('hex') || skill.applyStatus?.key === 'silenced') return 'void';
+  if (lower.includes('bleed') || lower.includes('rend') || skill.applyStatus?.key === 'bleeding') return 'bleed';
+  if (lower.includes('radiant') || lower.includes('bless')) return 'radiant';
+  if (lower.includes('acid') || skill.applyStatus?.key === 'poisoned') return 'acid';
+  if (skill.tag === 'taunt' || lower.includes('shield') || skill.applyStatus?.key === 'shielded') return 'shield';
   if (skill.tag === 'heal') return 'heal';
   if (skill.tag === 'buff') return 'buff';
-  if (skill.tag === 'debuff') return 'debuff';
+  if (skill.tag === 'debuff' || skill.applyStatus?.key === 'marked') return 'debuff';
   return 'physical';
+}
+
+export function isEntitySilenced(entity: Entity, ruleset: Ruleset): boolean {
+  return entity.statuses.some((st) => Boolean(getStatusDef(ruleset, st.key)?.blocksSkills));
 }
 
 export type LogFn = (
@@ -159,7 +176,15 @@ export function getWeaponDice(actor: Entity, pack: WorldPack): string {
   return weapon?.weaponDice ?? '1d4';
 }
 
-export function getSkillDef(pack: WorldPack, skillId: string): SkillDef | undefined {
+export function getSkillDef(
+  pack: WorldPack,
+  skillId: string,
+  combat?: CombatState | null,
+  entity?: Entity,
+): SkillDef | undefined {
+  if (combat?.battleSkills?.[skillId]) return combat.battleSkills[skillId];
+  const treeSkill = getTreeSkillDef(entity, skillId);
+  if (treeSkill) return treeSkill;
   return pack.skills.find((s) => s.id === skillId);
 }
 
@@ -168,7 +193,7 @@ export function getCombatant(state: GameStateSnapshot, entityId: string): Entity
   return state.combat?.enemies[entityId];
 }
 
-function setCombatant(state: GameStateSnapshot, entity: Entity): GameStateSnapshot {
+export function setCombatant(state: GameStateSnapshot, entity: Entity): GameStateSnapshot {
   if (entity.isEnemy && state.combat) {
     return {
       ...state,
@@ -285,7 +310,7 @@ export function getHighestThreatTarget(
   return livingAllies[0];
 }
 
-function applyStatusEffect(
+export function applyStatusEffect(
   target: Entity,
   statusKey: string,
   duration: number,
@@ -344,22 +369,68 @@ function createEnemyInstance(
   return recalculateEntityDerived(entity, ruleset, pack, { fillPools: true });
 }
 
+function buildBattleOutcomeReport(params: {
+  outcome: BattleOutcomeReport['outcome'];
+  combat: CombatState;
+  state: GameStateSnapshot;
+  pack: WorldPack;
+  xpGained: number;
+  goldGained: number;
+  lootNames: string[];
+  summary: string;
+}): BattleOutcomeReport {
+  const node = findWorldNode(params.pack, params.state, params.combat.nodeId);
+  const enemies = Object.values(params.combat.enemies);
+  const downedAllies = params.state.partyIds
+    .map((id) => params.state.entities[id])
+    .filter((e): e is Entity => Boolean(e && e.downed && !e.dead))
+    .map((e) => e.name);
+  const fallenAllies = params.state.partyIds
+    .map((id) => params.state.entities[id])
+    .filter((e): e is Entity => Boolean(e && e.dead))
+    .map((e) => e.name);
+  return {
+    outcome: params.outcome,
+    encounterLabel: params.combat.encounterLabel,
+    nodeName: node?.name ?? params.combat.nodeId,
+    rounds: params.combat.round,
+    enemiesFaced: enemies.map((e) => e.name),
+    defeatedEnemies: enemies.filter((e) => e.dead).map((e) => e.name),
+    xpGained: params.xpGained,
+    goldGained: params.goldGained,
+    lootNames: params.lootNames,
+    downedAllies,
+    fallenAllies,
+    stakes: params.combat.stakes ?? 'lethal',
+    summary: params.summary,
+  };
+}
+
 export function startEncounter(
   state: GameStateSnapshot,
   ruleset: Ruleset,
   pack: WorldPack,
   forcedMobIds?: string[],
+  options?: {
+    encounterLabel?: string;
+    stakes?: EncounterStakes;
+    enemies?: DynamicEnemySpec[];
+  },
 ): GameStateSnapshot {
   const node = findWorldNode(pack, state, state.currentNodeId);
   if (!node) return appendFeed(state, 'warning', 'Cannot find current zone.');
 
-  let mobIds: string[];
-  let encounterLabel = 'Encounter';
+  let mobIds: string[] = [];
+  let dynamicSpecs: DynamicEnemySpec[] = [...(options?.enemies ?? [])];
+  let encounterLabel = options?.encounterLabel?.trim() || 'Encounter';
+  const stakes: EncounterStakes = options?.stakes ?? 'lethal';
   let seed = state.rngSeed;
 
-  if (forcedMobIds && forcedMobIds.length > 0) {
-    mobIds = forcedMobIds;
-    encounterLabel = 'Skirmish';
+  if (dynamicSpecs.length > 0 || (forcedMobIds && forcedMobIds.length > 0)) {
+    mobIds = forcedMobIds ?? [];
+    if (!options?.encounterLabel?.trim()) {
+      encounterLabel = stakes === 'non_lethal' ? 'Duel' : dynamicSpecs[0]?.name ? `${dynamicSpecs[0].name} Encounter` : 'Skirmish';
+    }
   } else {
     if (node.encounterTable.length === 0) {
       return appendFeed(state, 'system', 'This area is safe — no monsters roam here.');
@@ -368,16 +439,42 @@ export function startEncounter(
     if (!picked) return state;
     seed = picked.seed;
     mobIds = picked.item.mobIds;
-    encounterLabel = picked.item.label;
+    encounterLabel = options?.encounterLabel?.trim() || picked.item.label;
   }
 
   const counts: Record<string, number> = {};
   const enemies: Record<string, Entity> = {};
+  const unknownSpecs: DynamicEnemySpec[] = [];
+
   for (const mobId of mobIds) {
     const idx = counts[mobId] ?? 0;
     counts[mobId] = idx + 1;
     const enemy = createEnemyInstance(mobId, idx, ruleset, pack, state.portraitOverrides);
-    if (enemy) enemies[enemy.id] = enemy;
+    if (enemy) {
+      enemies[enemy.id] = enemy;
+    } else {
+      unknownSpecs.push(synthesizeUnknownMobSpec(mobId));
+    }
+  }
+
+  let battleSkills: Record<string, SkillDef> = {};
+  const allDynamicSpecs = [...dynamicSpecs, ...unknownSpecs];
+  if (allDynamicSpecs.length > 0) {
+    const built = buildDynamicEnemies(allDynamicSpecs, state, ruleset, pack, enemies);
+    Object.assign(enemies, built.enemies);
+    battleSkills = built.battleSkills;
+  }
+
+  // Never start an empty encounter when the caller asked for one
+  if (Object.keys(enemies).length === 0) {
+    const fallback = buildDynamicEnemies(
+      [{ name: encounterLabel !== 'Encounter' ? encounterLabel : 'Challenger', archetype: 'bruiser', threat: 'standard' }],
+      state,
+      ruleset,
+      pack,
+    );
+    Object.assign(enemies, fallback.enemies);
+    Object.assign(battleSkills, fallback.battleSkills);
   }
 
   const turnOrder: CombatantSlot[] = [];
@@ -395,6 +492,7 @@ export function startEncounter(
         band: ally.defaultBand,
         team: 'party',
         actedThisRound: false,
+        movedThisTurn: false,
       },
       dex: ally.baseAttributes.dex ?? 10,
     });
@@ -410,6 +508,7 @@ export function startEncounter(
         band: enemy.defaultBand,
         team: 'enemy',
         actedThisRound: false,
+        movedThisTurn: false,
       },
       dex: enemy.baseAttributes.dex ?? 10,
     });
@@ -435,17 +534,35 @@ export function startEncounter(
     threat[enemy.id] = row;
   }
 
+  // Apply skill-tree start-of-combat passive statuses (e.g., Shielded 2t)
+  const entitiesWithStartPassives = { ...state.entities };
+  for (const allyId of state.partyIds) {
+    let ally = entitiesWithStartPassives[allyId];
+    if (!ally || ally.dead) continue;
+    const passives = collectEntityPassives(ally);
+    for (const st of passives.startCombatStatuses) {
+      ally = applyStatusEffect(ally, st.key, st.duration, ally.id, ruleset, pack).entity;
+    }
+    entitiesWithStartPassives[allyId] = ally;
+  }
+
   let next: GameStateSnapshot = {
     ...state,
+    entities: entitiesWithStartPassives,
     rngSeed: seed,
+    lastBattleReport: null,
     combat: {
       active: true,
       round: 1,
       nodeId: node.id,
       encounterLabel,
+      stakes,
       turnOrder,
       activeIndex: 0,
       enemies,
+      battleSkills,
+      enemyTelegraphs: {},
+      enemyPhaseShifted: {},
       threat,
       lastOutcome: 'ongoing',
     },
@@ -458,7 +575,7 @@ export function startEncounter(
     `Combat started in ${node.name}: ${encounterLabel} (${Object.values(enemies)
       .map((e) => e.name)
       .join(', ')})!`,
-    { pills: ['Round 1', encounterLabel] },
+    { pills: ['Round 1', encounterLabel, ...(stakes === 'non_lethal' ? ['Non-Lethal'] : [])] },
   );
 
   emitCombatEvent(
@@ -479,6 +596,146 @@ export function startEncounter(
   return processCurrentAndSubsequentTurns(next, ruleset, pack, true);
 }
 
+export function addEnemiesToEncounter(
+  state: GameStateSnapshot,
+  specs: DynamicEnemySpec[],
+  ruleset: Ruleset,
+  pack: WorldPack,
+  reason?: string,
+): GameStateSnapshot {
+  if (!state.combat?.active || specs.length === 0) return state;
+  const built = buildDynamicEnemies(specs, state, ruleset, pack, state.combat.enemies);
+  const newEnemies = Object.values(built.enemies);
+  if (newEnemies.length === 0) return state;
+
+  let seed = state.rngSeed;
+  const nextTurnOrder = [...state.combat.turnOrder];
+  const nextThreat = { ...state.combat.threat };
+  const nextEnemies = { ...state.combat.enemies, ...built.enemies };
+
+  for (const enemy of newEnemies) {
+    const roll = rollDice(seed, formatD20Formula(enemy.derived.init_mod ?? 0));
+    seed = roll.seed;
+    nextTurnOrder.push({
+      entityId: enemy.id,
+      initiative: roll.result.total,
+      band: enemy.defaultBand,
+      team: 'enemy',
+      actedThisRound: false,
+      movedThisTurn: false,
+    });
+    const row: Record<string, number> = {};
+    for (const allyId of state.partyIds) {
+      const ally = state.entities[allyId];
+      if (!ally) continue;
+      row[allyId] = ally.role === 'Tank' ? 10 : ally.role === 'DPS' ? 5 : 2;
+    }
+    nextThreat[enemy.id] = row;
+  }
+
+  let next: GameStateSnapshot = {
+    ...state,
+    rngSeed: seed,
+    combat: {
+      ...state.combat,
+      enemies: nextEnemies,
+      battleSkills: { ...(state.combat.battleSkills ?? {}), ...built.battleSkills },
+      turnOrder: nextTurnOrder,
+      threat: nextThreat,
+    },
+  };
+
+  const names = newEnemies.map((e) => e.name).join(', ');
+  next = appendFeed(
+    next,
+    'combat',
+    `Reinforcements joined: ${names}${reason ? ` (${reason})` : ''}!`,
+    { pills: ['Reinforcements'] },
+  );
+  emitCombatEvent(
+    {
+      type: 'encounter_start',
+      actorId: '',
+      actorName: 'Reinforcements',
+      actorTeam: 'enemy',
+      targetIds: newEnemies.map((e) => e.id),
+      label: reason || 'Reinforcements!',
+      element: 'physical',
+      summary: `${names} joined the battle!`,
+    },
+    next,
+  );
+  return next;
+}
+
+export function endCombatEarly(
+  state: GameStateSnapshot,
+  outcome: 'fled' | 'yielded' | 'parley',
+  summary: string,
+  pack: WorldPack,
+): GameStateSnapshot {
+  if (!state.combat) return state;
+  const prevCombat = state.combat;
+  const nextEntities = { ...state.entities };
+
+  // Non-lethal yield or truce recovers downed allies at 1 HP
+  if (outcome === 'yielded' || outcome === 'parley') {
+    for (const id of state.partyIds) {
+      const ent = nextEntities[id];
+      if (!ent) continue;
+      if (ent.downed || ent.pools.hp <= 0) {
+        nextEntities[id] = {
+          ...ent,
+          downed: false,
+          dead: false,
+          deathSaves: { successes: 0, failures: 0 },
+          statuses: ent.statuses.filter((s) => s.key !== 'downed'),
+          pools: { ...ent.pools, hp: Math.max(1, ent.pools.hp) },
+        };
+      }
+    }
+  }
+
+  const report = buildBattleOutcomeReport({
+    outcome,
+    combat: prevCombat,
+    state: { ...state, entities: nextEntities },
+    pack,
+    xpGained: 0,
+    goldGained: 0,
+    lootNames: [],
+    summary,
+  });
+
+  let next: GameStateSnapshot = {
+    ...state,
+    entities: nextEntities,
+    pendingRoll: null,
+    combat: null,
+    lastBattleReport: report,
+  };
+
+  next = appendFeed(next, 'combat', summary, {
+    pills: [outcome === 'fled' ? 'Escaped' : outcome === 'yielded' ? 'Yielded' : 'Parley'],
+  });
+  emitCombatEvent(
+    {
+      type: outcome === 'fled' ? 'flee' : 'yield',
+      actorId: state.partyIds[0] ?? '',
+      actorName: outcome === 'fled' ? 'Escaped' : outcome === 'yielded' ? 'Yielded' : 'Parley',
+      actorTeam: 'party',
+      targetIds: [],
+      label: outcome.toUpperCase(),
+      hit: true,
+      element: 'buff',
+      summary,
+    },
+    next,
+    prevCombat,
+  );
+  return next;
+}
+
 function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldPack): GameStateSnapshot {
   if (!state.combat) return state;
   let next = state;
@@ -489,6 +746,7 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
   let nextInv = next.inventory;
   let nextBounties = next.bounties;
   const questMessages: string[] = [];
+  const currShort = ruleset.currencies[0]?.shortLabel ?? 'g';
 
   for (const enemy of Object.values(state.combat.enemies)) {
     const templateId = enemy.id.split('#')[0];
@@ -497,6 +755,15 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
     const killHook = applyQuestEventHook(nextBounties, 'onMobKilled', templateId, 1);
     nextBounties = killHook.bounties;
     questMessages.push(...killHook.updates);
+
+    const kwHook = applyQuestEventHook(
+      nextBounties,
+      'onEnemyKeywordKilled',
+      `${enemy.name} ${enemy.id} ${enemy.blurb ?? ''}`,
+      1,
+    );
+    nextBounties = kwHook.bounties;
+    questMessages.push(...kwHook.updates);
 
     if (enemy.lootTableId) {
       const table = pack.lootTables.find((t) => t.id === enemy.lootTableId);
@@ -512,6 +779,8 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
           questMessages.push(...lootHook.updates);
         }
       }
+    } else if (enemy.goldReward && enemy.goldReward > 0) {
+      totalGold += enemy.goldReward;
     }
   }
 
@@ -533,22 +802,40 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
     }
     if (!revived.dead) {
       const res = grantXp(revived, totalXp, ruleset, pack);
-      nextEntities[allyId] = res.entity;
+      const progressed =
+        res.leveledUp && !res.entity.isPlayer && (res.entity.buildMode ?? 'auto') === 'auto'
+          ? autoInvestSkillPoints(res.entity, ruleset, pack)
+          : res.entity;
+      nextEntities[allyId] = progressed;
       if (res.leveledUp) {
-        levelUpMsgs.push(`${res.entity.name} reached Lv ${res.entity.level}!`);
+        levelUpMsgs.push(`${progressed.name} reached Lv ${progressed.level}!`);
       }
     } else {
       nextEntities[allyId] = revived;
     }
   }
 
-  const lootPills = [`+${totalXp} XP`, `+${totalGold}g`];
+  const lootPills = [`+${totalXp} XP`, `+${totalGold}${currShort}`];
+  const lootNames: string[] = [];
   for (const [itemId, qty] of Object.entries(lootSummary)) {
     const item = getItemDef(pack, itemId);
+    const label = `${qty}x ${item?.name ?? itemId}`;
+    lootNames.push(label);
     lootPills.push(`+${qty} ${item?.name ?? itemId}`);
   }
 
   const finalCombatSnapshot = state.combat;
+  const report = buildBattleOutcomeReport({
+    outcome: 'victory',
+    combat: finalCombatSnapshot,
+    state: { ...next, entities: nextEntities },
+    pack,
+    xpGained: totalXp,
+    goldGained: totalGold,
+    lootNames,
+    summary: `Won ${finalCombatSnapshot.encounterLabel} in ${finalCombatSnapshot.round} round(s). Gained ${totalXp} XP and ${totalGold}${currShort}.`,
+  });
+
   next = {
     ...next,
     rngSeed: seed,
@@ -561,6 +848,7 @@ function resolveVictory(state: GameStateSnapshot, ruleset: Ruleset, pack: WorldP
     bounties: nextBounties,
     pendingRoll: null,
     combat: null,
+    lastBattleReport: report,
   };
 
   next = appendFeed(next, 'loot', `Victory! Encounter cleared.`, { pills: lootPills });
@@ -606,10 +894,33 @@ function checkCombatOutcome(
   });
 
   if (!anyAllyStanding) {
+    if (state.combat.stakes === 'non_lethal') {
+      return {
+        state: endCombatEarly(
+          state,
+          'yielded',
+          `The duel concludes — your party yields at 1 HP (${state.combat.encounterLabel}).`,
+          pack,
+        ),
+        ended: true,
+      };
+    }
+
     // Hard fail state: party wiped or all downed
+    const report = buildBattleOutcomeReport({
+      outcome: 'defeat',
+      combat: state.combat,
+      state,
+      pack,
+      xpGained: 0,
+      goldGained: 0,
+      lootNames: [],
+      summary: `Party defeated by ${state.combat.encounterLabel} in round ${state.combat.round}.`,
+    });
     let next: GameStateSnapshot = {
       ...state,
       pendingRoll: null,
+      lastBattleReport: report,
       combat: {
         ...state.combat,
         active: false,
@@ -643,21 +954,18 @@ function checkCombatOutcome(
 
 function buildOptionalModifiers(actor: Entity, ruleset: Ruleset): RollModifierOption[] {
   const mods: RollModifierOption[] = [];
-  const blessBonus = getAttackRollBonusFromStatuses(actor, ruleset);
-  if (blessBonus > 0) {
-    mods.push({
-      id: 'mod_status_bless',
-      label: `Blessed (+${blessBonus})`,
-      expression: `+${blessBonus}`,
-      enabled: true,
-    });
+  for (const status of actor.statuses) {
+    const def = getStatusDef(ruleset, status.key);
+    if (def?.attackRollBonus && def.attackRollBonus !== 0) {
+      const sign = def.attackRollBonus > 0 ? `+${def.attackRollBonus}` : `${def.attackRollBonus}`;
+      mods.push({
+        id: `mod_status_${status.key}`,
+        label: `${def.label} (${sign})`,
+        expression: sign,
+        enabled: true,
+      });
+    }
   }
-  mods.push({
-    id: 'mod_focus',
-    label: 'Push Focus (+2)',
-    expression: '+2',
-    enabled: false,
-  });
   return mods;
 }
 
@@ -683,7 +991,13 @@ function executeDamageRoll(
   const critRaw = options.crit ? raw * ruleset.diceRules.critDamageMult : raw;
   const defense = options.statKey === 'mag' ? (target.derived.mdef ?? 0) : (target.derived.def ?? 0);
   const takenMult = getDamageTakenMultiplier(target, ruleset);
-  const damage = Math.max(1, Math.round((critRaw - defense * 0.45) * takenMult));
+  const actorPassives = collectEntityPassives(actor);
+  const targetIsMarkedOrDebuffed = target.statuses.some((st) => {
+    const def = getStatusDef(ruleset, st.key);
+    return st.key === 'marked' || def?.kind === 'debuff' || def?.kind === 'dot';
+  });
+  const markedMult = targetIsMarkedOrDebuffed ? 1 + actorPassives.markedDamageBonusPct : 1;
+  const damage = Math.max(1, Math.round((critRaw - defense * 0.45) * takenMult * markedMult));
 
   const nextHp = Math.max(0, target.pools.hp - damage);
   let updatedTarget: Entity = {
@@ -707,6 +1021,20 @@ function executeDamageRoll(
 
   let next = setCombatant({ ...state, rngSeed: nextSeed }, updatedTarget);
 
+  // Apply lifesteal passive bonus to actor
+  let lifestealGain = 0;
+  if (actorPassives.lifestealPct > 0 && damage > 0 && !actor.dead && !actor.downed) {
+    const freshActor = getCombatant(next, actor.id);
+    if (freshActor) {
+      lifestealGain = Math.max(1, Math.round(damage * actorPassives.lifestealPct));
+      const newActorHp = Math.min(freshActor.derived.max_hp ?? 1, freshActor.pools.hp + lifestealGain);
+      lifestealGain = newActorHp - freshActor.pools.hp;
+      if (lifestealGain > 0) {
+        next = setCombatant(next, { ...freshActor, pools: { ...freshActor.pools, hp: newActorHp } });
+      }
+    }
+  }
+
   if (!actor.isEnemy && target.isEnemy && next.combat) {
     const threatGain = (damage * (options.threatMult ?? 1)) + (options.threatFlat ?? 0);
     next = {
@@ -716,6 +1044,7 @@ function executeDamageRoll(
   }
 
   const pills = [`-${damage} HP → ${nextHp}/${target.derived.max_hp}`];
+  if (lifestealGain > 0) pills.push(`+${lifestealGain} Lifesteal`);
   if (options.crit) pills.unshift('CRIT!');
   if (downedOrKilled) pills.push(target.isEnemy ? 'Defeated' : 'Downed!');
 
@@ -828,23 +1157,69 @@ export function resolveSkillWithRoll(
   pack: WorldPack,
 ): GameStateSnapshot {
   const actor = getCombatant(state, actorId);
-  const skill = getSkillDef(pack, skillId);
+  const skill = getSkillDef(pack, skillId, state.combat, actor);
   if (!actor || !skill) return state;
+
+  if (skill.mpCost > 0 && isEntitySilenced(actor, ruleset)) {
+    return appendFeed(state, 'warning', `${actor.name} is Silenced and cannot use ${skill.name}!`);
+  }
 
   if (actor.pools.mp < skill.mpCost) {
     return appendFeed(state, 'warning', `${actor.name} lacks MP for ${skill.name}.`);
   }
 
-  // Pay MP and set cooldown immediately
+  // Validate single_ally team membership BEFORE paying MP/CD
+  if (skill.targetType === 'single_ally') {
+    const candidate = getCombatant(state, targetId);
+    if (!candidate || candidate.dead || Boolean(candidate.isEnemy) !== Boolean(actor.isEnemy)) {
+      return appendFeed(state, 'warning', `${skill.name} can only target an ally!`);
+    }
+  }
+
+  // Pay MP and set cooldown immediately (respecting passive cooldownReduction, min 1)
+  const actorPassives = collectEntityPassives(actor);
+  const effectiveCooldown =
+    skill.cooldown > 0 ? Math.max(1, skill.cooldown - actorPassives.cooldownReduction) : 0;
   let paidActor: Entity = {
     ...actor,
     pools: { ...actor.pools, mp: Math.max(0, actor.pools.mp - skill.mpCost) },
-    cooldowns: skill.cooldown > 0 ? { ...actor.cooldowns, [skill.id]: skill.cooldown + 1 } : actor.cooldowns,
+    cooldowns: effectiveCooldown > 0 ? { ...actor.cooldowns, [skill.id]: effectiveCooldown + 1 } : actor.cooldowns,
   };
   let next = setCombatant(state, paidActor);
 
-  // Self or ally buffs / heals
+  // Self buffs / heals / cleanses
   if (skill.targetType === 'self') {
+    const pills: string[] = [];
+    if (skill.mpCost) pills.push(`-${skill.mpCost} MP`);
+    let healed = 0;
+
+    if (skill.healBase || skill.healDice || skill.healMult) {
+      const dicePart = skill.healDice ? rollDice(next.rngSeed, skill.healDice) : { result: { total: 0 }, seed: next.rngSeed };
+      next = { ...next, rngSeed: dicePart.seed };
+      const power = skill.powerStat === 'none' ? 0 : (paidActor.derived[skill.powerStat] ?? 0);
+      const rawHealBase = (skill.healBase ?? 0) + power * (skill.healMult ?? 0) + dicePart.result.total;
+      const rawHeal = Math.max(1, Math.round(rawHealBase * (1 + actorPassives.healBonusPct)));
+      const maxHp = paidActor.derived.max_hp ?? 1;
+      const newHp = Math.min(maxHp, paidActor.pools.hp + rawHeal);
+      healed = newHp - paidActor.pools.hp;
+      paidActor = { ...paidActor, pools: { ...paidActor.pools, hp: newHp } };
+      pills.push(`+${healed} HP → ${newHp}/${maxHp}`);
+      if (next.combat && !actor.isEnemy && healed > 0) {
+        next = { ...next, combat: addThreatToAllEnemies(next.combat, actor.id, Math.round(healed * 0.5)) };
+      }
+    }
+
+    if (skill.cleanseStatuses?.length) {
+      const beforeLen = paidActor.statuses.length;
+      paidActor = recalculateEntityDerived(
+        { ...paidActor, statuses: paidActor.statuses.filter((s) => !skill.cleanseStatuses!.includes(s.key)) },
+        ruleset,
+        pack,
+      );
+      if (paidActor.statuses.length < beforeLen) pills.push('Cleansed');
+    }
+
+    let appliedLabel: string | undefined;
     if (skill.applyStatus) {
       const applied = applyStatusEffect(
         paidActor,
@@ -855,26 +1230,34 @@ export function resolveSkillWithRoll(
         pack,
       );
       paidActor = applied.entity;
-      next = setCombatant(next, paidActor);
-      next = appendFeed(next, 'combat', `${actor.name} uses ${skill.name} and gains ${applied.label}.`, {
-        pills: [applied.label, skill.mpCost ? `-${skill.mpCost} MP` : 'Free'],
-      });
+      appliedLabel = applied.label;
+      pills.push(applied.label);
     }
+
+    next = setCombatant(next, paidActor);
     if (skill.threatFlat && next.combat && !actor.isEnemy) {
       next = { ...next, combat: addThreatToAllEnemies(next.combat, actor.id, skill.threatFlat) };
     }
+    const selfMsg =
+      healed > 0
+        ? `${actor.name} uses ${skill.name} (+${healed} HP${appliedLabel ? `, ${appliedLabel}` : ''}).`
+        : appliedLabel
+          ? `${actor.name} uses ${skill.name} and gains ${appliedLabel}.`
+          : `${actor.name} uses ${skill.name}.`;
+    next = appendFeed(next, 'combat', selfMsg, { pills: pills.length ? pills : ['Free'] });
     emitCombatEvent(
       {
-        type: 'buff',
+        type: healed > 0 ? 'heal' : 'buff',
         actorId: actor.id,
         actorName: actor.name,
         actorTeam: actor.isEnemy ? 'enemy' : 'party',
         targetIds: [actor.id],
         label: skill.name,
+        value: healed > 0 ? healed : undefined,
         statusKey: skill.applyStatus?.key,
-        statusLabel: skill.applyStatus ? getStatusDef(ruleset, skill.applyStatus.key)?.label : undefined,
+        statusLabel: appliedLabel,
         element: inferSkillElement(skill),
-        summary: `${actor.name} uses ${skill.name}!`,
+        summary: healed > 0 ? `${actor.name} restores +${healed} HP!` : `${actor.name} uses ${skill.name}!`,
       },
       next,
     );
@@ -884,21 +1267,24 @@ export function resolveSkillWithRoll(
   if (skill.targetType === 'single_ally' || skill.targetType === 'all_allies') {
     const targets: Entity[] =
       skill.targetType === 'all_allies'
-        ? next.partyIds.map((id) => next.entities[id]).filter((e): e is Entity => Boolean(e && !e.dead))
+        ? actor.isEnemy
+          ? Object.values(next.combat?.enemies ?? {}).filter((e) => !e.dead)
+          : next.partyIds.map((id) => next.entities[id]).filter((e): e is Entity => Boolean(e && !e.dead))
         : (() => {
             const t = getCombatant(next, targetId);
-            return t ? [t] : [];
+            return t && !t.dead && Boolean(t.isEnemy) === Boolean(actor.isEnemy) ? [t] : [];
           })();
 
     for (let t of targets) {
       const pills: string[] = [];
       let healed = 0;
 
-      if (skill.healBase || skill.healDice) {
+      if (skill.healBase || skill.healDice || skill.healMult) {
         const dicePart = skill.healDice ? rollDice(next.rngSeed, skill.healDice) : { result: { total: 0 }, seed: next.rngSeed };
         next = { ...next, rngSeed: dicePart.seed };
         const power = skill.powerStat === 'none' ? 0 : (paidActor.derived[skill.powerStat] ?? 0);
-        const rawHeal = Math.max(1, Math.round((skill.healBase ?? 0) + power * (skill.healMult ?? 0) + dicePart.result.total));
+        const rawHealBase = (skill.healBase ?? 0) + power * (skill.healMult ?? 0) + dicePart.result.total;
+        const rawHeal = Math.max(1, Math.round(rawHealBase * (1 + actorPassives.healBonusPct)));
 
         if (t.downed && skill.revivesDowned) {
           t = {
@@ -941,7 +1327,7 @@ export function resolveSkillWithRoll(
       if (skill.targetType === 'single_ally') {
         emitCombatEvent(
           {
-            type: skill.healBase || skill.healDice ? 'heal' : 'buff',
+            type: skill.healBase || skill.healDice || skill.healMult ? 'heal' : 'buff',
             actorId: actor.id,
             actorName: actor.name,
             actorTeam: actor.isEnemy ? 'enemy' : 'party',
@@ -962,9 +1348,10 @@ export function resolveSkillWithRoll(
       }
     }
     if (skill.targetType === 'all_allies' && targets.length > 0) {
+      const isHealSkill = Boolean(skill.healBase || skill.healDice || skill.healMult || skill.tag === 'heal');
       emitCombatEvent(
         {
-          type: 'heal',
+          type: isHealSkill ? 'heal' : 'buff',
           actorId: actor.id,
           actorName: actor.name,
           actorTeam: actor.isEnemy ? 'enemy' : 'party',
@@ -973,8 +1360,11 @@ export function resolveSkillWithRoll(
           statusKey: skill.applyStatus?.key,
           statusLabel: skill.applyStatus ? getStatusDef(ruleset, skill.applyStatus.key)?.label : undefined,
           isRanged: true,
+          isAoe: true,
           element: inferSkillElement(skill),
-          summary: `${actor.name} casts ${skill.name} on the party!`,
+          summary: actor.isEnemy
+            ? `${actor.name} casts ${skill.name} on their allies!`
+            : `${actor.name} casts ${skill.name} on the party!`,
         },
         next,
       );
@@ -1091,6 +1481,7 @@ export function resolveSkillWithRoll(
         statusKey: appliedStatusKey,
         statusLabel: appliedStatusLabel,
         isRanged: skill.range !== 'Melee',
+        isAoe: skill.targetType === 'all_enemies',
         element: inferSkillElement(skill),
         summary: hit
           ? `${actor.name} · ${skill.name} → ${target.name}${dmgValue ? ` (-${dmgValue}${crit ? ' CRIT!' : ''})` : ''}${appliedStatusLabel ? ` [${appliedStatusLabel}]` : ''}`
@@ -1285,7 +1676,7 @@ export function moveCombatantBand(
 
   const nextBand = order[nextIdx];
   const turnOrder = state.combat.turnOrder.map((s) =>
-    s.entityId === actorId ? { ...s, band: nextBand } : s,
+    s.entityId === actorId ? { ...s, band: nextBand, movedThisTurn: true } : s,
   );
   let next: GameStateSnapshot = { ...state, combat: { ...state.combat, turnOrder } };
   next = appendFeed(next, 'combat', `${actor.name} shifts to ${nextBand} range.`, { pills: [nextBand] });
@@ -1313,14 +1704,21 @@ export function applyGuardAction(
 ): GameStateSnapshot {
   const actor = getCombatant(state, actorId);
   if (!actor) return state;
-  const applied = applyStatusEffect(actor, 'guarding', 2, actor.id, ruleset, pack);
+  const maxMp = Math.max(0, actor.derived.max_mp ?? 0);
+  const mpGain = maxMp > 0 ? Math.max(3, Math.round(maxMp * 0.12)) : 0;
+  const nextMp = Math.min(maxMp, actor.pools.mp + mpGain);
+  const actualMpGain = nextMp - actor.pools.mp;
+  const withMp: Entity = { ...actor, pools: { ...actor.pools, mp: nextMp } };
+  const applied = applyStatusEffect(withMp, 'guarding', 2, actor.id, ruleset, pack);
+  const pills = ['Guarding'];
+  if (actualMpGain > 0) pills.push(`+${actualMpGain} MP`);
   const next = appendFeed(
     state.combat && !actor.isEnemy
       ? { ...setCombatant(state, applied.entity), combat: addThreatToAllEnemies(state.combat, actor.id, actor.role === 'Tank' ? 14 : 4) }
       : setCombatant(state, applied.entity),
     'combat',
-    `${actor.name} raises guard (+4 DEF, -35% damage taken).`,
-    { pills: ['Guarding'] },
+    `${actor.name} raises guard (+4 DEF, -35% damage taken${actualMpGain > 0 ? `, +${actualMpGain} MP` : ''}).`,
+    { pills },
   );
   emitCombatEvent(
     {
@@ -1333,7 +1731,7 @@ export function applyGuardAction(
       statusKey: 'guarding',
       statusLabel: 'Guarding',
       element: 'shield',
-      summary: `${actor.name} raises guard!`,
+      summary: `${actor.name} raises guard${actualMpGain > 0 ? ` (+${actualMpGain} MP)` : ''}!`,
     },
     next,
   );
@@ -1562,18 +1960,37 @@ export function processCurrentAndSubsequentTurns(
     firstStep = false;
 
     if (!next.combat?.active) return next;
-    const slot = next.combat.turnOrder[next.combat.activeIndex];
+    const activeIdx = next.combat.activeIndex;
+    const slot = next.combat.turnOrder[activeIdx];
     if (!slot) return next;
     const actor = getCombatant(next, slot.entityId);
     if (!actor || actor.dead) continue;
 
-    // Start-of-turn ticks (cooldowns, DOTs, HOTs, status durations)
+    // Reset free movement step at start of this combatant's turn
+    if (slot.movedThisTurn) {
+      next = {
+        ...next,
+        combat: {
+          ...next.combat,
+          turnOrder: next.combat.turnOrder.map((s, i) =>
+            i === activeIdx ? { ...s, movedThisTurn: false } : s,
+          ),
+        },
+      };
+    }
+
+    // Start-of-turn ticks (cooldowns, DOTs, HOTs, passive MP regen, status durations)
     const tick = tickCombatantStartOfTurn(actor, ruleset, pack);
     next = setCombatant(next, tick.entity);
     for (const logLine of tick.logs) {
       next = appendFeed(next, 'combat', logLine);
       if (logLine.includes('damage.')) {
         const dmgNum = Number(logLine.match(/takes (\d+)/)?.[1] ?? 0);
+        const dotEl: CombatVisualElement = logLine.includes('Burning')
+          ? 'fire'
+          : logLine.includes('Bleeding')
+            ? 'bleed'
+            : 'acid';
         emitCombatEvent(
           {
             type: 'dot',
@@ -1581,9 +1998,9 @@ export function processCurrentAndSubsequentTurns(
             actorName: tick.entity.name,
             actorTeam: tick.entity.isEnemy ? 'enemy' : 'party',
             targetIds: [tick.entity.id],
-            label: 'DOT',
+            label: dotEl === 'fire' ? 'BURN' : dotEl === 'bleed' ? 'BLEED' : 'DOT',
             value: dmgNum || undefined,
-            element: 'acid',
+            element: dotEl,
             summary: logLine,
           },
           next,
@@ -1639,7 +2056,36 @@ export function processCurrentAndSubsequentTurns(
       continue;
     }
 
-    if (tick.skippedByControl) continue;
+    // Stunned boss/overwhelming enemy interrupts active telegraph!
+    if (tick.skippedByControl) {
+      const pendingTele = next.combat?.enemyTelegraphs?.[tick.entity.id];
+      if (tick.entity.isEnemy && pendingTele && next.combat) {
+        const nextTels = { ...(next.combat.enemyTelegraphs ?? {}) };
+        delete nextTels[tick.entity.id];
+        const stripped = tick.entity.statuses.filter((s) => s.key !== 'charging');
+        const marked = applyStatusEffect({ ...tick.entity, statuses: stripped }, 'marked', 2, undefined, ruleset, pack);
+        next = setCombatant({ ...next, combat: { ...next.combat, enemyTelegraphs: nextTels } }, marked.entity);
+        next = appendFeed(next, 'combat', `INTERRUPTED! ${tick.entity.name}'s ${pendingTele.skillName} is broken — Marked for 2 turns!`, {
+          pills: ['INTERRUPTED!', 'Marked'],
+        });
+        emitCombatEvent(
+          {
+            type: 'interrupt',
+            actorId: tick.entity.id,
+            actorName: tick.entity.name,
+            actorTeam: 'enemy',
+            targetIds: [tick.entity.id],
+            label: 'INTERRUPTED!',
+            statusKey: 'marked',
+            statusLabel: 'Marked',
+            element: 'debuff',
+            summary: `${tick.entity.name}'s ${pendingTele.skillName} was INTERRUPTED!`,
+          },
+          next,
+        );
+      }
+      continue;
+    }
 
     // Player turn: stop and wait for button input!
     if (tick.entity.isPlayer) {
@@ -1683,44 +2129,209 @@ export function processCurrentAndSubsequentTurns(
       continue;
     }
 
-    // Enemy AI turn
+    // Enemy AI turn (6 archetypes + Phase 2 shift + Telegraph/Interrupt + Move+Action)
     if (tick.entity.isEnemy && next.combat) {
-      const target = getHighestThreatTarget(next, tick.entity);
-      if (!target) continue;
+      let currentEnemy = getCombatant(next, tick.entity.id);
+      if (!currentEnemy || currentEnemy.dead) continue;
 
-      const enemySlot = getSlot(next.combat, tick.entity.id);
-      const targetSlot = getSlot(next.combat, target.id);
-      const enemyBand = enemySlot?.band ?? 'Melee';
-      const targetBand = targetSlot?.band ?? 'Melee';
-
-      const readySkill = tick.entity.skillIds
-        .map((id) => getSkillDef(pack, id))
-        .find((s) => s && (tick.entity.cooldowns[s.id] ?? 0) <= 0);
-
-      if (readySkill && canReachBand(readySkill.range, enemyBand, targetBand)) {
-        next = resolveSkillWithRoll(
-          next,
-          tick.entity.id,
-          readySkill.id,
-          target.id,
-          'normal',
-          [],
+      // Phase 2 Shift once at <=50% HP for boss / overwhelming enemies
+      if (shouldTriggerPhaseShift(currentEnemy, next.combat)) {
+        const debuffIdx = currentEnemy.statuses.findIndex((st) => {
+          const def = getStatusDef(ruleset, st.key);
+          return def?.kind === 'debuff' || def?.kind === 'dot';
+        });
+        const cleansedStatuses =
+          debuffIdx >= 0
+            ? currentEnemy.statuses.filter((_, i) => i !== debuffIdx)
+            : currentEnemy.statuses;
+        const shifted = applyStatusEffect(
+          { ...currentEnemy, statuses: cleansedStatuses },
+          'empowered',
+          2,
+          currentEnemy.id,
           ruleset,
           pack,
         );
-      } else if (canReachBand(getWeaponRange(tick.entity, pack), enemyBand, targetBand)) {
-        next = resolveBasicAttackWithRoll(
+        currentEnemy = shifted.entity;
+        next = setCombatant(
+          {
+            ...next,
+            combat: {
+              ...next.combat,
+              enemyPhaseShifted: { ...(next.combat.enemyPhaseShifted ?? {}), [currentEnemy.id]: true },
+            },
+          },
+          currentEnemy,
+        );
+        next = appendFeed(
           next,
-          tick.entity.id,
-          target.id,
-          getWeaponRange(tick.entity, pack),
-          'normal',
-          [],
+          'combat',
+          `PHASE 2 — ${currentEnemy.name} surges with renewed fury (Empowered)!`,
+          { pills: ['PHASE 2', 'Empowered'] },
+        );
+        emitCombatEvent(
+          {
+            type: 'phase_shift',
+            actorId: currentEnemy.id,
+            actorName: currentEnemy.name,
+            actorTeam: 'enemy',
+            targetIds: [currentEnemy.id],
+            label: 'PHASE 2',
+            statusKey: 'empowered',
+            statusLabel: 'Empowered',
+            element: currentEnemy.element ?? 'fire',
+            summary: `PHASE 2: ${currentEnemy.name} unleashes its true power!`,
+          },
+          next,
+        );
+      }
+
+      // Allow up to 1 free move step + 1 action per enemy turn
+      for (let step = 0; step < 2; step++) {
+        currentEnemy = getCombatant(next, tick.entity.id);
+        if (!currentEnemy || currentEnemy.dead || !next.combat?.active) break;
+
+        const threatTarget = getHighestThreatTarget(next, currentEnemy);
+        if (!threatTarget) break;
+
+        const decision = evaluateEnemyTurn({
+          state: next,
+          enemy: currentEnemy,
+          combat: next.combat,
           ruleset,
           pack,
-        );
-      } else {
-        next = moveCombatantBand(next, tick.entity.id, 'advance');
+          threatTarget,
+          weaponRange: getWeaponRange(currentEnemy, pack),
+        });
+
+        if (decision.kind === 'move') {
+          const beforeBand = getSlot(next.combat, currentEnemy.id)?.band;
+          next = moveCombatantBand(next, currentEnemy.id, decision.direction);
+          const afterBand = next.combat ? getSlot(next.combat, currentEnemy.id)?.band : undefined;
+          if (beforeBand === afterBand) break;
+          continue; // Free step used; now take action!
+        }
+
+        if (decision.kind === 'interrupt_telegraph') {
+          const nextTels = { ...(next.combat.enemyTelegraphs ?? {}) };
+          delete nextTels[currentEnemy.id];
+          const stripped = currentEnemy.statuses.filter((s) => s.key !== 'charging');
+          const marked = applyStatusEffect({ ...currentEnemy, statuses: stripped }, 'marked', 2, undefined, ruleset, pack);
+          next = setCombatant({ ...next, combat: { ...next.combat, enemyTelegraphs: nextTels } }, marked.entity);
+          next = appendFeed(next, 'combat', `INTERRUPTED! ${currentEnemy.name}'s ${decision.skillName} falters!`, {
+            pills: ['INTERRUPTED!', 'Marked'],
+          });
+          emitCombatEvent(
+            {
+              type: 'interrupt',
+              actorId: currentEnemy.id,
+              actorName: currentEnemy.name,
+              actorTeam: 'enemy',
+              targetIds: [currentEnemy.id],
+              label: 'INTERRUPTED!',
+              element: 'debuff',
+              summary: `${currentEnemy.name}'s ${decision.skillName} was interrupted!`,
+            },
+            next,
+          );
+          break;
+        }
+
+        if (decision.kind === 'start_telegraph') {
+          const charged = applyStatusEffect(currentEnemy, 'charging', 2, currentEnemy.id, ruleset, pack);
+          next = setCombatant(
+            {
+              ...next,
+              combat: {
+                ...next.combat,
+                enemyTelegraphs: {
+                  ...(next.combat.enemyTelegraphs ?? {}),
+                  [currentEnemy.id]: decision.telegraph,
+                },
+              },
+            },
+            charged.entity,
+          );
+          next = appendFeed(
+            next,
+            'warning',
+            `⚠ ${currentEnemy.name} is charging ${decision.telegraph.skillName}! Stun to interrupt!`,
+            { pills: ['CHARGING', decision.telegraph.skillName] },
+          );
+          emitCombatEvent(
+            {
+              type: 'telegraph',
+              actorId: currentEnemy.id,
+              actorName: currentEnemy.name,
+              actorTeam: 'enemy',
+              targetIds: [currentEnemy.id],
+              label: `CHARGING: ${decision.telegraph.skillName}`,
+              statusKey: 'charging',
+              statusLabel: 'Charging',
+              element: decision.telegraph.element,
+              summary: `CHARGING: ${decision.telegraph.skillName}!`,
+            },
+            next,
+          );
+          break;
+        }
+
+        if (decision.kind === 'fire_telegraph') {
+          const nextTels = { ...(next.combat.enemyTelegraphs ?? {}) };
+          delete nextTels[currentEnemy.id];
+          const stripped = recalculateEntityDerived(
+            { ...currentEnemy, statuses: currentEnemy.statuses.filter((s) => s.key !== 'charging') },
+            ruleset,
+            pack,
+          );
+          next = setCombatant({ ...next, combat: { ...next.combat, enemyTelegraphs: nextTels } }, stripped);
+          next = resolveSkillWithRoll(
+            next,
+            currentEnemy.id,
+            decision.skill.id,
+            decision.targetId,
+            'normal',
+            [],
+            ruleset,
+            pack,
+          );
+          break;
+        }
+
+        if (decision.kind === 'skill') {
+          next = resolveSkillWithRoll(
+            next,
+            currentEnemy.id,
+            decision.skill.id,
+            decision.targetId,
+            'normal',
+            [],
+            ruleset,
+            pack,
+          );
+          break;
+        }
+
+        if (decision.kind === 'guard') {
+          next = applyGuardAction(next, currentEnemy.id, ruleset, pack);
+          break;
+        }
+
+        if (decision.kind === 'attack') {
+          next = resolveBasicAttackWithRoll(
+            next,
+            currentEnemy.id,
+            decision.targetId,
+            getWeaponRange(currentEnemy, pack),
+            'normal',
+            [],
+            ruleset,
+            pack,
+          );
+          break;
+        }
+
+        break;
       }
     }
   }

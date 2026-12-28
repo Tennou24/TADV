@@ -33,6 +33,7 @@ export interface PortraitTargetInfo {
   race?: string;
   className?: string;
   age?: string;
+  profile?: import('../types/game').CharacterAppearance;
 }
 
 interface PortraitUploaderProps {
@@ -132,6 +133,7 @@ export function PortraitUploader({
         role: target.role,
         age: target.age,
         appearance: target.appearance,
+        profile: target.profile,
         genre: worldGenre,
       }),
     );

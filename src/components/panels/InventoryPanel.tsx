@@ -80,7 +80,7 @@ export function InventoryPanel(props: DrawerProps) {
                           const entity = state.entities[id];
                           return entity ? <ActionButton key={id} onClick={() => dispatch({ type: 'EQUIP_ITEM', entityId: id, itemId: item.id })}>Equip {entity.name.split(' ')[0]}</ActionButton> : null;
                         })}
-                        {node?.hasShop && !state.combat?.active && <ActionButton variant="ghost" onClick={() => dispatch({ type: 'SELL_ITEM', itemId: item.id })}>Sell +{getSellPrice(item, props.ruleset)}g</ActionButton>}
+                        {node?.hasShop && !state.combat?.active && <ActionButton variant="ghost" onClick={() => dispatch({ type: 'SELL_ITEM', itemId: item.id })}>Sell +{getSellPrice(item, props.ruleset)}{props.ruleset.currencies[0]?.shortLabel ?? 'g'}</ActionButton>}
                       </div>
                     </div>
                   )}
@@ -97,12 +97,12 @@ export function InventoryPanel(props: DrawerProps) {
             const item = getItemDef(pack, entry.itemId);
             if (!item) return null;
             const price = getItemPrice(item, props.ruleset, entry.priceOverride);
-            return <div key={entry.itemId} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/20 p-2.5"><div className="min-w-0 flex-1"><div className="truncate text-xs font-bold" style={{ color: getRarityColor(props, item.rarity) }}>{item.name}</div><div className="mt-1 text-[9px] text-slate-600">{entry.currentQty} in stock</div></div><ActionButton variant="primary" disabled={entry.currentQty <= 0 || (state.currencies.gold ?? 0) < price} onClick={() => dispatch({ type: 'BUY_ITEM', itemId: item.id })}>Buy · {price}g</ActionButton></div>;
+            return <div key={entry.itemId} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/20 p-2.5"><div className="min-w-0 flex-1"><div className="truncate text-xs font-bold" style={{ color: getRarityColor(props, item.rarity) }}>{item.name}</div><div className="mt-1 text-[9px] text-slate-600">{entry.currentQty} in stock</div></div><ActionButton variant="primary" disabled={entry.currentQty <= 0 || (state.currencies.gold ?? 0) < price} onClick={() => dispatch({ type: 'BUY_ITEM', itemId: item.id })}>Buy · {price}{props.ruleset.currencies[0]?.shortLabel ?? 'g'}</ActionButton></div>;
           })}</div></PanelCard>
-          {node.hasCrafting && <PanelCard><PanelSectionTitle title="Crafting" detail="Recipes use party inventory and gold immediately." /><div className="space-y-2">{pack.craftingRecipes.map((recipe) => {
+          {node.hasCrafting && <PanelCard><PanelSectionTitle title="Crafting" detail={`Recipes use party inventory and ${props.ruleset.currencies[0]?.label.toLowerCase() ?? 'gold'} immediately.`} /><div className="space-y-2">{pack.craftingRecipes.map((recipe) => {
             const output = getItemDef(pack, recipe.outputItemId);
             const craftable = canCraftRecipe(recipe, state.inventory, state.currencies.gold ?? 0);
-            return <div key={recipe.id} className="rounded-xl border border-white/[0.06] bg-black/20 p-3"><div className="flex items-center gap-2"><Hammer size={14} className="text-amber-200/60" /><span className="text-xs font-bold text-slate-200">{recipe.outputQty}× {output?.name ?? recipe.outputItemId}</span><ActionButton className="ml-auto" disabled={!craftable} onClick={() => dispatch({ type: 'CRAFT_RECIPE', recipeId: recipe.id })}>Craft</ActionButton></div><p className="mt-2 text-[10px] leading-4 text-slate-500">{recipe.ingredients.map((ingredient) => `${ingredient.qty}× ${getItemDef(pack, ingredient.itemId)?.name ?? ingredient.itemId}`).join(' · ')}{recipe.goldCost > 0 ? ` · ${recipe.goldCost}g` : ''}</p></div>;
+            return <div key={recipe.id} className="rounded-xl border border-white/[0.06] bg-black/20 p-3"><div className="flex items-center gap-2"><Hammer size={14} className="text-amber-200/60" /><span className="text-xs font-bold text-slate-200">{recipe.outputQty}× {output?.name ?? recipe.outputItemId}</span><ActionButton className="ml-auto" disabled={!craftable} onClick={() => dispatch({ type: 'CRAFT_RECIPE', recipeId: recipe.id })}>Craft</ActionButton></div><p className="mt-2 text-[10px] leading-4 text-slate-500">{recipe.ingredients.map((ingredient) => `${ingredient.qty}× ${getItemDef(pack, ingredient.itemId)?.name ?? ingredient.itemId}`).join(' · ')}{recipe.goldCost > 0 ? ` · ${recipe.goldCost}${props.ruleset.currencies[0]?.shortLabel ?? 'g'}` : ''}</p></div>;
           })}</div></PanelCard>}
         </>
       )}

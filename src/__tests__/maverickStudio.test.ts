@@ -122,8 +122,8 @@ describe('Maverick World Studio & Empty Sandbox', () => {
       .join('\n');
 
     expect(fullPromptText).toContain('Neo-Manila 2099');
-    expect(fullPromptText).toContain('<race>Chrome-Born</race>');
-    expect(fullPromptText).toContain('<class>Netrunner</class>');
+    expect(fullPromptText).toContain('race="Chrome-Born"');
+    expect(fullPromptText).toContain('class="Netrunner"');
     expect(fullPromptText).toContain('120cr');
     expect(fullPromptText.toLowerCase()).not.toContain('oakhaven');
 
