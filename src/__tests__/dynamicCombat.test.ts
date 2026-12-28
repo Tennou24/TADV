@@ -450,4 +450,193 @@ describe('Phase 1 — Dynamic combat, AI, outlier scaling, and combat bug regres
       expect(parsed.envelope.engine_ops.length).toBe(3);
     }
   });
+
+  it('closes in on solo Far Healer and Close DPS instead of running silent enemy turns', () => {
+    const makeSoloState = (role: 'Healer' | 'DPS') => {
+      const draft = createEmptyWorldDraft();
+      draft.worldName = 'Solo Field';
+      draft.genre = 'Fantasy';
+      draft.protagonist.name = role === 'Healer' ? 'Solo Healer' : 'Solo DPS';
+      draft.protagonist.role = role;
+      draft.startingNodeType = 'field';
+      draft.startingSafeZone = false;
+      const state = createCustomWorldState(draft, ruleset, { campaignId: `test_solo_${role}`, seed: 11 });
+      const pack = createSandboxWorldPack(state);
+      return { state, pack };
+    };
+
+    // Solo Far Healer vs 3 Melee bruisers
+    const healer = makeSoloState('Healer');
+    let cur = dispatchGameAction(
+      { ...healer.state, previousState: null, autoRoll: true },
+      {
+        type: 'START_ENCOUNTER',
+        enemies: [
+          { name: 'Foe A', archetype: 'bruiser', threat: 'minion' },
+          { name: 'Foe B', archetype: 'bruiser', threat: 'minion' },
+          { name: 'Foe C', archetype: 'bruiser', threat: 'minion' },
+        ],
+      },
+      ruleset,
+      healer.pack,
+    );
+    expect(cur.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Far');
+    const feedBefore = cur.feed.length;
+    const totalRoundsBefore = cur.clock.totalRounds;
+    const res = dispatchGameActionWithEvents(cur, { type: 'COMBAT_GUARD' }, ruleset, healer.pack);
+    cur = res.state;
+    const newFeed = cur.feed.slice(feedBefore).map((f) => f.text);
+    const enemyEvents = res.events.filter((e) => e.actorTeam === 'enemy');
+    expect(enemyEvents.some((e) => e.type === 'move')).toBe(true);
+    expect(enemyEvents.some((e) => e.type === 'attack' || e.type === 'skill')).toBe(true);
+    expect(newFeed.some((t) => t.includes('closes in on Solo Healer'))).toBe(true);
+    expect(cur.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Melee');
+    expect(cur.combat?.round).toBe(2);
+    expect(cur.clock.totalRounds - totalRoundsBefore).toBe(1);
+
+    // Solo Far Healer vs 1 Melee bruiser: R1 closes Far->Close + Guard, R2 closes Close->Melee + attacks
+    const soloOne = makeSoloState('Healer');
+    let one = dispatchGameAction(
+      { ...soloOne.state, previousState: null, autoRoll: true },
+      {
+        type: 'START_ENCOUNTER',
+        enemies: [{ name: 'Lone Bruiser', archetype: 'bruiser', threat: 'standard' }],
+      },
+      ruleset,
+      soloOne.pack,
+    );
+    const oneR1 = dispatchGameActionWithEvents(one, { type: 'COMBAT_GUARD' }, ruleset, soloOne.pack);
+    one = oneR1.state;
+    expect(one.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Close');
+    expect(oneR1.events.some((e) => e.actorTeam === 'enemy' && e.type === 'move')).toBe(true);
+    expect(oneR1.events.some((e) => e.actorTeam === 'enemy' && e.type === 'guard')).toBe(true);
+    expect(one.combat?.round).toBe(2);
+    const oneR2 = dispatchGameActionWithEvents(one, { type: 'COMBAT_GUARD' }, ruleset, soloOne.pack);
+    one = oneR2.state;
+    expect(one.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Melee');
+    expect(oneR2.events.some((e) => e.actorTeam === 'enemy' && (e.type === 'attack' || e.type === 'skill'))).toBe(true);
+    expect(one.combat?.round).toBe(3);
+
+    // Solo Close DPS vs 3 Melee bruisers: closes Close->Melee and attacks same round
+    const dps = makeSoloState('DPS');
+    let curDps = dispatchGameAction(
+      { ...dps.state, previousState: null, autoRoll: true },
+      {
+        type: 'START_ENCOUNTER',
+        enemies: [
+          { name: 'Raider A', archetype: 'bruiser', threat: 'minion' },
+          { name: 'Raider B', archetype: 'bruiser', threat: 'minion' },
+          { name: 'Raider C', archetype: 'bruiser', threat: 'minion' },
+        ],
+      },
+      ruleset,
+      dps.pack,
+    );
+    expect(curDps.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Close');
+    const dpsRes = dispatchGameActionWithEvents(curDps, { type: 'COMBAT_GUARD' }, ruleset, dps.pack);
+    expect(dpsRes.state.combat?.turnOrder.find((s) => s.entityId === 'pc_protagonist')?.band).toBe('Melee');
+    expect(dpsRes.events.some((e) => e.actorTeam === 'enemy' && e.type === 'move')).toBe(true);
+    expect(dpsRes.events.some((e) => e.actorTeam === 'enemy' && (e.type === 'attack' || e.type === 'skill'))).toBe(true);
+  });
+
+  it('closes in for Melee companions vs Far enemies and keeps Tank full-party aggro intact', () => {
+    const initial = createInitialGameState(ruleset, oakhavenPack, { seed: 42 });
+    let cur = startEncounter(
+      { ...stripPrevious(initial), currentNodeId: 'node_field', autoRoll: true },
+      ruleset,
+      oakhavenPack,
+      ['mob_moss_slime'],
+    );
+    const enemyId = Object.keys(cur.combat!.enemies)[0];
+    // Move Garrick to Melee with no taunt ready and push slime to Far
+    const garrickIdx = cur.combat!.turnOrder.findIndex((s) => s.entityId === 'npc_garrick');
+    const slimeNoMp = { ...cur.combat!.enemies[enemyId], pools: { ...cur.combat!.enemies[enemyId].pools, mp: 0 } };
+    cur = {
+      ...cur,
+      entities: {
+        ...cur.entities,
+        npc_garrick: {
+          ...cur.entities.npc_garrick,
+          cooldowns: { skill_shield_taunt: 3, skill_shield_wall: 3 },
+        },
+      },
+      combat: {
+        ...cur.combat!,
+        activeIndex: garrickIdx,
+        enemies: { [enemyId]: slimeNoMp },
+        turnOrder: cur.combat!.turnOrder.map((s) =>
+          s.entityId === enemyId
+            ? { ...s, band: 'Far' as const }
+            : s.entityId === 'npc_garrick'
+              ? { ...s, band: 'Melee' as const }
+              : s,
+        ),
+      },
+    };
+    const feedBefore = cur.feed.length;
+    beginAnimEventCapture();
+    const afterGarrick = processCurrentAndSubsequentTurns(cur, ruleset, oakhavenPack, true);
+    const events = endAnimEventCapture();
+    const garrickEvents = events.filter((e) => e.actorId === 'npc_garrick');
+    expect(garrickEvents.length).toBeGreaterThan(0);
+    expect(garrickEvents.some((e) => e.type === 'move')).toBe(true);
+    expect(afterGarrick.feed.slice(feedBefore).some((f) => f.text.includes('Garrick') && f.text.includes('closes in'))).toBe(true);
+    expect(afterGarrick.combat?.turnOrder.find((s) => s.entityId === enemyId)?.band).not.toBe('Far');
+
+    // Full party vs Melee slime: Garrick remains at Melee and slime attacks without dragging anyone
+    const fullParty = startEncounter(
+      { ...stripPrevious(initial), currentNodeId: 'node_field', autoRoll: true },
+      ruleset,
+      oakhavenPack,
+      ['mob_moss_slime'],
+    );
+    const afterTurn = dispatchGameActionWithEvents(
+      { ...fullParty, previousState: null },
+      { type: 'COMBAT_GUARD' },
+      ruleset,
+      oakhavenPack,
+    );
+    expect(afterTurn.state.combat?.turnOrder.find((s) => s.entityId === 'npc_garrick')?.band).toBe('Melee');
+    expect(afterTurn.state.combat?.turnOrder.find((s) => s.entityId === 'npc_mira')?.band).toBe('Far');
+    expect(afterTurn.events.some((e) => e.actorTeam === 'enemy' && (e.type === 'attack' || e.type === 'skill'))).toBe(true);
+  });
+
+  it('guarantees Melee enemies never silently skip turns even when stuck against a Far target', () => {
+    const { state, pack } = makeSandboxState();
+    let cur = startEncounter(
+      { ...stripPrevious(state), autoRoll: true },
+      ruleset,
+      pack,
+      undefined,
+      { enemies: [{ name: 'Shieldbearer', archetype: 'tank', threat: 'standard' }] },
+    );
+    const enemyId = Object.keys(cur.combat!.enemies)[0];
+    // Force only player alive at Far and enemy tank at Melee
+    const soloParty = ['pc_protagonist'];
+    const nextTurnOrder = cur.combat!.turnOrder
+      .filter((s) => s.entityId === 'pc_protagonist' || s.entityId === enemyId)
+      .map((s) =>
+        s.entityId === 'pc_protagonist'
+          ? { ...s, band: 'Far' as const }
+          : { ...s, band: 'Melee' as const, movedThisTurn: false },
+      );
+    const nextEnemyIdx = nextTurnOrder.findIndex((s) => s.entityId === enemyId);
+    cur = {
+      ...cur,
+      partyIds: soloParty,
+      combat: {
+        ...cur.combat!,
+        activeIndex: nextEnemyIdx,
+        turnOrder: nextTurnOrder,
+      },
+    };
+    const feedBefore = cur.feed.length;
+    beginAnimEventCapture();
+    const after = processCurrentAndSubsequentTurns(cur, ruleset, pack, true);
+    const events = endAnimEventCapture();
+    const enemyEvents = events.filter((e) => e.actorId === enemyId);
+    expect(after.feed.length).toBeGreaterThan(feedBefore);
+    expect(enemyEvents.some((e) => e.type === 'move')).toBe(true);
+    expect(enemyEvents.some((e) => e.type === 'guard')).toBe(true);
+  });
 });

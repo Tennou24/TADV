@@ -18,7 +18,7 @@ export type EnemyAiDecision =
   | { kind: 'skill'; skill: SkillDef; targetId: string }
   | { kind: 'attack'; targetId: string }
   | { kind: 'guard' }
-  | { kind: 'move'; direction: 'advance' | 'retreat' };
+  | { kind: 'move'; direction: 'advance' | 'retreat'; targetId?: string };
 
 function hpPct(entity: Entity): number {
   return (entity.pools.hp / Math.max(1, entity.derived.max_hp ?? 1)) * 100;
@@ -194,7 +194,7 @@ export function evaluateEnemyTurn(params: {
       return { kind: 'guard' };
     }
     if (!canReach(weaponRange, enemyBand, targetBand) && !enemySlot?.movedThisTurn) {
-      return { kind: 'move', direction: 'advance' };
+      return { kind: 'move', direction: 'advance', targetId: primaryTarget.id };
     }
   }
 
@@ -238,5 +238,5 @@ export function evaluateEnemyTurn(params: {
     return { kind: 'guard' };
   }
 
-  return { kind: 'move', direction: 'advance' };
+  return { kind: 'move', direction: 'advance', targetId: primaryTarget.id };
 }

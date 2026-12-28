@@ -5,7 +5,7 @@ export type GambitDecision =
   | { kind: 'skill'; skill: SkillDef; targetId: string; ruleLabel: string }
   | { kind: 'basic_attack'; targetId: string; ruleLabel: string }
   | { kind: 'guard'; ruleLabel: string }
-  | { kind: 'advance'; ruleLabel: string };
+  | { kind: 'advance'; targetId?: string; ruleLabel: string };
 
 function getSkill(pack: WorldPack, actor: Entity, skillId: string): SkillDef | undefined {
   return getTreeSkillDef(actor, skillId) ?? pack.skills.find((s) => s.id === skillId);
@@ -182,7 +182,7 @@ export function evaluateCompanionGambit(
         const targetSlot = combat.turnOrder.find((s) => s.entityId === targetId);
         const targetBand = targetSlot?.band ?? 'Melee';
         if (!canRangeReach(skill.range, actorBand, targetBand)) {
-          return { kind: 'advance', ruleLabel: `${rule.label} (closing range)` };
+          return { kind: 'advance', targetId, ruleLabel: `${rule.label} (closing range)` };
         }
       }
 
@@ -232,7 +232,7 @@ export function evaluateCompanionGambit(
   const weaponRange = weapon?.weaponRange ?? 'Melee';
   const targetSlot = combat.turnOrder.find((s) => s.entityId === fallbackTarget.id);
   if (!canRangeReach(weaponRange, actorBand, targetSlot?.band ?? 'Melee')) {
-    return { kind: 'advance', ruleLabel: 'Closing to melee range' };
+    return { kind: 'advance', targetId: fallbackTarget.id, ruleLabel: 'Closing to melee range' };
   }
   return { kind: 'basic_attack', targetId: fallbackTarget.id, ruleLabel: 'Fallback attack' };
 }

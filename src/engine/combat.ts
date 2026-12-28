@@ -1696,6 +1696,76 @@ export function moveCombatantBand(
   return next;
 }
 
+/**
+ * Closes distance when an actor is already at Melee and its target remains at Close/Far.
+ * Shifts the target one band toward Melee while marking the actor as having moved this turn.
+ */
+export function closeInOnTarget(
+  state: GameStateSnapshot,
+  actorId: string,
+  targetId: string,
+): GameStateSnapshot {
+  if (!state.combat) return state;
+  const actor = getCombatant(state, actorId);
+  const target = getCombatant(state, targetId);
+  const actorSlot = getSlot(state.combat, actorId);
+  const targetSlot = getSlot(state.combat, targetId);
+  if (!actor || !target || !actorSlot || !targetSlot) return state;
+  if (actorSlot.band !== 'Melee' || targetSlot.band === 'Melee') return state;
+
+  const order: ('Melee' | 'Close' | 'Far')[] = ['Melee', 'Close', 'Far'];
+  const targetIdx = order.indexOf(targetSlot.band);
+  const nextBand = order[Math.max(0, targetIdx - 1)];
+  if (nextBand === targetSlot.band) return state;
+
+  const turnOrder = state.combat.turnOrder.map((s) => {
+    if (s.entityId === actorId) return { ...s, movedThisTurn: true };
+    if (s.entityId === targetId) return { ...s, band: nextBand };
+    return s;
+  });
+  let next: GameStateSnapshot = { ...state, combat: { ...state.combat, turnOrder } };
+  next = appendFeed(next, 'combat', `${actor.name} closes in on ${target.name} (${nextBand} range).`, {
+    pills: [nextBand],
+  });
+  emitCombatEvent(
+    {
+      type: 'move',
+      actorId: actor.id,
+      actorName: actor.name,
+      actorTeam: actor.isEnemy ? 'enemy' : 'party',
+      targetIds: [target.id],
+      label: nextBand,
+      element: 'buff',
+      summary: `${actor.name} closes in on ${target.name} (${nextBand})!`,
+    },
+    next,
+  );
+  return next;
+}
+
+function moveOrCloseIn(
+  state: GameStateSnapshot,
+  actorId: string,
+  direction: 'advance' | 'retreat',
+  targetId?: string,
+): { state: GameStateSnapshot; moved: boolean } {
+  if (!state.combat) return { state, moved: false };
+  const beforeActorBand = getSlot(state.combat, actorId)?.band;
+  const beforeTargetBand = targetId ? getSlot(state.combat, targetId)?.band : undefined;
+  const next =
+    direction === 'advance' &&
+    beforeActorBand === 'Melee' &&
+    targetId &&
+    beforeTargetBand &&
+    beforeTargetBand !== 'Melee'
+      ? closeInOnTarget(state, actorId, targetId)
+      : moveCombatantBand(state, actorId, direction);
+  const afterActorBand = next.combat ? getSlot(next.combat, actorId)?.band : undefined;
+  const afterTargetBand = next.combat && targetId ? getSlot(next.combat, targetId)?.band : undefined;
+  const moved = beforeActorBand !== afterActorBand || beforeTargetBand !== afterTargetBand;
+  return { state: next, moved };
+}
+
 export function applyGuardAction(
   state: GameStateSnapshot,
   actorId: string,
@@ -1923,10 +1993,11 @@ function advanceTurnPointer(state: GameStateSnapshot): GameStateSnapshot {
 
   let nextIdx = state.combat.activeIndex + 1;
   let round = state.combat.round;
-  let totalRounds = state.clock.totalRounds + 1;
+  let totalRounds = state.clock.totalRounds;
   if (nextIdx >= len) {
     nextIdx = 0;
     round += 1;
+    totalRounds += 1;
   }
 
   return {
@@ -2102,7 +2173,11 @@ export function processCurrentAndSubsequentTurns(
       if (decision.kind === 'guard') {
         next = applyGuardAction(next, tick.entity.id, ruleset, pack);
       } else if (decision.kind === 'advance') {
-        next = moveCombatantBand(next, tick.entity.id, 'advance');
+        const res = moveOrCloseIn(next, tick.entity.id, 'advance', decision.targetId);
+        next = res.state;
+        if (!res.moved) {
+          next = applyGuardAction(next, tick.entity.id, ruleset, pack);
+        }
       } else if (decision.kind === 'skill') {
         next = resolveSkillWithRoll(
           next,
@@ -2205,10 +2280,12 @@ export function processCurrentAndSubsequentTurns(
         });
 
         if (decision.kind === 'move') {
-          const beforeBand = getSlot(next.combat, currentEnemy.id)?.band;
-          next = moveCombatantBand(next, currentEnemy.id, decision.direction);
-          const afterBand = next.combat ? getSlot(next.combat, currentEnemy.id)?.band : undefined;
-          if (beforeBand === afterBand) break;
+          const res = moveOrCloseIn(next, currentEnemy.id, decision.direction, decision.targetId);
+          next = res.state;
+          if (!res.moved) {
+            next = applyGuardAction(next, currentEnemy.id, ruleset, pack);
+            break;
+          }
           continue; // Free step used; now take action!
         }
 
