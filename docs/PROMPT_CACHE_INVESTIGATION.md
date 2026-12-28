@@ -1,7 +1,7 @@
 # Prompt Cache Investigation (`gemini-helium` via ModelGo)
 
-**Last updated:** 2026-12-28 (UTC)  
-**Branch / HEAD before this doc update:** `main` at `4afb4df` (`TADV-0.3.0-debug.apk`, SHA-256 `3ade1e93544293f5f664b64eb884c9a958240c3aac13efc76e5aa4e94d67e8ef`)  
+**Status:** **RESOLVED** (2026-12-28 UTC)  
+**Resolved in commit:** `7681384` (`TADV-0.3.0-debug.apk`, SHA-256 `cf60881d0e247d60b0700e27f9fb026458b82fd129be7d68cfe7e941c239fd52`)  
 **Provider / model under test:** `custom_oai` → `https://api.modelgo.ai` with model `gemini-helium` (and comparison test on DeepSeek)  
 **Control:** User reports the same provider (`api.modelgo.ai`) and model (`gemini-helium`) **does** hit cache in SillyTavern when using **OpenAI Responses (`/v1/responses`)**.
 
@@ -228,3 +228,21 @@ To match SillyTavern's exact wire shape on **Settings → Narrator**:
 4. **Stream (SSE):** **ON** (`stream: true`)
 5. **`prompt_cache_key`:** **OFF** (then A/B toggle **ON** once cache hits stabilize)
 6. Run **3 consecutive turns** (within ~1–2 minutes of each other, total input > 6,146 tokens) and check `input_tokens_details.cached_tokens` in the Request Inspector. Once steady hits are confirmed, re-enable **Structured Output → JSON Schema Mode** if desired to isolate whether `text.format` affects hit rate.
+
+---
+
+## 9. Resolution (2026-12-28, Confirmed on `7681384`)
+
+**Status: Solved.** Prompt caching now hits reliably on `gemini-helium` via ModelGo `/v1/responses`.
+
+### Root Cause Summary
+1. **Message-role formatting was the decisive missing piece:** Even after eliminating sliding-window drift (`e359ee5`), rollover seams (`d576931`), and mutable `input[0]` (`4afb4df`), sending history as consecutive `role: "user"` blocks with **zero `assistant` turns** failed to sustain implicit cache hits on ModelGo `/v1/responses` → `gemini-helium`.
+2. **SillyTavern-style Prompt Post-Processing (`Semi-strict` / `Strict`) fixed it:** Replaying the feed as cleanly formatted, immutable alternating `user` / `assistant` turns (with consecutive same-role messages merged, mid-chat system messages folded, and a static `user` opener under `Strict`) gives both ModelGo's gateway translator and Gemini 4's implicit cache cleanly structured, byte-identical per-turn prefixes.
+3. **`text.format` (`json_schema`) was NOT a blocker:** Prior A/B testing confirmed toggling JSON Schema Mode made no difference to cache hit behavior — consistent with Google's Gemini 4 caching docs, which inject the `response_format` JSON schema right before the latest user turn (Step 4) without invalidating `system_instruction` or earlier conversation turns.
+
+### Recommended Working Configuration (`gemini-helium` on ModelGo)
+- **Endpoint Protocol:** `OpenAI Responses (/responses)`
+- **Prompt Post-Processing:** `Strict (alternating, user first)` (or `Semi-strict`)
+- **Structured Output:** `JSON Schema Mode` or `Prompt + Repair` (both cache-compatible)
+- **Stream (SSE):** `ON` (matches SillyTavern's default transport)
+
